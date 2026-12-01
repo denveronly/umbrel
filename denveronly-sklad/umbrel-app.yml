@@ -4,7 +4,7 @@ name: Склады
 tagline: Аренда складов, показания счётчиков и ежемесячные акты
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/icon.png
 category: finance
-version: "1.70.4"
+version: "1.71.0"
 port: 60085
 description: >-
   Учёт складской базы: план территории со складами, арендаторы и договоры,
@@ -31,7 +31,7 @@ gallery:
   - https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/2.jpg
   - https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/3.jpg
 releaseNotes: >-
-  ШІ може працювати через вашу підписку Claude (Claude Code): Налаштування → ШІ → токен з claude setup-token.
+  Дім: оплата, дата оплати й борг; тариф у кожному місяці переходить на наступні.
 dependencies: []
 path: ""
 defaultUsername: ""
