@@ -1694,4 +1694,9 @@ EN = {
     'начислено − оплачено': 'charged − paid',
     'Расход первого месяца появится, когда будет показание предыдущего. Цена месяца переходит на следующие месяцы — поменяйте её в нужном месяце, жирным — месяц, с которого действует новый тариф.': "The first month's consumption appears once the previous reading exists. A month's price carries to later months — change it in the right month; bold marks the month a new tariff starts.",
     'Оплата электроэнергии дома': 'Home electricity payment',
+    'Оплачено, грн': 'Paid, UAH',
+    'и дата': 'and date',
+    'Оплачено минус начислено, нарастающим итогом. Минус — долг, плюс — переплата.': 'Paid minus charged, cumulative. Negative — debt, positive — overpaid.',
+    'переплата': 'overpaid',
+    'оплачено − начислено': 'paid − charged',
 }
