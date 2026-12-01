@@ -25,6 +25,10 @@ CREATE TABLE IF NOT EXISTS home_tariff (
     from_period TEXT PRIMARY KEY,     -- діє з місяця і далі
     day REAL, night REAL
 );
+CREATE TABLE IF NOT EXISTS home_pay (
+    period TEXT PRIMARY KEY,          -- оплата за місяць (рахунок цього місяця)
+    paid REAL, paid_date TEXT
+);
 """
 
 
@@ -42,8 +46,11 @@ def _num(v):
 
 
 def tariff_for(period, db=None):
+    """Тариф місяця: свій або той, що діяв у попередньому місяці (переходить далі).
+    Для місяців раніше за перший тариф — перший відомий, щоб не було порожніх сум."""
     db = db or get_db()
-    r = db.execute("SELECT * FROM home_tariff WHERE from_period<=? ORDER BY from_period DESC LIMIT 1", (period,)).fetchone()
+    r = db.execute("SELECT * FROM home_tariff WHERE from_period<=? ORDER BY from_period DESC LIMIT 1", (period,)).fetchone() \
+        or db.execute("SELECT * FROM home_tariff ORDER BY from_period LIMIT 1").fetchone()
     return (r["day"], r["night"], r["from_period"]) if r else (None, None, None)
 
 
@@ -68,6 +75,8 @@ def rows_for(periods):
     """Рядки таблиці (новіші зверху): показники, витрата, ціни, сума."""
     db = get_db()
     data = {r["period"]: r for r in db.execute("SELECT * FROM home_el")}
+    pays = {r["period"]: r for r in db.execute("SELECT * FROM home_pay")}
+    own = {r["from_period"] for r in db.execute("SELECT from_period FROM home_tariff")}
     allp = sorted(data)
     out = []
     for p in periods:
@@ -90,9 +99,43 @@ def rows_for(periods):
         out.append({"period": p, "day": r["day"] if r else None, "night": r["night"] if r else None,
                     "taken": r["taken"] if r else None, "cd": cd, "cn": cn,
                     "total_kwh": calc.r2((cd or 0) + (cn or 0)) if cd is not None or cn is not None else None,
-                    "pd": pd, "pn": pn, "sd": sd, "sn": sn,
+                    "pd": pd, "pn": pn, "sd": sd, "sn": sn, "own_tariff": p in own,
+                    "paid": pays[p]["paid"] if p in pays else None, "paid_date": pays[p]["paid_date"] if p in pays else None,
                     "sum": calc.r2((sd or 0) + (sn or 0)) if sd is not None or sn is not None else None})
+    # борг наростаючим підсумком (нарахування − оплати) — від найстарішого місяця з даними
+    first = min([x for x in list(data) + list(pays)] or [None]) if (data or pays) else None
+    bal, cur = 0.0, first
+    debt = {}
+    last_p = max(periods) if periods else None
+    while cur and last_p and cur <= last_p:
+        row = next((o for o in out if o["period"] == cur), None)
+        if row is None:                       # місяць поза показаним періодом — рахуємо сам
+            row = rows_for_one(cur, data, pays, db)
+        bal = calc.r2(bal + (row["sum"] or 0) - (row["paid"] or 0))
+        debt[cur] = bal
+        cur = calc.next_period(cur)
+    for o in out:
+        o["debt"] = debt.get(o["period"])
     return out
+
+
+def rows_for_one(p, data, pays, db):
+    """Нарахування й оплата одного місяця (для боргу за місяці поза таблицею)."""
+    allp = sorted(data)
+    prev = [x for x in allp if x < p]
+
+    def last(zone):
+        for x in reversed(prev):
+            if data[x][zone] is not None:
+                return data[x][zone]
+        return None
+    r = data.get(p)
+    pd, pn, _f = tariff_for(p, db)
+    tot = None
+    for zone, price in (("day", pd), ("night", pn)):
+        if r and r[zone] is not None and last(zone) is not None and price is not None:
+            tot = (tot or 0) + (r[zone] - last(zone)) * price
+    return {"sum": calc.r2(tot) if tot is not None else None, "paid": pays[p]["paid"] if p in pays else None}
 
 
 @bp.route("/home", methods=["GET", "POST"])
@@ -118,6 +161,43 @@ def page():
             flash(_("Тариф сохранён"))
             return redirect(url_for("home.page"))
         n = 0
+        # ціни по місяцях: якщо відрізняється від тієї, що діяла б (попередній місяць), — тариф з цього місяця
+        for per in sorted({m.group(2) for k in f for m in [re.fullmatch(r"p(d|n)_(\d{4}-\d{2})", k)] if m}):
+            try:
+                nd, nn = _num(f.get(f"pd_{per}")), _num(f.get(f"pn_{per}"))
+            except ValueError:
+                flash(_("Неверное число"))
+                continue
+            cd, cn, cf = tariff_for(per, db)
+            if (nd, nn) == (cd, cn) or (nd is None and nn is None):
+                continue
+            db.execute("INSERT INTO home_tariff(from_period, day, night) VALUES (?,?,?) "
+                       "ON CONFLICT(from_period) DO UPDATE SET day=excluded.day, night=excluded.night",
+                       (per, nd if nd is not None else cd, nn if nn is not None else cn))
+            log("Тариф дома изменён", f"с {calc.period_label(per)}: день {nd}, ночь {nn}")
+            n += 1
+        # оплати
+        from db import to_iso
+        for per in sorted({m.group(1) for k in f for m in [re.fullmatch(r"paid_(\d{4}-\d{2})", k)] if m}):
+            try:
+                pv = _num(f.get(f"paid_{per}"))
+            except ValueError:
+                flash(_("Неверное число") + f": {f.get(f'paid_{per}')}")
+                continue
+            pdt = (f.get(f"pdate_{per}") or "").strip()
+            pdt = to_iso(pdt) if pdt else None
+            old = db.execute("SELECT * FROM home_pay WHERE period=?", (per,)).fetchone()
+            if old and (old["paid"], old["paid_date"]) == (pv, pdt):
+                continue
+            if pv is None and pdt is None:
+                if old:
+                    db.execute("DELETE FROM home_pay WHERE period=?", (per,))
+                    n += 1
+                continue
+            db.execute("INSERT INTO home_pay(period, paid, paid_date) VALUES (?,?,?) "
+                       "ON CONFLICT(period) DO UPDATE SET paid=excluded.paid, paid_date=excluded.paid_date", (per, pv, pdt))
+            log("Оплата электроэнергии дома", f"{calc.period_label(per)}: {pv}")
+            n += 1
         for k, v in f.items():
             m = re.fullmatch(r"(day|night|taken)_(\d{4}-\d{2})", k)
             if not m:
@@ -159,8 +239,9 @@ def page():
     tariffs = db.execute("SELECT * FROM home_tariff ORDER BY from_period DESC").fetchall()
     td, tn, tf = tariff_for(this_month(), db)
     last = next((r for r in rows if r["sum"] is not None), None)
+    debt_now = next((r["debt"] for r in rows if r["debt"] is not None), None)
     return render_template("home_el.html", rows=rows, months=months, tariffs=tariffs, td=td, tn=tn, tf=tf,
-                           last=last, cur=this_month(),
+                           last=last, cur=this_month(), debt_now=debt_now,
                            year={"kwh": calc.r2(sum(r["total_kwh"] or 0 for r in year)),
                                  "sum": calc.r2(sum(r["sum"] or 0 for r in year)),
                                  "day": calc.r2(sum(r["cd"] or 0 for r in year)),

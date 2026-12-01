@@ -14,6 +14,9 @@
 .hgrid input:hover { border-color: var(--line); } .hgrid input:focus { background: var(--bg); border-color: var(--accent); }
 .hgrid tr.curp td { background-image: linear-gradient(color-mix(in srgb, var(--accent) 7%, transparent), color-mix(in srgb, var(--accent) 7%, transparent)); }
 .hgrid td.neg { color: var(--warn); font-weight: 600; }
+.hgrid input.pr { width: 70px; color: var(--muted); } .hgrid input.pr.own { color: var(--text); font-weight: 600; }
+.hgrid .pay { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.hgrid td.debt { font-weight: 700; } .hgrid td.debt.bad { color: var(--warn); } .hgrid td.debt.ok { color: var(--accent); }
 </style>
 {% endblock %}
 {% block content %}
@@ -25,6 +28,8 @@
 <div class="kpis">
   {% if last %}<div class="kpi"><small class="muted">{{ period_label(last.period) }}</small><b>{{ money(last.sum) }} {{ _("грн") }}</b>
     <small class="muted">☀ {{ num(last.cd) }} · 🌙 {{ num(last.cn) }} {{ _("кВт·год") }}</small></div>{% endif %}
+  {% if debt_now is not none %}<div class="kpi {{ 'kbad' if debt_now > 0.009 else 'kgood' }}"><small>{{ _("Долг сейчас") if debt_now > 0.009 else (_("Переплата") if debt_now < -0.009 else _("Долга нет")) }}</small>
+    <b>{{ money(debt_now|abs) }} {{ _("грн") }}</b><small>{{ _("начислено − оплачено") }}</small></div>{% endif %}
   <div class="kpi"><small class="muted">{{ _("С начала") }} {{ year.y }}</small><b>{{ money(year.sum) }} {{ _("грн") }}</b>
     <small class="muted">{{ num(year.kwh) }} {{ _("кВт·год") }} · ☀ {{ num(year.day) }} · 🌙 {{ num(year.night) }}</small></div>
   <div class="kpi"><small class="muted">{{ _("Доля ночи") }}</small><b>{{ (year.night / year.kwh * 100)|round(0)|int if year.kwh else '—' }}%</b>
@@ -38,26 +43,31 @@
   <thead>
     <tr><th rowspan="2">{{ _("Месяц") }}</th><th rowspan="2">{{ _("Дата съёма") }}</th>
       <th class="z day" colspan="4">☀ {{ _("День") }}</th><th class="z night" colspan="4">🌙 {{ _("Ночь") }}</th>
-      <th class="c" rowspan="2">{{ _("Всего, кВт·год") }}</th><th class="c" rowspan="2">{{ _("Сумма, грн") }}</th></tr>
+      <th class="c" rowspan="2">{{ _("Всего, кВт·год") }}</th><th class="c" rowspan="2">{{ _("Начислено, грн") }}</th>
+      <th class="z pay" colspan="2">💳 {{ _("Оплата") }}</th><th class="c" rowspan="2" title="{{ _("Начислено минус оплачено, нарастающим итогом. Минус — переплата.") }}">{{ _("Долг, грн") }}</th></tr>
     <tr><th class="day c">{{ _("показание") }}</th><th class="day c">{{ _("расход") }}</th><th class="day c">{{ _("цена") }}</th><th class="day c">{{ _("грн") }}</th>
-      <th class="night c">{{ _("показание") }}</th><th class="night c">{{ _("расход") }}</th><th class="night c">{{ _("цена") }}</th><th class="night c">{{ _("грн") }}</th></tr>
+      <th class="night c">{{ _("показание") }}</th><th class="night c">{{ _("расход") }}</th><th class="night c">{{ _("цена") }}</th><th class="night c">{{ _("грн") }}</th>
+      <th class="pay c">{{ _("сумма") }}</th><th class="pay">{{ _("дата") }}</th></tr>
   </thead>
   <tbody>{% for r in rows %}
     <tr class="{{ 'curp' if r.period == cur }}"><td><b>{{ period_label(r.period) }}</b></td>
       <td><input class="dt" name="taken_{{ r.period }}" value="{{ r.taken|dmy if r.taken else '' }}" placeholder="{{ _('дд.мм.рррр') }}"></td>
       <td class="day c"><input name="day_{{ r.period }}" inputmode="decimal" value="{{ r.day|plain }}" placeholder="—"></td>
       <td class="day c {{ 'neg' if r.cd is not none and r.cd < 0 }}">{{ num(r.cd) if r.cd is not none else '' }}</td>
-      <td class="day c muted">{{ money(r.pd) if r.pd is not none else '' }}</td>
+      <td class="day c"><input class="pr {{ 'own' if r.own_tariff }}" name="pd_{{ r.period }}" inputmode="decimal" value="{{ r.pd|plain if r.pd is not none else '' }}" title="{{ _('Тариф месяца; по умолчанию — как в предыдущем месяце') }}"></td>
       <td class="day c">{{ money(r.sd) if r.sd is not none else '' }}</td>
       <td class="night c"><input name="night_{{ r.period }}" inputmode="decimal" value="{{ r.night|plain }}" placeholder="—"></td>
       <td class="night c {{ 'neg' if r.cn is not none and r.cn < 0 }}">{{ num(r.cn) if r.cn is not none else '' }}</td>
-      <td class="night c muted">{{ money(r.pn) if r.pn is not none else '' }}</td>
+      <td class="night c"><input class="pr {{ 'own' if r.own_tariff }}" name="pn_{{ r.period }}" inputmode="decimal" value="{{ r.pn|plain if r.pn is not none else '' }}" title="{{ _('Тариф месяца; по умолчанию — как в предыдущем месяце') }}"></td>
       <td class="night c">{{ money(r.sn) if r.sn is not none else '' }}</td>
       <td class="c">{{ num(r.total_kwh) if r.total_kwh is not none else '' }}</td>
-      <td class="c"><b>{{ money(r.sum) if r.sum is not none else '' }}</b></td></tr>
+      <td class="c"><b>{{ money(r.sum) if r.sum is not none else '' }}</b></td>
+      <td class="pay c"><input name="paid_{{ r.period }}" inputmode="decimal" value="{{ r.paid|plain if r.paid is not none else '' }}" placeholder="—"></td>
+      <td class="pay"><input class="dt" name="pdate_{{ r.period }}" value="{{ r.paid_date|dmy if r.paid_date else '' }}" placeholder="{{ _('дд.мм.рррр') }}"></td>
+      <td class="c debt {{ 'bad' if r.debt and r.debt > 0.009 else ('ok' if r.debt is not none else '') }}">{{ money(r.debt) if r.debt is not none else '' }}</td></tr>
   {% endfor %}</tbody>
 </table>
-<div class="row" style="padding:10px 12px"><span class="muted">{{ _("Расход первого месяца появится, когда будет показание предыдущего.") }}</span><span class="spacer"></span><button>{{ _("Сохранить") }}</button></div>
+<div class="row" style="padding:10px 12px"><span class="muted">{{ _("Расход первого месяца появится, когда будет показание предыдущего. Цена месяца переходит на следующие месяцы — поменяйте её в нужном месяце, жирным — месяц, с которого действует новый тариф.") }}</span><span class="spacer"></span><button>{{ _("Сохранить") }}</button></div>
 </form>
 
 <div class="card">
