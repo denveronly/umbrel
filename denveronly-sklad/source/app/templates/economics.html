@@ -77,7 +77,13 @@ td.est { color: var(--muted); }
 <p class="muted">{{ _("Суммы за месяц акта: аренда за этот месяц") }}{% if util_shift %} {{ _("и коммунальные за предыдущий") }}{% endif %}. {{ _("Утверждённые акты — как зафиксированы; черновики и арендаторы без акта в текущем месяце — расчёт по актуальным данным (помечен «оценка»).") }}</p>
 
 <!-- поточний місяць -->
-<h2>{{ sel.label }}{% if sel.estimated %} <span class="badge warnb">{{ _("оценка") }}</span>{% endif %}</h2>
+<h2 class="row" style="gap:8px;align-items:center">
+  <a class="btn sm ghost" href="{{ url_for('economics.economics', months=months, m=sel_prev) }}" title="{{ _("Предыдущий месяц") }}">‹</a>
+  <span>{{ sel.label }}</span>
+  {% if sel_next %}<a class="btn sm ghost" href="{{ url_for('economics.economics', months=months, m=sel_next if sel_next != show else none) }}" title="{{ _("Следующий месяц") }}">›</a>{% endif %}
+  {% if sel.estimated %}<span class="badge warnb">{{ _("оценка") }}</span>{% endif %}
+  {% if sel.period != show %}<a class="sm muted" style="font-size:13px;font-weight:400" href="{{ url_for('economics.economics', months=months) }}">{{ _("к текущему") }}</a>{% endif %}
+</h2>
 {% set its_all = sel['items'] %}
 {% macro ptcard(pt, cls, var, its_all, vat=0) %}{% set its = its_all|selectattr('pt', 'equalto', pt)|list %}
   <div class="kpi {{ cls }}"><small class="muted"><span class="sw" style="background:var(--{{ var }})"></span>{{ PAYMENT_TYPES[pt] }} · {{ _("аренда") }}</small>

@@ -1701,4 +1701,7 @@ EN = {
     'оплачено − начислено': 'paid − charged',
     'аренда': 'rent',
     'коммунальные': 'utilities',
+    'Предыдущий месяц': 'Previous month',
+    'Следующий месяц': 'Next month',
+    'к текущему': 'back to current',
 }

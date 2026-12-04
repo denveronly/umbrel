@@ -1,4 +1,5 @@
 """Вкладка «Економіка»: підсумки за формами оплати по місяцях, графіки, курс USD (НБУ)."""
+import re
 import json
 import urllib.request
 from datetime import date, datetime, timedelta
@@ -236,8 +237,13 @@ def economics():
     n = n if n in (6, 12, 24, 36) else 12
     # після 15-го — уже наступний місяць (акти за нього готуються наперед: оренда наступного + комунальні поточного)
     show = calc.next_period(cur) if today.day > 15 else cur
+    m_arg = request.args.get("m") or ""
+    m_arg = m_arg if re.fullmatch(r"\d{4}-\d{2}", m_arg) and m_arg <= show else ""
     end = request.args.get("to") or show
     periods = last_months(end, n)
+    if m_arg and m_arg < periods[0]:          # вибраний місяць старший за період — розширюємо період
+        while periods[0] > m_arg and len(periods) < 120:
+            periods.insert(0, calc.prev_period(periods[0]))
     start_d = date(int(periods[0][:4]), int(periods[0][5:]), 1)
     fx_error = ensure_rates(start_d, today)
     s = settings()
@@ -272,7 +278,7 @@ def economics():
         r["yasno"] = yasno.get(up)
 
     now_rate, now_rate_date = rate_on(today)
-    sel = next((r for r in rows if r["period"] == show), rows[-1])
+    sel = next((r for r in rows if r["period"] == (m_arg or show)), rows[-1])
     sel["items"] = month_totals(sel["period"], cur, detail=True)["items"]
     sums = {k: calc.r2(sum(r[k] for r in rows)) for k in (*FORMS, "vat", "total", "rent", "util")}
     sums["usd"] = calc.r2(sum(r["usd"] or 0 for r in rows))
@@ -283,7 +289,9 @@ def economics():
     return render_template("economics.html", rows=rows, sel=sel, sums=sums, chart=chart, months=n, cur=cur,
                            util_rows=util_rows, forecast=price_forecast(cur),
                            now_rate=now_rate, now_rate_date=now_rate_date, fx_error=fx_error,
-                           util_shift=s.get("util_shift", "1") == "1", today=today.isoformat(), tab="overview")
+                           util_shift=s.get("util_shift", "1") == "1", today=today.isoformat(), tab="overview",
+                           show=show, sel_prev=calc.prev_period(sel["period"]),
+                           sel_next=calc.next_period(sel["period"]) if sel["period"] < show else None)
 
 
 @bp.route("/economics/plans")
