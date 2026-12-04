@@ -1699,4 +1699,6 @@ EN = {
     'Оплачено минус начислено, нарастающим итогом. Минус — долг, плюс — переплата.': 'Paid minus charged, cumulative. Negative — debt, positive — overpaid.',
     'переплата': 'overpaid',
     'оплачено − начислено': 'paid − charged',
+    'аренда': 'rent',
+    'коммунальные': 'utilities',
 }

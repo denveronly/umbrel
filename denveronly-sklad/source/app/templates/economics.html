@@ -78,13 +78,23 @@ td.est { color: var(--muted); }
 
 <!-- поточний місяць -->
 <h2>{{ sel.label }}{% if sel.estimated %} <span class="badge warnb">{{ _("оценка") }}</span>{% endif %}</h2>
+{% set its_all = sel['items'] %}
+{% macro ptcard(pt, cls, var, its_all, vat=0) %}{% set its = its_all|selectattr('pt', 'equalto', pt)|list %}
+  <div class="kpi {{ cls }}"><small class="muted"><span class="sw" style="background:var(--{{ var }})"></span>{{ PAYMENT_TYPES[pt] }} · {{ _("аренда") }}</small>
+    <b>{{ money(its|sum(attribute='rent')) }}</b>
+    <small class="muted">{{ _("коммунальные") }} {{ money(its|sum(attribute='util')) }}</small>
+    {% if pt == 'bank_vat' %}<small class="muted">{{ _("в т.ч. ПДВ") }} {{ money(vat) }}</small>{% endif %}</div>{% endmacro %}
 <div class="kpis">
-  <div class="kpi pay-cash"><small class="muted"><span class="sw" style="background:var(--pay-cash)"></span>{{ PAYMENT_TYPES.cash }}</small><b>{{ money(sel.cash) }}</b></div>
-  <div class="kpi pay-bank"><small class="muted"><span class="sw" style="background:var(--pay-bank)"></span>{{ PAYMENT_TYPES.bank }}</small><b>{{ money(sel.bank) }}</b></div>
-  <div class="kpi pay-vat"><small class="muted"><span class="sw" style="background:var(--pay-vat)"></span>{{ PAYMENT_TYPES.bank_vat }}</small><b>{{ money(sel.bank_vat) }}</b><small class="muted">{{ _("в т.ч. ПДВ") }} {{ money(sel.vat) }}</small></div>
-  <div class="kpi total"><small class="muted">{{ _("Всего, грн") }}</small><b>{{ money(sel.total) }}</b>
+  {{ ptcard('cash', 'pay-cash', 'pay-cash', its_all) }}
+  {{ ptcard('bank', 'pay-bank', 'pay-bank', its_all) }}
+  {{ ptcard('bank_vat', 'pay-vat', 'pay-vat', its_all, sel.vat) }}
+  <div class="kpi total"><small class="muted">{{ _("Всего, грн") }}</small>
+    <small>{{ _("Аренда") }} <b style="font-size:inherit">{{ money(its_all|sum(attribute='rent')) }}</b></small>
+    <small>{{ _("Коммунальные") }} <b style="font-size:inherit">{{ money(its_all|sum(attribute='util')) }}</b></small>
+    <b>{{ money(sel.total) }}</b>
     <small class="muted">{% if sel.usd %}≈ ${{ money(sel.usd) }} {{ _("по курсу") }} {{ '%.2f'|format(sel.rate) }}{% else %}USD —{% endif %}</small></div>
 </div>
+
 
 <!-- розшифровка місяця по орендарях: звідки кожна сума -->
 <details class="card ecodetail">
