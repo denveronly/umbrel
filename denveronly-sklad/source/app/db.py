@@ -536,6 +536,13 @@ BEGIN
     UPDATE warehouses SET tenant_since = CASE WHEN NEW.tenant_id IS NULL THEN NULL ELSE date('now', 'localtime') END
     WHERE id = NEW.id;
 END;
+DROP TRIGGER IF EXISTS wh_tenant_reactivate;
+CREATE TRIGGER IF NOT EXISTS wh_tenant_reactivate AFTER UPDATE OF tenant_id ON warehouses
+WHEN NEW.tenant_id IS NOT NULL
+BEGIN
+    -- орендар, якому дали склад, — завжди активний (інакше таблиця «Орендарі» показує склад вільним)
+    UPDATE tenants SET active = 1, moved_out = NULL WHERE id = NEW.tenant_id AND active = 0;
+END;
 CREATE TRIGGER IF NOT EXISTS wh_tenant_insert AFTER INSERT ON warehouses
 WHEN NEW.tenant_id IS NOT NULL AND NEW.tenant_since IS NULL
 BEGIN
@@ -590,6 +597,9 @@ def _migrate(con, site=MAIN_SITE):
 
     # історія оренди: тригери на зміну орендаря складу (ловлять усі шляхи — картка складу, орендаря, виїзд, ШІ)
     con.executescript(TENANCY_TRIGGERS)
+    # 1.71.4: неактивний орендар зі складом — помилка стану; робимо активним (склад у нього справді є)
+    con.execute("UPDATE tenants SET active=1, moved_out=NULL WHERE active=0 AND id IN "
+                "(SELECT tenant_id FROM warehouses WHERE tenant_id IS NOT NULL)")
     # 1.54.1: позначка «з'їхав» для записів, що закінчились у день виїзду орендаря (одноразово)
     if not con.execute("SELECT 1 FROM settings WHERE key='tenancy_moved_out_v1'").fetchone():
         con.execute("UPDATE warehouse_tenancy SET moved_out=1 WHERE ended IS NOT NULL AND EXISTS "
