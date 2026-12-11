@@ -1,0 +1,285 @@
+"""Insider Desk: one process. A scheduler runs the five desks; FastAPI serves the dashboard."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import os
+import random
+import secrets
+import time
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Awaitable, Callable
+
+from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
+
+from . import __version__, config, db, llm, net, scoring
+from .bots import brief, congress, convergence, form4, whales
+
+WEB = os.path.join(os.path.dirname(__file__), "web")
+
+
+@dataclass
+class Desk:
+    name: str
+    label: str
+    what: str
+    fn: Callable[[], Awaitable[str | None]]
+    interval: Callable[[], int]
+    enabled: Callable[[], bool] = lambda: True
+    timeout: int = 900
+    kick: asyncio.Event = field(default_factory=asyncio.Event)
+    running: bool = False
+    next_ts: float = 0.0
+
+
+DESKS = [
+    Desk("form4", "Form 4 Watch", "SEC EDGAR Form 4s: keeps only open-market cash buys (code P)",
+         form4.run_once, lambda: config.get("form4_interval_s"), lambda: config.get("form4_enabled")),
+    Desk("congress", "Congress Radar", "House Clerk and Senate eFD periodic transaction reports",
+         congress.run_once, lambda: config.get("congress_interval_s"),
+         lambda: config.get("congress_enabled") or config.get("senate_enabled"), timeout=1800),
+    Desk("whales", "Whale Tracker", "Top Polymarket wallets: fires when several buy the same outcome together",
+         whales.run_once, lambda: config.get("whales_interval_s"), lambda: config.get("whales_enabled")),
+    Desk("convergence", "Convergence", "Scores every survivor out of 100; Claude makes the judgement calls",
+         convergence.run_once, lambda: 20, timeout=1800),
+    Desk("brief", "Brief", "Five-line Discord alerts and the daily digest", brief.run_once, lambda: 60),
+]
+BY_NAME = {d.name: d for d in DESKS}
+
+
+def _state(d: Desk, **kw: Any) -> None:
+    db.run("INSERT OR IGNORE INTO bot_state(bot) VALUES(?)", (d.name,))
+    sets = ", ".join(f"{k}=?" for k in kw)
+    db.run(f"UPDATE bot_state SET {sets} WHERE bot=?", (*kw.values(), d.name))
+
+
+async def _loop(d: Desk, delay: float) -> None:
+    await asyncio.sleep(delay)
+    backoff = 0.0
+    while True:
+        if d.enabled():
+            d.running = True
+            _state(d, last_run_ts=db.now())
+            try:
+                note = await asyncio.wait_for(d.fn(), d.timeout)
+                _state(d, last_ok_ts=db.now(), last_error=None, note=note or "")
+                db.run("UPDATE bot_state SET runs=runs+1 WHERE bot=?", (d.name,))
+                backoff = 0.0
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # a desk must never take the process down
+                msg = f"{type(e).__name__}: {e}"[:400] if not isinstance(e, asyncio.TimeoutError) else "timed out"
+                prev = db.one("SELECT last_error FROM bot_state WHERE bot=?", (d.name,))
+                if not prev or prev["last_error"] != msg:
+                    db.log(d.name, msg, "error")
+                _state(d, last_error=msg)
+                # A refusal (403) means slow right down; other errors retry sooner.
+                floor = 900.0 if isinstance(e, net.Blocked) else 60.0
+                backoff = min(6 * 3600.0, max(floor, backoff * 2))
+            finally:
+                d.running = False
+        wait = max(float(d.interval()), backoff) * random.uniform(1.0, 1.1)
+        d.next_ts = time.time() + wait
+        try:
+            await asyncio.wait_for(d.kick.wait(), wait)
+        except asyncio.TimeoutError:
+            pass
+        d.kick.clear()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    db.connect()
+    db.prune()
+    tasks = []
+    if os.environ.get("DESK_NO_BOTS") != "1":
+        tasks = [asyncio.create_task(_loop(d, 2 + i * 3)) for i, d in enumerate(DESKS)]
+        db.log("desk", f"Insider Desk {__version__} started")
+    yield
+    for t in tasks:
+        t.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    await net.close()
+
+
+app = FastAPI(title="Insider Desk", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None)
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    path = request.url.path
+    password = os.environ.get("DASH_PASSWORD", "")
+    if password and path != "/healthz":
+        ok = False
+        auth = request.headers.get("authorization", "")
+        if auth.lower().startswith("basic "):
+            try:
+                _, _, given = base64.b64decode(auth[6:]).decode().partition(":")
+                ok = secrets.compare_digest(given, password)
+            except Exception:
+                ok = False
+        if not ok:
+            return Response("Sign in", 401, {"WWW-Authenticate": 'Basic realm="Insider Desk"'})
+    # Changes must come from this page's own script: a custom header forces a CORS preflight,
+    # which other sites fail, so a stray web page can't rewrite settings behind your back.
+    if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("x-desk") != "1":
+        return JSONResponse({"detail": "missing X-Desk header"}, 403)
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    if path == "/" or path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.get("/healthz")
+async def healthz() -> dict[str, Any]:
+    return {"ok": True, "version": __version__}
+
+
+@app.get("/")
+async def index() -> FileResponse:
+    return FileResponse(os.path.join(WEB, "index.html"), media_type="text/html")
+
+
+def _desk_view(d: Desk) -> dict[str, Any]:
+    row = db.one("SELECT * FROM bot_state WHERE bot=?", (d.name,))
+    s = dict(row) if row else {}
+    enabled = bool(d.enabled())
+    note = s.get("note") or ""
+    if not enabled:
+        state = "off"
+    elif d.running:
+        state = "running"
+    elif s.get("last_error"):
+        state = "error"
+    elif note.startswith("waiting"):
+        state = "waiting"
+    elif s.get("last_ok_ts"):
+        state = "ok"
+    else:
+        state = "starting"
+    return {"name": d.name, "label": d.label, "what": d.what, "state": state, "note": note,
+            "error": s.get("last_error"), "last_run_ts": s.get("last_run_ts"), "last_ok_ts": s.get("last_ok_ts"),
+            "runs": s.get("runs", 0), "interval_s": int(d.interval()), "next_ts": int(d.next_ts) if enabled else None}
+
+
+def _day(offset_days: int) -> str:
+    return datetime.fromtimestamp(db.now() - offset_days * 86400, timezone.utc).strftime("%Y-%m-%d")
+
+
+@app.get("/api/overview")
+async def overview() -> dict[str, Any]:
+    claude = llm.status()
+    setup = [
+        {"key": "claude_code_oauth_token", "done": claude["state"] not in ("setup",),
+         "text": "Connect your Claude subscription (run `claude setup-token`, paste the token)"},
+        {"key": "sec_contact", "done": bool(str(config.get("sec_contact")).strip()) or not config.get("form4_enabled"),
+         "text": "Add a contact e-mail for SEC EDGAR (required by the SEC for automated access)"},
+        {"key": "discord_webhook_url", "done": bool(str(config.get("discord_webhook_url")).strip()),
+         "text": "Add a Discord webhook so alerts can reach you"},
+    ]
+    daily = db.all("SELECT substr(bucket, 1, 10) AS day, metric, SUM(n) AS n FROM funnel WHERE bucket >= ? "
+                   "GROUP BY day, metric", (_day(13),))
+    days: dict[str, dict[str, int]] = {_day(i): {"scanned": 0, "killed": 0, "survivors": 0, "alerts": 0} for i in range(13, -1, -1)}
+    for r in daily:
+        slot = days.get(r["day"])
+        if slot is None:
+            continue
+        key = "killed" if r["metric"].startswith("killed:") else r["metric"]
+        if key in slot:
+            slot[key] += r["n"]
+    return {
+        "version": __version__, "now": db.now(), "min_score": config.get("min_score"),
+        "funnel_24h": brief.funnel(24), "funnel_all": brief.funnel(None),
+        "days": [{"day": k, **v} for k, v in days.items()],
+        "desks": [_desk_view(d) for d in DESKS], "claude": claude, "setup": setup,
+        "pending_reviews": db.one("SELECT COUNT(*) AS n FROM signals WHERE ai_status='pending'")["n"],
+    }
+
+
+def _signal_view(row: Any) -> dict[str, Any]:
+    s = dict(row)
+    for k in ("facts", "parts", "ai"):
+        s[k] = json.loads(s[k]) if s[k] else ({} if k != "ai" else None)
+    s["max"] = scoring.MAX.get(s["kind"], {})
+    s["brief"] = brief.lines(s)
+    return s
+
+
+@app.get("/api/signals")
+async def signals(kind: str = "", min_score: int = 0, show_noise: bool = True, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+    where, params = ["score >= ?"], [min_score]
+    if kind:
+        where.append("kind = ?")
+        params.append(kind)
+    if not show_noise:
+        where.append("ai_status <> 'noise'")
+    limit = max(1, min(limit, 200))
+    rows = db.all(f"SELECT * FROM signals WHERE {' AND '.join(where)} ORDER BY created_ts DESC, id DESC LIMIT ? OFFSET ?",
+                  (*params, limit, max(0, offset)))
+    total = db.one(f"SELECT COUNT(*) AS n FROM signals WHERE {' AND '.join(where)}", params)["n"]
+    return {"total": total, "items": [_signal_view(r) for r in rows]}
+
+
+@app.get("/api/events")
+async def events(limit: int = 80) -> list[dict[str, Any]]:
+    return [dict(r) for r in db.all("SELECT * FROM events ORDER BY id DESC LIMIT ?", (max(1, min(limit, 500)),))]
+
+
+@app.get("/api/settings")
+async def get_settings() -> list[dict[str, Any]]:
+    return config.public()
+
+
+@app.put("/api/settings")
+async def put_settings(values: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    try:
+        config.set_many(values)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    llm.resume()  # a new token or model should be tried straight away
+    if "sec_contact" in values or "form4_enabled" in values:
+        BY_NAME["form4"].kick.set()
+    db.log("desk", "settings changed: " + ", ".join(sorted(values)))
+    return {"ok": True}
+
+
+@app.post("/api/desks/{name}/run")
+async def run_desk(name: str) -> dict[str, Any]:
+    d = BY_NAME.get(name)
+    if d is None:
+        raise HTTPException(404, "no such desk")
+    d.kick.set()
+    return {"ok": True}
+
+
+@app.post("/api/test/claude")
+async def test_claude() -> dict[str, Any]:
+    try:
+        return await llm.self_test()
+    except llm.ClaudeError as e:
+        raise HTTPException(502, str(e)) from None
+
+
+@app.post("/api/test/discord")
+async def test_discord() -> dict[str, Any]:
+    try:
+        await brief.send("✅ **Insider Desk** is connected. Alerts scoring "
+                         f"{config.get('min_score')}/100 or more will arrive here as five-line briefs.")
+    except Exception as e:
+        raise HTTPException(502, str(e)) from None
+    return {"ok": True}
+
+
+@app.post("/api/test/digest")
+async def test_digest() -> dict[str, Any]:
+    try:
+        await brief.send(brief.digest_text())
+    except Exception as e:
+        raise HTTPException(502, str(e)) from None
+    return {"ok": True}

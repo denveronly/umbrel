@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FinancialDisclosure>
+  <Member><Prefix>Hon.</Prefix><Last>Castellanos</Last><First>Rafael</First><Suffix /><FilingType>P</FilingType><StateDst>TX23</StateDst><Year>2026</Year><FilingDate>12/9/2026</FilingDate><DocID>20031122</DocID></Member>
+  <Member><Prefix>Hon.</Prefix><Last>Whitfield</Last><First>Joan</First><Suffix /><FilingType>O</FilingType><StateDst>OH04</StateDst><Year>2026</Year><FilingDate>5/14/2026</FilingDate><DocID>10059871</DocID></Member>
+  <Member><Prefix /><Last>Brandt</Last><First>Ellis</First><Suffix>Jr.</Suffix><FilingType>P</FilingType><StateDst>WA07</StateDst><Year>2026</Year><FilingDate>3/2/2026</FilingDate><DocID>20029001</DocID></Member>
+</FinancialDisclosure>

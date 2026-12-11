@@ -1,0 +1,44 @@
+manifestVersion: 1
+id: denveronly-insider-desk
+name: Insider Desk
+tagline: Five desks that read insider, Congress and whale filings and ping Discord
+icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
+category: finance
+version: "1.0.0"
+port: 60088
+description: >-
+  Insider Desk watches three public record feeds around the clock and pings Discord
+  only when something clears a high bar.
+
+
+  Form 4 Watch reads every new SEC Form 4 and keeps only open-market cash purchases
+  (code P) above your size floor; grants, option exercises, 10b5-1 plan trades and sales
+  are dropped. Congress Radar reads House Clerk and Senate eFD transaction reports.
+  Whale Tracker follows the top Polymarket wallets and fires when several of them buy
+  the same outcome inside a short window.
+
+
+  Convergence scores every survivor out of 100 (cluster buys, committee jurisdiction,
+  whale overlap) and Brief sends a five-line Discord message with size, entry price and
+  the official filing link.
+
+
+  The judgement calls are made by Claude Code running headless on your own Claude
+  subscription: paste a token from `claude setup-token` in Settings. No API key and no
+  paid data feed is needed.
+
+
+  This is a research and alerting tool. It never places trades, and filings are
+  disclosed days to weeks after the trade happened.
+developer: denveronly
+website: https://github.com/denveronly/umbrel/tree/main/denveronly-insider-desk/source
+submitter: denveronly
+submission: https://github.com/denveronly/umbrel
+repo: https://github.com/denveronly/umbrel/tree/main/denveronly-insider-desk/source
+support: https://github.com/denveronly/umbrel/issues
+gallery: []
+releaseNotes: ""
+dependencies: []
+path: ""
+defaultUsername: ""
+defaultPassword: ""

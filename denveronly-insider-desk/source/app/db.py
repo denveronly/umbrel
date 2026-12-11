@@ -1,0 +1,185 @@
+"""SQLite storage. One connection, used only from the event-loop thread."""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import time
+from datetime import datetime, timezone
+from typing import Any, Iterable
+
+_conn: sqlite3.Connection | None = None
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+-- Everything we have already looked at, so nothing is processed twice.
+CREATE TABLE IF NOT EXISTS seen (
+  source TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL,
+  PRIMARY KEY (source, id)
+);
+
+-- Per-hour counters (UTC, "YYYY-MM-DD HH") behind the "scanned -> killed -> survivors -> alerts" funnel.
+CREATE TABLE IF NOT EXISTS funnel (
+  bucket TEXT NOT NULL, bot TEXT NOT NULL, metric TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (bucket, bot, metric)
+);
+
+CREATE TABLE IF NOT EXISTS insider_buys (
+  id INTEGER PRIMARY KEY, accession TEXT UNIQUE NOT NULL, filed_ts INTEGER NOT NULL,
+  issuer_cik TEXT, issuer_name TEXT, ticker TEXT,
+  owner_cik TEXT, owner_name TEXT, role TEXT, officer_title TEXT,
+  shares REAL, avg_price REAL, usd REAL, tx_date TEXT,
+  shares_after REAL, pct_increase REAL, footnotes TEXT, url TEXT
+);
+CREATE INDEX IF NOT EXISTS insider_buys_ticker ON insider_buys(ticker, filed_ts);
+
+CREATE TABLE IF NOT EXISTS congress_filings (
+  id INTEGER PRIMARY KEY, chamber TEXT NOT NULL, doc_id TEXT NOT NULL,
+  member TEXT, state TEXT, bioguide TEXT, filed_date TEXT, url TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',  -- pending | parsed | paper | failed
+  attempts INTEGER NOT NULL DEFAULT 0, created_ts INTEGER NOT NULL,
+  UNIQUE (chamber, doc_id)
+);
+
+CREATE TABLE IF NOT EXISTS congress_trades (
+  id INTEGER PRIMARY KEY, filing_id INTEGER NOT NULL REFERENCES congress_filings(id),
+  chamber TEXT, member TEXT, bioguide TEXT, owner TEXT, asset TEXT, ticker TEXT, asset_type TEXT,
+  tx_type TEXT, tx_date TEXT, amount_min REAL, amount_max REAL, description TEXT,
+  filed_date TEXT, url TEXT, created_ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS congress_trades_ticker ON congress_trades(ticker, created_ts);
+
+CREATE TABLE IF NOT EXISTS whale_wallets (
+  wallet TEXT PRIMARY KEY, name TEXT, pnl REAL, vol REAL, rank INTEGER, refreshed_ts INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS whale_trades (
+  id INTEGER PRIMARY KEY, uid TEXT UNIQUE NOT NULL, wallet TEXT NOT NULL,
+  condition_id TEXT NOT NULL, outcome TEXT, size REAL, price REAL, usd REAL, ts INTEGER NOT NULL,
+  title TEXT, slug TEXT, event_slug TEXT
+);
+CREATE INDEX IF NOT EXISTS whale_trades_ts ON whale_trades(ts);
+
+-- One row per thing worth a human's attention after the hard filters.
+CREATE TABLE IF NOT EXISTS signals (
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, ref TEXT UNIQUE NOT NULL,
+  ticker TEXT, title TEXT, url TEXT, facts TEXT NOT NULL,
+  parts TEXT NOT NULL DEFAULT '{}', score INTEGER NOT NULL DEFAULT 0,
+  ai_status TEXT NOT NULL DEFAULT 'pending',  -- pending | done | skipped | noise
+  ai TEXT, alerted INTEGER NOT NULL DEFAULT 0, dirty INTEGER NOT NULL DEFAULT 0,
+  event_ts INTEGER NOT NULL, created_ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS signals_created ON signals(created_ts);
+CREATE INDEX IF NOT EXISTS signals_ticker ON signals(ticker, event_ts);
+
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, bot TEXT NOT NULL, level TEXT NOT NULL, msg TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bot_state (
+  bot TEXT PRIMARY KEY, last_run_ts INTEGER, last_ok_ts INTEGER, last_error TEXT,
+  runs INTEGER NOT NULL DEFAULT 0, note TEXT
+);
+
+CREATE TABLE IF NOT EXISTS ai_usage (day TEXT PRIMARY KEY, calls INTEGER NOT NULL DEFAULT 0, cost_usd REAL NOT NULL DEFAULT 0);
+
+CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+
+
+def connect(path: str | None = None) -> sqlite3.Connection:
+    global _conn
+    if path is None:
+        data_dir = os.environ.get("DATA_DIR", "/data")
+        os.umask(0o077)  # the database (and its WAL) hold the Claude token and webhook URL
+        os.makedirs(data_dir, exist_ok=True)
+        path = os.path.join(data_dir, "insider-desk.db")
+    conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.executescript(SCHEMA)
+    if path != ":memory:":
+        try:
+            os.chmod(path, 0o600)  # holds the Claude token and webhook URL
+        except OSError:
+            pass
+    _conn = conn
+    return conn
+
+
+def conn() -> sqlite3.Connection:
+    if _conn is None:
+        return connect()
+    return _conn
+
+
+def run(sql: str, params: Iterable[Any] = ()) -> int:
+    cur = conn().execute(sql, tuple(params))
+    return cur.lastrowid or 0
+
+
+def all(sql: str, params: Iterable[Any] = ()) -> list[sqlite3.Row]:  # noqa: A001
+    return conn().execute(sql, tuple(params)).fetchall()
+
+
+def one(sql: str, params: Iterable[Any] = ()) -> sqlite3.Row | None:
+    return conn().execute(sql, tuple(params)).fetchone()
+
+
+# --- helpers ---------------------------------------------------------------
+
+def now() -> int:
+    return int(time.time())
+
+
+def today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def bucket(hours_ago: float = 0) -> str:
+    return datetime.fromtimestamp(time.time() - hours_ago * 3600, timezone.utc).strftime("%Y-%m-%d %H")
+
+
+def mark_seen(source: str, id_: str) -> bool:
+    """True if this is the first time we see it."""
+    cur = conn().execute("INSERT OR IGNORE INTO seen(source,id,ts) VALUES(?,?,?)", (source, id_, now()))
+    return cur.rowcount == 1
+
+
+def is_seen(source: str, id_: str) -> bool:
+    return one("SELECT 1 AS x FROM seen WHERE source=? AND id=?", (source, id_)) is not None
+
+
+def has_seen_any(source: str) -> bool:
+    return one("SELECT 1 AS x FROM seen WHERE source=? LIMIT 1", (source,)) is not None
+
+
+def count(bot: str, metric: str, n: int = 1) -> None:
+    if n:
+        run("INSERT INTO funnel(bucket,bot,metric,n) VALUES(?,?,?,?) "
+            "ON CONFLICT(bucket,bot,metric) DO UPDATE SET n=n+excluded.n", (bucket(), bot, metric, n))
+
+
+def log(bot: str, msg: str, level: str = "info") -> None:
+    run("INSERT INTO events(ts,bot,level,msg) VALUES(?,?,?,?)", (now(), bot, level, msg[:500]))
+    print(f"{level.upper():5} {bot}: {msg[:500]}", flush=True)  # also visible in `docker logs`
+    run("DELETE FROM events WHERE id <= (SELECT MAX(id) FROM events) - 2000")
+
+
+def kv_get(key: str, default: Any = None) -> Any:
+    row = one("SELECT value FROM kv WHERE key=?", (key,))
+    return json.loads(row["value"]) if row else default
+
+
+def kv_set(key: str, value: Any) -> None:
+    run("INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, json.dumps(value)))
+
+
+def prune(days: int = 120) -> None:
+    cutoff = now() - days * 86400
+    run("DELETE FROM seen WHERE ts < ?", (cutoff,))
+    run("DELETE FROM whale_trades WHERE ts < ?", (now() - 14 * 86400,))

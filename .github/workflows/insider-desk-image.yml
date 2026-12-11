@@ -1,0 +1,58 @@
+name: Build Insider Desk image
+
+# Runs the tests, then builds the denveronly-insider-desk image for amd64 and arm64 and
+# publishes it to GHCR. The version comes from denveronly-insider-desk/source/VERSION.
+# After a new version, update the image tag in denveronly-insider-desk/docker-compose.yml
+# and version in umbrel-app.yml (and __version__ in source/app/__init__.py).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "denveronly-insider-desk/source/**"
+      - ".github/workflows/insider-desk-image.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        id: v
+        run: echo "version=$(tr -d '[:space:]' < denveronly-insider-desk/source/VERSION)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Tests
+        working-directory: denveronly-insider-desk/source
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
+          pip install -r requirements-dev.txt
+          pytest -q
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: denveronly-insider-desk/source
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/denveronly/insider-desk:${{ steps.v.outputs.version }}
+            ghcr.io/denveronly/insider-desk:latest
+          cache-from: type=gha,scope=insider-desk
+          cache-to: type=gha,mode=max,scope=insider-desk

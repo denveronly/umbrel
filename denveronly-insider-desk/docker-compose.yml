@@ -1,0 +1,19 @@
+services:
+
+  app_proxy:
+    environment:
+      # Format: <app-id>_<service-name>_1
+      APP_HOST: denveronly-insider-desk_app_1
+      APP_PORT: 8787
+      # Umbrel login stays on: the page holds your Claude token and Discord webhook
+
+  app:
+    # Image is built by GitHub Actions from ./source (workflow .github/workflows/insider-desk-image.yml)
+    image: ghcr.io/denveronly/insider-desk:1.0.0
+    restart: on-failure
+    stop_grace_period: 30s
+    volumes:
+      # settings, Claude token, signal history
+      - ${APP_DATA_DIR}/data:/data
+    environment:
+      TZ: Europe/Kyiv

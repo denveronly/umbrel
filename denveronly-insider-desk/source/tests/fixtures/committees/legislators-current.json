@@ -1,0 +1,5 @@
+[{"id":{"bioguide":"D000001"},"name":{"first":"Marguerite","last":"Dupree","official_full":"Marguerite Dupree"},"terms":[{"type":"sen","state":"LA","party":"Republican"}]},
+ {"id":{"bioguide":"C000002"},"name":{"first":"Rafael","last":"Castellanos","official_full":"Rafael Castellanos"},"terms":[{"type":"rep","state":"TX","district":23,"party":"Democrat"}]},
+ {"id":{"bioguide":"C000003"},"name":{"first":"Maria","last":"Castellanos","official_full":"Maria Castellanos"},"terms":[{"type":"rep","state":"FL","district":9,"party":"Republican"}]},
+ {"id":{"bioguide":"S000004"},"name":{"first":"Ann","last":"Smith","official_full":"Ann Smith"},"terms":[{"type":"rep","state":"NY","district":1,"party":"Democrat"}]},
+ {"id":{"bioguide":"S000005"},"name":{"first":"Andrew","last":"Smith","official_full":"Andrew Smith"},"terms":[{"type":"rep","state":"NY","district":2,"party":"Republican"}]}]

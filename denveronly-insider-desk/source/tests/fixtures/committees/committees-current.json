@@ -1,0 +1,2 @@
+[{"type":"senate","name":"Senate Committee on Armed Services","thomas_id":"SSAS","jurisdiction":"Aeronautical and space activities peculiar to or primarily associated with the development of weapons systems or military operations; the common defense; the Department of Defense.","subcommittees":[{"name":"Seapower","thomas_id":"13"}]},
+ {"type":"house","name":"House Committee on Energy and Commerce","thomas_id":"HSIF","subcommittees":[{"name":"Health","thomas_id":"14"}]}]

@@ -1,0 +1,30 @@
+# Standalone: build and run on the Umbrel box (or any Docker host) over SSH,
+# without the app store. From this folder:
+#
+#   cp .env.example .env      # optional, settings can also be made in the dashboard
+#   sudo docker compose up -d --build
+#   open http://umbrel.local:8791
+#
+# The normal way to run it is the Insider Desk app in the Denveronlyz app store
+# (../umbrel-app.yml and ../docker-compose.yml).
+
+services:
+  desk:
+    build: .
+    image: insider-desk:local
+    container_name: insider-desk
+    restart: unless-stopped
+    init: false            # tini is already the entrypoint
+    ports:
+      - "${DESK_PORT:-8791}:8787"
+    environment:
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      SEC_CONTACT: ${SEC_CONTACT:-}
+      DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
+      DASH_PASSWORD: ${DASH_PASSWORD:-}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./data:/data
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g

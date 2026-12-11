@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<ownershipDocument>
+  <documentType>4</documentType>
+  <issuer><issuerCik>0000999002</issuerCik><issuerName>Harbor Software Inc</issuerName><issuerTradingSymbol>HSFT</issuerTradingSymbol></issuer>
+  <reportingOwner>
+    <reportingOwnerId><rptOwnerCik>0001888002</rptOwnerCik><rptOwnerName>Lindqvist Par</rptOwnerName></reportingOwnerId>
+    <reportingOwnerRelationship><isDirector>true</isDirector><isOfficer>false</isOfficer><isTenPercentOwner>false</isTenPercentOwner><isOther>false</isOther></reportingOwnerRelationship>
+  </reportingOwner>
+  <aff10b5One>1</aff10b5One>
+  <nonDerivativeTable><nonDerivativeTransaction><securityTitle><value>Common Stock</value></securityTitle><transactionDate><value>2026-12-07</value></transactionDate><transactionCoding><transactionCode>P</transactionCode></transactionCoding><transactionAmounts><transactionShares><value>20000</value></transactionShares><transactionPricePerShare><value>41.10</value></transactionPricePerShare><transactionAcquiredDisposedCode><value>A</value></transactionAcquiredDisposedCode></transactionAmounts><postTransactionAmounts><sharesOwnedFollowingTransaction><value>60000</value></sharesOwnedFollowingTransaction></postTransactionAmounts><ownershipNature><directOrIndirectOwnership><value>D</value></directOrIndirectOwnership></ownershipNature></nonDerivativeTransaction></nonDerivativeTable>
+</ownershipDocument>
