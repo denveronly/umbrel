@@ -9,7 +9,7 @@ services:
 
   app:
     # Image is built by GitHub Actions from ./source (workflow .github/workflows/insider-desk-image.yml)
-    image: ghcr.io/denveronly/insider-desk:1.0.1
+    image: ghcr.io/denveronly/insider-desk:1.0.2
     restart: on-failure
     stop_grace_period: 30s
     volumes:

@@ -4,7 +4,7 @@ name: Insider Desk
 tagline: Five desks that read insider, Congress and whale filings and ping Discord
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.0.1"
+version: "1.0.2"
 port: 60088
 description: >-
   Insider Desk watches three public record feeds around the clock and pings Discord
@@ -38,9 +38,9 @@ repo: https://github.com/denveronly/umbrel/tree/main/denveronly-insider-desk/sou
 support: https://github.com/denveronly/umbrel/issues
 gallery: []
 releaseNotes: >-
-  A Claude token pasted from a narrow terminal (with line breaks or spaces inside) is now
-  repaired automatically, including one you already saved. Wrong pastes are refused with a
-  clear reason, and Test Claude explains what to do when a token is rejected.
+  Model names typed like "Fable 5.2" or "Sonnet" now work (they are converted to what
+  Claude Code accepts). A model Claude Code refuses is shown as a paused state with a clear
+  reason instead of failing every filing, and work that failed that way is retried once.
 dependencies: []
 path: ""
 defaultUsername: ""
