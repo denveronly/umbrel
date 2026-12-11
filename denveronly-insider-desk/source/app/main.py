@@ -91,10 +91,24 @@ async def _loop(d: Desk, delay: float) -> None:
         d.kick.clear()
 
 
+def _retry_after_setup_fix() -> None:
+    """Up to 1.0.1 a wrong model name made every Claude call fail, and each failure was booked
+    against the filing itself. Once per install, put that work back in the queue."""
+    if db.kv_get("retry_1_0_2"):
+        return
+    recent = db.now() - 14 * 86400
+    db.run("UPDATE congress_filings SET status='pending', attempts=0 WHERE status='failed' AND created_ts > ?", (recent,))
+    db.run("UPDATE congress_filings SET attempts=0 WHERE status='pending'")
+    db.run("UPDATE signals SET ai_status='pending' WHERE ai_status='skipped' AND alerted=0 AND created_ts > ?",
+           (db.now() - 2 * 86400,))
+    db.kv_set("retry_1_0_2", db.now())
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.connect()
     db.prune()
+    _retry_after_setup_fix()
     tasks = []
     if os.environ.get("DESK_NO_BOTS") != "1":
         tasks = [asyncio.create_task(_loop(d, 2 + i * 3)) for i, d in enumerate(DESKS)]

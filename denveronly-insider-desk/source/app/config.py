@@ -42,7 +42,9 @@ FIELDS: list[Field] = [
           "up from a narrow terminal are removed for you. Valid for one year. Uses your Pro/Max "
           "subscription, not API billing."),
     Field("claude_model", "sonnet", "str", "Model", "Claude",
-          "A Claude Code model alias (haiku, sonnet, opus) or a full model name."),
+          "One word: haiku, sonnet, opus or fable (always the newest of that family), or a model ID "
+          "such as claude-sonnet-5-5. A name typed like \"Sonnet 5.5\" is converted to its ID. "
+          "Bigger models use up more of your subscription per call; sonnet is enough for this job."),
     Field("claude_daily_cap", 150, "int", "Max Claude calls per day", "Claude",
           "Protects your subscription limits. Resets at midnight UTC.", lo=0, hi=5000),
     Field("ai_mode", "all", "choice", "When to ask Claude", "Claude",
@@ -125,6 +127,25 @@ def clean_token(raw: Any) -> str:
     return v
 
 
+_MODEL_NAME = re.compile(r"(?:claude[ \-])?([a-z]+)[ \-]?(\d+)(?:[ .\-](\d+))?", re.I)
+
+
+def clean_model(raw: Any) -> str:
+    """Turn what a person types ("Fable 5.2", "Sonnet") into what `claude --model` accepts."""
+    v = str(raw).strip()
+    if not v:
+        raise ValueError("Model: use haiku, sonnet, opus or fable, or a model ID such as claude-sonnet-5-5.")
+    if re.fullmatch(r"[A-Za-z]+", v):
+        return v.lower()                       # an alias
+    if m := _MODEL_NAME.fullmatch(v):          # "Fable 5.2", "Claude Opus 5.5", "sonnet-5"
+        family, major, minor = m.group(1).lower(), m.group(2), m.group(3)
+        return f"claude-{family}-{major}" + (f"-{minor}" if minor else "")
+    if re.search(r"\s", v):
+        raise ValueError("Model: use haiku, sonnet, opus or fable, or a model ID such as claude-sonnet-5-5 "
+                         "(no spaces).")
+    return v                                   # already an ID
+
+
 def _coerce(f: Field, raw: Any) -> Any:
     if f.kind == "bool":
         if isinstance(raw, bool):
@@ -137,6 +158,8 @@ def _coerce(f: Field, raw: Any) -> Any:
     else:
         if f.key == "claude_code_oauth_token":
             return clean_token(raw)
+        if f.key == "claude_model":
+            return clean_model(raw)
         v = str(raw).strip()
         if f.kind == "choice" and v not in f.choices:
             raise ValueError(f"{f.key}: must be one of {', '.join(f.choices)}")

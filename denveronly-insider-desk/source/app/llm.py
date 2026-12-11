@@ -132,6 +132,12 @@ def _classify_failure(res: dict[str, Any]) -> ClaudeError:
                    f"`claude setup-token` again and paste the whole token. [{msg}]")
         _pause(6 * 3600, f"Claude sign-in failed: {msg}")
         return ClaudeUnavailable(msg)
+    if http == 404 or "selected model" in low or "model not found" in low:
+        model = config.get("claude_model")
+        msg = (f"Claude Code does not accept the model \"{model}\": it is misspelled or not included in your "
+               f"subscription. In Settings set Model to haiku, sonnet, opus or fable. [{msg[:160]}]")
+        _pause(6 * 3600, msg)
+        return ClaudeUnavailable(msg)
     if http is None and any(w in low for w in _NETWORK_WORDS):
         _pause(5 * 60, f"Could not reach Anthropic from this container: {msg}")
         return ClaudeUnavailable(msg)

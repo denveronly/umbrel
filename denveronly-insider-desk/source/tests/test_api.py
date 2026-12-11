@@ -122,3 +122,16 @@ def test_wrong_pastes_are_refused_with_a_reason(client, pasted, says):
 def test_test_claude_without_a_token_says_so(client):
     r = client.post("/api/test/claude", headers=H)
     assert r.status_code == 502 and "No subscription token is saved yet" in r.json()["detail"]
+
+
+def test_work_that_failed_for_setup_reasons_is_requeued_once_after_the_update():
+    from app import main
+    now = db.now()
+    db.run("INSERT INTO congress_filings(chamber,doc_id,member,url,status,attempts,created_ts) "
+           "VALUES('house','20037940','Member','https://example.org/x.pdf','failed',3,?)", (now,))
+    main._retry_after_setup_fix()
+    row = db.one("SELECT status, attempts FROM congress_filings WHERE doc_id='20037940'")
+    assert (row["status"], row["attempts"]) == ("pending", 0)
+    db.run("UPDATE congress_filings SET status='failed', attempts=3")
+    main._retry_after_setup_fix()                               # only once per install
+    assert db.one("SELECT status FROM congress_filings WHERE doc_id='20037940'")["status"] == "failed"

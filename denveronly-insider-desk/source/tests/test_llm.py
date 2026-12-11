@@ -112,3 +112,32 @@ def test_errors_reported_as_a_list_are_not_swallowed():
     e = llm._classify_failure({"is_error": True, "subtype": "error_during_execution",
                                "errors": ["Something specific went wrong."]})
     assert "Something specific went wrong." in str(e)
+
+
+@pytest.mark.parametrize("typed,stored", [
+    ("Fable 5.2", "claude-fable-5-2"), ("Claude Opus 5.5", "claude-opus-5-5"), ("sonnet 5", "claude-sonnet-5"),
+    ("Sonnet", "sonnet"), ("  fable ", "fable"), ("claude-haiku-5-5", "claude-haiku-5-5"),
+    ("claude-opus-4-8[1m]", "claude-opus-4-8[1m]"),
+])
+def test_model_names_typed_by_a_person_become_what_the_cli_accepts(typed, stored):
+    config.set_many({"claude_model": typed})
+    assert config.get("claude_model") == stored
+
+
+def test_a_model_name_saved_by_an_older_version_is_repaired_and_nonsense_is_refused():
+    import json
+    db.run("INSERT INTO settings(key,value) VALUES('claude_model',?)", (json.dumps("Fable 5.2"),))
+    assert config.get("claude_model") == "claude-fable-5-2"
+    with pytest.raises(ValueError, match="no spaces"):
+        config.set_many({"claude_model": "the best one please"})
+
+
+def test_a_refused_model_pauses_claude_instead_of_failing_each_filing():
+    config.set_many({"claude_code_oauth_token": "sk-ant-oat01-test-token-0000000000000000-1234", "claude_model": "nosuchmodel"})
+    e = llm._classify_failure({"is_error": True, "api_error_status": 404, "result":
+                               "There's an issue with the selected model (nosuchmodel). It may not exist or you may "
+                               "not have access to it. Run --model to pick a different model."})
+    assert isinstance(e, llm.ClaudeUnavailable) and '"nosuchmodel"' in str(e) and "set Model to" in str(e)
+    st = llm.status()
+    assert st["state"] == "paused" and "does not accept the model" in st["detail"]
+    llm.resume()
