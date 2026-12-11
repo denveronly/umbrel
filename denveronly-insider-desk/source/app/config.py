@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -36,8 +37,10 @@ class Field:
 FIELDS: list[Field] = [
     # --- Claude -----------------------------------------------------------
     Field("claude_code_oauth_token", "", "secret", "Claude subscription token", "Claude",
-          "Run `claude setup-token` on any computer where you are signed in to Claude Code and paste "
-          "the token here. Valid for one year. Uses your Pro/Max subscription, not API billing."),
+          "Run `claude setup-token` in a terminal (a shell command, not inside a Claude chat) and paste "
+          "the token it prints: one string starting with sk-ant-oat01-. Line breaks and spaces picked "
+          "up from a narrow terminal are removed for you. Valid for one year. Uses your Pro/Max "
+          "subscription, not API billing."),
     Field("claude_model", "sonnet", "str", "Model", "Claude",
           "A Claude Code model alias (haiku, sonnet, opus) or a full model name."),
     Field("claude_daily_cap", 150, "int", "Max Claude calls per day", "Claude",
@@ -93,6 +96,35 @@ FIELDS: list[Field] = [
 BY_KEY: dict[str, Field] = {f.key: f for f in FIELDS}
 
 
+_TOKEN_OK = re.compile(r"sk-ant-oat\d\d-[A-Za-z0-9_\-]{20,}")
+
+
+def clean_token(raw: Any) -> str:
+    """Tidy a pasted subscription token, or explain what is wrong with it.
+
+    A token copied from a narrow terminal (a phone, a tmux pane) arrives wrapped: with line
+    breaks or spaces inside. Claude Code then answers "Not logged in", which helps nobody,
+    so the breaks are removed here.
+    """
+    v = str(raw).strip().strip("'\"`")
+    i = v.find("sk-ant-")
+    if i > 0:
+        v = v[i:]  # e.g. a pasted "export CLAUDE_CODE_OAUTH_TOKEN=sk-ant-..."
+    v = re.sub(r"\s+", "", v).rstrip("'\"`")
+    if not v:
+        return ""
+    if v.startswith("sk-ant-api"):
+        raise ValueError("That is an API key (sk-ant-api...), not a subscription token. Run `claude setup-token` "
+                         "and paste the token that starts with sk-ant-oat01-.")
+    if not v.startswith("sk-ant-oat"):
+        raise ValueError("That is not a subscription token. Paste the token `claude setup-token` prints at the "
+                         "end, starting with sk-ant-oat01- (not the sign-in code shown in the browser).")
+    if not _TOKEN_OK.fullmatch(v):
+        raise ValueError("The token has extra text or is cut short. Paste only the token: one string starting "
+                         "with sk-ant-oat01-, with nothing before or after it.")
+    return v
+
+
 def _coerce(f: Field, raw: Any) -> Any:
     if f.kind == "bool":
         if isinstance(raw, bool):
@@ -103,6 +135,8 @@ def _coerce(f: Field, raw: Any) -> Any:
     elif f.kind == "float":
         v = float(raw)
     else:
+        if f.key == "claude_code_oauth_token":
+            return clean_token(raw)
         v = str(raw).strip()
         if f.kind == "choice" and v not in f.choices:
             raise ValueError(f"{f.key}: must be one of {', '.join(f.choices)}")
@@ -178,7 +212,7 @@ def public() -> list[dict[str, Any]]:
             item["choices"] = list(f.choices)
         if f.kind == "secret":
             item["is_set"] = bool(v)
-            item["hint"] = ("…" + v[-4:]) if v and len(v) >= 12 else ""
+            item["hint"] = f"…{v[-4:]}, {len(v)} characters" if v and len(v) >= 12 else ""
         else:
             item["value"] = v
         out.append(item)

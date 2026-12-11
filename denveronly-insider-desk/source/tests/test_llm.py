@@ -23,7 +23,7 @@ async def test_call_shape_and_subscription_only_auth(fake_claude, monkeypatch):
     assert "--bare" not in argv                                # bare mode ignores subscription login
     assert "--dangerously-skip-permissions" not in argv
     # the subscription token is passed; API-key variables are withheld so nothing bills the API
-    assert call["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat01-test-token-1234"
+    assert call["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat01-test-token-0000000000000000-1234"
     assert "ANTHROPIC_API_KEY" not in call["env"] and "ANTHROPIC_AUTH_TOKEN" not in call["env"]
     assert call["env"]["CLAUDE_CONFIG_DIR"].endswith("/claude")
     assert llm.calls_today() == 1 and llm.status()["state"] == "ok"
@@ -87,7 +87,7 @@ async def test_missing_binary_is_reported_not_crashed(fake_claude, monkeypatch):
 
 
 def test_network_failures_pause_briefly_instead_of_burning_calls():
-    config.set_many({"claude_code_oauth_token": "sk-ant-oat01-test-token-1234"})
+    config.set_many({"claude_code_oauth_token": "sk-ant-oat01-test-token-0000000000000000-1234"})
     err = llm._classify_failure({"is_error": True, "result": "API Error: Unable to connect to API: "
                                  "Self-signed certificate detected (SELF_SIGNED_CERT_IN_CHAIN)."})
     assert isinstance(err, llm.ClaudeUnavailable)
@@ -95,3 +95,20 @@ def test_network_failures_pause_briefly_instead_of_burning_calls():
     assert st["state"] == "paused" and "Could not reach Anthropic" in st["detail"]
     assert st["paused_until"] - time.time() < 6 * 60
     llm.resume()
+
+
+def test_sign_in_failures_explain_what_to_do():
+    config.set_many({"claude_code_oauth_token": "sk-ant-oat01-test-token-0000000000000000-1234"})
+    e = llm._classify_failure({"is_error": True, "api_error_status": 401, "result": "Not logged in · Please run /login"})
+    assert isinstance(e, llm.ClaudeUnavailable) and "Paste the subscription token again" in str(e)
+    llm.resume()
+    e = llm._classify_failure({"is_error": True, "api_error_status": 401,
+                               "result": "Failed to authenticate. API Error: 401 OAuth access token is invalid."})
+    assert "rejected the token" in str(e) and "setup-token" in str(e)
+    llm.resume()
+
+
+def test_errors_reported_as_a_list_are_not_swallowed():
+    e = llm._classify_failure({"is_error": True, "subtype": "error_during_execution",
+                               "errors": ["Something specific went wrong."]})
+    assert "Something specific went wrong." in str(e)

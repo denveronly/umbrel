@@ -117,11 +117,19 @@ _NETWORK_WORDS = ("unable to connect", "econnre", "enotfound", "etimedout", "eai
 
 
 def _classify_failure(res: dict[str, Any]) -> ClaudeError:
-    msg = str(res.get("result") or res.get("error") or "unknown error")[:300]
+    errors = res.get("errors")
+    msg = str(res.get("result") or ("; ".join(map(str, errors)) if isinstance(errors, list) else errors)
+              or res.get("error") or res.get("subtype") or "unknown error")[:300]
     http = res.get("api_error_status")
     kind = str(res.get("api_error_type") or "")
     low = msg.lower()
     if http in (401, 403) or "authenticat" in low or "/login" in low or "not logged in" in low:
+        if "not logged in" in low or "/login" in low:
+            msg = ("Claude Code found no usable token. Paste the subscription token again in Settings "
+                   f"(the whole string starting with sk-ant-oat01-). [{msg}]")
+        elif "invalid" in low:
+            msg = ("Anthropic rejected the token: it is incomplete, mistyped, expired or revoked. Run "
+                   f"`claude setup-token` again and paste the whole token. [{msg}]")
         _pause(6 * 3600, f"Claude sign-in failed: {msg}")
         return ClaudeUnavailable(msg)
     if http is None and any(w in low for w in _NETWORK_WORDS):
@@ -209,6 +217,9 @@ async def self_test() -> dict[str, Any]:
     schema = {"type": "object", "properties": {"ok": {"type": "boolean"}, "model": {"type": "string"}},
               "required": ["ok", "model"], "additionalProperties": False}
     resume()
+    if status()["state"] == "setup":
+        raise ClaudeError("No subscription token is saved yet. Paste the token from `claude setup-token` "
+                          "(it starts with sk-ant-oat01-) and try again.")
     t = time.time()
     data = await ask("Reply with ok=true and the name of the model you are.", schema,
                      system="You are a connectivity check. Answer with the requested JSON only.",

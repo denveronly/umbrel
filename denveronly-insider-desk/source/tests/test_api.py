@@ -1,4 +1,5 @@
 import base64
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -27,14 +28,14 @@ def test_overview_on_a_fresh_install(client):
 
 
 def test_settings_roundtrip_never_returns_secrets(client):
-    r = client.put("/api/settings", headers=H, json={"claude_code_oauth_token": "sk-ant-oat01-SECRETSECRET9876",
+    r = client.put("/api/settings", headers=H, json={"claude_code_oauth_token": "sk-ant-oat01-SECRETSECRETSECRETSECRET9876",
                                                     "discord_webhook_url": "https://discord.com/api/webhooks/1/tokentoken",
                                                     "min_score": "70", "sec_contact": "ops@example.org"})
     assert r.status_code == 200
     body = client.get("/api/settings").text
     assert "SECRETSECRET" not in body and "tokentoken" not in body
     items = {s["key"]: s for s in client.get("/api/settings").json()}
-    assert items["claude_code_oauth_token"] == {**items["claude_code_oauth_token"], "is_set": True, "hint": "…9876"}
+    assert items["claude_code_oauth_token"] == {**items["claude_code_oauth_token"], "is_set": True, "hint": "…9876, 41 characters"}
     assert "value" not in items["claude_code_oauth_token"]
     assert items["min_score"]["value"] == 70 and items["min_score"]["source"] == "dashboard"
     # a blank secret keeps the saved one
@@ -88,3 +89,36 @@ def test_version_file_matches_the_app_version():
     import app
     version = (pathlib.Path(__file__).resolve().parent.parent / "VERSION").read_text().strip()
     assert version == app.__version__
+
+
+GOOD = "sk-ant-oat01-" + "Ab3_dEf-9hIj" * 7 + "wAA"
+
+
+def test_token_pasted_from_a_wrapped_terminal_is_repaired(client):
+    """Copying from a phone terminal puts line breaks or spaces inside the token."""
+    wrapped = GOOD[:40] + "\n  " + GOOD[40:80] + " \r\n" + GOOD[80:] + "\n"
+    assert config.clean_token(wrapped) == GOOD
+    assert config.clean_token(f"export CLAUDE_CODE_OAUTH_TOKEN='{GOOD}'") == GOOD
+    r = client.put("/api/settings", headers=H, json={"claude_code_oauth_token": wrapped})
+    assert r.status_code == 200 and config.get("claude_code_oauth_token") == GOOD
+    # a broken token saved by version 1.0.0 is repaired when it is read
+    db.run("UPDATE settings SET value=? WHERE key='claude_code_oauth_token'", (json.dumps(GOOD[:50] + " " + GOOD[50:]),))
+    assert config.get("claude_code_oauth_token") == GOOD
+
+
+@pytest.mark.parametrize("pasted,says", [
+    ("sk-ant-api03-" + "x" * 90, "API key"),
+    ("Xy12AbCdEfGh#StAtE99", "not a subscription token"),
+    (GOOD + " Store this token securely. You will not see it again.", "extra text"),
+    ("sk-ant-oat01-short", "cut short"),
+])
+def test_wrong_pastes_are_refused_with_a_reason(client, pasted, says):
+    r = client.put("/api/settings", headers=H, json={"claude_code_oauth_token": pasted})
+    assert r.status_code == 400 and says in r.json()["detail"]
+    assert pasted[:20] not in r.json()["detail"]          # never echo what was pasted
+    assert config.get("claude_code_oauth_token") == ""
+
+
+def test_test_claude_without_a_token_says_so(client):
+    r = client.post("/api/test/claude", headers=H)
+    assert r.status_code == 502 and "No subscription token is saved yet" in r.json()["detail"]

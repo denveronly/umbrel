@@ -53,7 +53,7 @@ def fake_claude(tmp_path, monkeypatch):
     path.chmod(path.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("FAKE_CLAUDE_DIR", str(tmp_path))
     monkeypatch.setattr(llm, "CLAUDE_BIN", str(path))
-    config.set_many({"claude_code_oauth_token": "sk-ant-oat01-test-token-1234"})
+    config.set_many({"claude_code_oauth_token": "sk-ant-oat01-test-token-0000000000000000-1234"})
 
     class Fake:
         def reply(self, structured=None, **over):

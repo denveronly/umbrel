@@ -93,9 +93,14 @@ history and the token live in `./data`; keep that folder when you update.
 Open the dashboard and click **Settings**. The checklist at the top of the page
 shows what is still missing.
 
-1. **Claude subscription token.** On any computer where you are signed in to
-   Claude Code run `claude setup-token`, then paste the token it prints. It is
-   valid for a year. Press **Test Claude**.
+1. **Claude subscription token.** In a terminal where Claude Code is installed
+   run `claude setup-token`. It is a shell command: typing it inside a Claude
+   chat does nothing. No such machine? The app's own container has it:
+   `sudo docker exec -it -u 1000 denveronly-insider-desk_app_1 claude setup-token`.
+   Open the link it prints, approve, and paste the token it shows (it starts
+   with `sk-ant-oat01-`) into Settings. On a narrow terminal the token wraps
+   over several lines; select all of it, the app removes the line breaks. It
+   is valid for a year. Press **Test Claude**.
 2. **SEC contact e-mail.** The SEC requires automated clients to identify
    themselves. The address is sent only to sec.gov, in the User-Agent header.
 3. **Discord webhook.** In Discord: Server Settings → Integrations → Webhooks →
