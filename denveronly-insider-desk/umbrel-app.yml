@@ -4,7 +4,7 @@ name: Insider Desk
 tagline: Desks that read insider, Congress and whale filings and ping Telegram
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.3.0"
+version: "1.3.1"
 port: 60088
 description: >-
   Insider Desk watches three public record feeds around the clock and pings Telegram
@@ -38,9 +38,10 @@ repo: https://github.com/denveronly/umbrel/tree/main/denveronly-insider-desk/sou
 support: https://github.com/denveronly/umbrel/issues
 gallery: []
 releaseNotes: >-
-  Telegram alerts got a new look: a colour score bar, a short card with who, size and
-  entry price, Claude's reason in italics, and a button that opens the official filing
-  or market.
+  Telegram setup is fixed. Press Test Telegram, then send your bot any message within 25
+  seconds: the chat id is found and saved. If nothing arrives, the error now names the bot
+  it listened as and says what to do, and you can type the chat id yourself (message
+  @userinfobot in Telegram for your Id).
 dependencies: []
 path: ""
 defaultUsername: ""
