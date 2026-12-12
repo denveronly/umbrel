@@ -16,7 +16,7 @@ import asyncio
 import json
 import re
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from .. import config, db, net
@@ -26,6 +26,8 @@ NAME = "whales"
 LEADERBOARD_TTL = 6 * 3600
 LOOKBACK = 2 * 3600     # only trades this recent can form a cluster
 BUCKET = 6 * 3600       # at most one signal per market outcome per bucket
+GAMMA = "https://gamma-api.polymarket.com"
+TIMES_RECHECK = 6 * 3600  # markets with no start time yet are asked again after this
 
 
 def _pick(d: dict[str, Any], *keys: str, default: Any = None) -> Any:
@@ -50,6 +52,76 @@ def _ts(v: Any) -> int:
             return 0
     n = _f(v)
     return int(n / 1000 if n > 1e11 else n)  # accept seconds or milliseconds
+
+
+def _when(v: Any) -> int | None:
+    """Gamma times come as ISO ("2026-12-13T00:30:00Z") or "2026-12-13 00:30:00+00"."""
+    if not v or not isinstance(v, str):
+        return None
+    t = v.strip().replace(" ", "T", 1).replace("Z", "+00:00")
+    if re.search(r"[+-]\d\d$", t):
+        t += ":00"
+    try:
+        d = datetime.fromisoformat(t)
+    except ValueError:
+        return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)
+    return int(d.timestamp())
+
+
+def market_times(m: dict[str, Any]) -> dict[str, Any]:
+    """Start (game start for sports, else the event start) and end of one Gamma market."""
+    events = [e for e in (m.get("events") or []) if isinstance(e, dict)]
+    ev = events[0] if events else {}
+    for kind, v in (("game", m.get("gameStartTime")), ("event", m.get("eventStartTime")),
+                    ("event", ev.get("startTime")), ("market", m.get("startDate") or ev.get("startDate"))):
+        ts = _when(v)
+        if ts:
+            start, start_kind = ts, kind
+            break
+    else:
+        start, start_kind = None, None
+    return {"start_ts": start, "start_kind": start_kind, "end_ts": _when(m.get("endDate") or ev.get("endDate"))}
+
+
+async def _lookup_times(conds: list[str]) -> None:
+    """Fill market_times for conditions not looked up yet. Best effort: never fails the run."""
+    todo = [c for c in conds if not db.one(
+        "SELECT 1 AS x FROM market_times WHERE condition_id=? AND (start_ts IS NOT NULL OR checked_ts > ?)",
+        (c.lower(), db.now() - TIMES_RECHECK))]
+    for i in range(0, len(todo), 20):
+        chunk = todo[i:i + 20]
+        try:
+            r = await net.get(f"{GAMMA}/markets", params=[("condition_ids", c) for c in chunk], retries=1)
+            rows = r.json()
+        except net.Blocked:
+            raise
+        except Exception as e:
+            db.log(NAME, f"market start times unavailable: {type(e).__name__}: {e}"[:300], "warn")
+            return
+        found = {str(m.get("conditionId") or "").lower(): m for m in (rows if isinstance(rows, list) else unwrap(rows))
+                 if isinstance(m, dict)}
+        for c in chunk:
+            t = market_times(found.get(c.lower(), {}))
+            db.run("INSERT INTO market_times(condition_id,start_ts,start_kind,end_ts,checked_ts) VALUES(?,?,?,?,?) "
+                   "ON CONFLICT(condition_id) DO UPDATE SET start_ts=excluded.start_ts, start_kind=excluded.start_kind, "
+                   "end_ts=excluded.end_ts, checked_ts=excluded.checked_ts",
+                   (c.lower(), t["start_ts"], t["start_kind"], t["end_ts"], db.now()))
+
+
+async def _backfill_times(days: int = 14) -> None:
+    """Older clusters (stored before start times existed) get them too, once."""
+    rows = [r for r in db.all("SELECT id, facts FROM signals WHERE kind='whale_cluster' AND created_ts > ?",
+                              (db.now() - days * 86400,)) if "starts_ts" not in json.loads(r["facts"])]
+    conds = {r["id"]: str(json.loads(r["facts"]).get("condition_id") or "") for r in rows}
+    await _lookup_times([c for c in set(conds.values()) if c])
+    for r in rows:
+        mt = db.one("SELECT start_ts, start_kind, end_ts FROM market_times WHERE condition_id=?", (conds[r["id"]].lower(),))
+        if mt:
+            f = json.loads(r["facts"])
+            f.update({"starts_ts": mt["start_ts"], "start_kind": mt["start_kind"], "ends_ts": mt["end_ts"]})
+            db.run("UPDATE signals SET facts=? WHERE id=?", (json.dumps(f), r["id"]))
 
 
 def unwrap(payload: Any) -> list[dict[str, Any]]:
@@ -221,9 +293,13 @@ async def run_once() -> str | None:
     clusters = find_clusters(recent, window_s=int(config.get("whale_window_min")) * 60,
                              min_wallets=int(config.get("whale_min_wallets")), min_usd=float(config.get("whale_min_usd")))
     names = {r["wallet"]: r["name"] for r in db.all("SELECT wallet,name FROM whale_wallets")}
+    await _lookup_times([c["condition_id"] for c in clusters if c.get("condition_id")])
     made = 0
     for c in clusters:
         facts = dict(c)
+        mt = db.one("SELECT start_ts, start_kind, end_ts FROM market_times WHERE condition_id=?", (str(c["condition_id"]).lower(),))
+        if mt:
+            facts.update({"starts_ts": mt["start_ts"], "start_kind": mt["start_kind"], "ends_ts": mt["end_ts"]})
         facts["wallet_names"] = [names.get(w, w[:8]) for w in c["wallet_usd"]]
         slug = c["event_slug"] or c["slug"]
         url = f"https://polymarket.com/event/{slug}" if slug else "https://polymarket.com"
@@ -237,5 +313,6 @@ async def run_once() -> str | None:
             db.log(NAME, f"CLUSTER {c['wallets']} wallets, ${c['usd']:,.0f} on {c['outcome']}: {c['title']}")
         elif prior and json.loads(prior["facts"]).get("wallets") != c["wallets"]:
             db.run("UPDATE signals SET dirty=1 WHERE id=?", (prior["id"],))  # the cluster grew: re-score
+    await _backfill_times()
     note = f"{len(wallets)} wallets, {fresh} qualifying buys, {made} new clusters"
     return note + (f" ({failures} wallets unreadable)" if failures else "")

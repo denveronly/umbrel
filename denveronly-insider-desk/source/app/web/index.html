@@ -524,6 +524,31 @@ function briefParts(s) {
   }
   return out;
 }
+// --- WHEN: game or event start for markets, trade and filing times for stocks (your local time) ---
+const dt = (ts, tz) => new Date(ts * 1000).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
+  timeZoneName: tz ? "short" : undefined });
+function rel(ts) {
+  const d = ts - Math.floor(Date.now() / 1000), a = Math.abs(d);
+  const t = a < 5400 ? Math.max(1, Math.round(a / 60)) + " min" : a < 129600 ? Math.round(a / 3600) + " h" : Math.round(a / 86400) + " d";
+  return d > 0 ? "in " + t : t + " ago";
+}
+function whenLine(s) {
+  const f = s.facts || {};
+  if (s.kind === "whale_cluster") {
+    const parts = [];
+    if (f.starts_ts) {
+      const past = f.starts_ts <= Date.now() / 1000;
+      const what = { game: past ? "Game started" : "Game starts", event: past ? "Event started" : "Event starts", market: "Market opened" }[f.start_kind] || "Starts";
+      parts.push(h("strong", {}, `${what} ${dt(f.starts_ts, true)}`), ` (${rel(f.starts_ts)})`);
+    }
+    if (f.ends_ts && f.start_kind !== "game") parts.push(parts.length ? " · " : "", `ends ${dt(f.ends_ts)}`);
+    if (f.first_ts) parts.push(parts.length ? " · " : "", `whales bought ${dt(f.first_ts, !parts.length)}`);
+    return parts.length ? parts : null;
+  }
+  if (s.kind === "insider_buy") return [`bought ${f.tx_date || "–"} · filed `, h("strong", {}, dt(s.event_ts, true)), ` (${rel(s.event_ts)})`];
+  if (s.kind === "congress_buy") return [`bought ${f.tx_date || "date not given"} · disclosed `, h("strong", {}, String(f.filed || "–"))];
+  return null;
+}
 function sigState(s) {
   if (s.ai_status === "noise") return ["", "Killed by Claude"];
   if (s.alerted) return ["ok", "Alert sent"];
@@ -647,7 +672,11 @@ function renderDetail() {
     h("div", { class: "hero" },
       h("div", { class: "big" }, String(s.score), h("small", {}, " / 100")),
       h("div", {}, stack, h("div", { class: "cap" }, s.score >= minScore ? `${s.score - minScore} over the alert line` : `${minScore - s.score} short of the alert line`))),
-    h("dl", { class: "facts" }, briefParts(s).flatMap(([k, v]) => [h("dt", {}, k), h("dd", { class: k === "Why" ? "why" : null }, v)])),
+    h("dl", { class: "facts" }, (() => {
+      const rows = briefParts(s), when = whenLine(s);
+      if (when) rows.splice(rows.findIndex(([k]) => k === "Who") + 1, 0, ["When", when]);
+      return rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", { class: k === "Why" ? "why" : null }, v)]);
+    })()),
     s.liked_before.length ? h("div", { class: "callout lb" }, h("span", { class: "star" }, "★"),
       h("div", {}, h("strong", {}, "Liked before. "), `You liked an earlier move by this ${WHO[s.kind]}: `,
         s.liked_before.flatMap((l, i) => [i ? "; " : "", h("em", {}, l.title)]), ` (+${s.parts.liked || 0} points)`)) : null,

@@ -87,3 +87,38 @@ async def test_run_once_filters_and_clusters(monkeypatch):
     assert counts == {"scanned": 6, "survivors": 1, "killed:sell": 1, "killed:near_certain_price": 1, "killed:excluded_market": 1}
     assert (await whales.run_once()).endswith("0 qualifying buys, 0 new clusters")  # nothing counted twice
     assert db.one("SELECT COUNT(*) AS n FROM signals")["n"] == 1
+
+
+def test_market_start_times_from_gamma():
+    from app.bots.whales import market_times
+    game = {"gameStartTime": "2026-12-13 00:30:00+00", "startDate": "2026-12-10T12:00:00Z", "endDate": "2026-12-20T00:00:00Z"}
+    t = market_times(game)
+    assert t == {"start_ts": 1797121800, "start_kind": "game", "end_ts": 1797724800}
+    ev = market_times({"events": [{"startTime": "2026-12-13T19:00:00Z", "endDate": "2026-12-14T00:00:00Z"}]})
+    assert ev["start_kind"] == "event" and ev["start_ts"] == 1797188400 and ev["end_ts"] == 1797206400
+    assert market_times({"startDate": "2026-11-01T00:00:00Z"})["start_kind"] == "market"
+    assert market_times({}) == {"start_ts": None, "start_kind": None, "end_ts": None}
+    assert market_times({"gameStartTime": "soon"})["start_ts"] is None
+
+
+async def test_older_clusters_get_their_start_time_once(monkeypatch):
+    import json
+    from app import db, net
+    from app.bots import add_signal
+    sid = add_signal("whale_cluster", "whale:0xC1:Yes:1", ticker=None, title="3 top wallets bought Celtics",
+                     url="https://polymarket.com/event/x", facts={"condition_id": "0xC1", "wallets": 3}, event_ts=db.now())
+    calls = []
+
+    class R:
+        def json(self):
+            return [{"conditionId": "0xc1", "gameStartTime": "2026-12-13 00:30:00+00", "endDate": "2026-12-20T00:00:00Z"}]
+
+    async def fake_get(url, **kw):
+        calls.append((url, kw["params"]))
+        return R()
+    monkeypatch.setattr(net, "get", fake_get)
+    await whales._backfill_times()
+    await whales._backfill_times()
+    f = json.loads(db.one("SELECT facts FROM signals WHERE id=?", (sid,))["facts"])
+    assert f["starts_ts"] == 1797121800 and f["start_kind"] == "game" and f["ends_ts"] == 1797724800
+    assert calls == [("https://gamma-api.polymarket.com/markets", [("condition_ids", "0xC1")])]

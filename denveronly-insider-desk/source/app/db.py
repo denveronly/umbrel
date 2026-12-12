@@ -99,6 +99,11 @@ CREATE TABLE IF NOT EXISTS bot_state (
 CREATE TABLE IF NOT EXISTS ai_usage (day TEXT PRIMARY KEY, calls INTEGER NOT NULL DEFAULT 0, cost_usd REAL NOT NULL DEFAULT 0);
 
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+-- When a Polymarket market's game or event starts and ends (Gamma API), for the WHEN row.
+CREATE TABLE IF NOT EXISTS market_times (
+  condition_id TEXT PRIMARY KEY, start_ts INTEGER, start_kind TEXT, end_ts INTEGER, checked_ts INTEGER NOT NULL
+);
 """
 
 
