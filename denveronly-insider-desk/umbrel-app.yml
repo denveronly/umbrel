@@ -4,7 +4,7 @@ name: Insider Desk
 tagline: Desks that read insider, Congress and whale filings and ping Telegram
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.4.1"
+version: "1.4.2"
 port: 60088
 description: >-
   Insider Desk watches three public record feeds around the clock and pings Telegram
@@ -38,9 +38,10 @@ repo: https://github.com/denveronly/umbrel/tree/main/denveronly-insider-desk/sou
 support: https://github.com/denveronly/umbrel/issues
 gallery: []
 releaseNotes: >-
-  Drag the border of the signal list to make it wider or narrower. Every signal now shows
-  its result light at the top right: green right, red wrong, grey still open (hover to see
-  when it will be judged). The like sits under it.
+  A new WHEN row on every signal: for whale bets the game or event start time (in your
+  time zone, with "in 5 h"), for stocks the trade date and when the filing went public.
+  Drag the border of the signal list to resize it. Each signal shows its result light
+  (green right, red wrong, grey still open) with the like under it.
 dependencies: []
 path: ""
 defaultUsername: ""
