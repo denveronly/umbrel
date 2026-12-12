@@ -1,4 +1,4 @@
-"""Insider Desk: one process. A scheduler runs the five desks; FastAPI serves the dashboard."""
+"""Insider Desk: one process. A scheduler runs the desks; FastAPI serves the dashboard."""
 from __future__ import annotations
 
 import asyncio
@@ -17,7 +17,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from . import __version__, config, db, llm, marks, net, scoring
-from .bots import brief, congress, convergence, form4, whales
+from .bots import brief, congress, convergence, form4, results, whales
 
 WEB = os.path.join(os.path.dirname(__file__), "web")
 
@@ -46,7 +46,9 @@ DESKS = [
          whales.run_once, lambda: config.get("whales_interval_s"), lambda: config.get("whales_enabled")),
     Desk("convergence", "Convergence", "Scores every survivor out of 100; Claude makes the judgement calls",
          convergence.run_once, lambda: 20, timeout=1800),
-    Desk("brief", "Brief", "Five-line Discord alerts and the daily digest", brief.run_once, lambda: 60),
+    Desk("brief", "Brief", "Five-line Telegram alerts and the daily digest", brief.run_once, lambda: 60),
+    Desk("results", "Results", "Checks each signal later: did the stock rise, did the whales' side win",
+         results.run_once, lambda: 3600, timeout=1800),
 ]
 BY_NAME = {d.name: d for d in DESKS}
 
@@ -96,6 +98,7 @@ async def lifespan(app: FastAPI):
     db.connect()
     db.prune()
     marks.backfill()
+    marks.dirty_all_followups()  # so the "Liked before" points show up on signals stored before 1.2.0
     tasks = []
     if os.environ.get("DESK_NO_BOTS") != "1":
         tasks = [asyncio.create_task(_loop(d, 2 + i * 3)) for i, d in enumerate(DESKS)]
@@ -181,8 +184,8 @@ async def overview() -> dict[str, Any]:
          "text": "Connect your Claude subscription (run `claude setup-token`, paste the token)"},
         {"key": "sec_contact", "done": bool(str(config.get("sec_contact")).strip()) or not config.get("form4_enabled"),
          "text": "Add a contact e-mail for SEC EDGAR (required by the SEC for automated access)"},
-        {"key": "discord_webhook_url", "done": bool(str(config.get("discord_webhook_url")).strip()),
-         "text": "Add a Discord webhook so alerts can reach you"},
+        {"key": "telegram_bot_token", "done": brief.configured(),
+         "text": "Connect a Telegram bot so alerts can reach you (Settings, then Test Telegram)"},
     ]
     daily = db.all("SELECT substr(bucket, 1, 10) AS day, metric, SUM(n) AS n FROM funnel WHERE bucket >= ? "
                    "GROUP BY day, metric", (_day(13),))
@@ -200,6 +203,7 @@ async def overview() -> dict[str, Any]:
         "days": [{"day": k, **v} for k, v in days.items()],
         "desks": [_desk_view(d) for d in DESKS], "claude": claude, "setup": setup,
         "pending_reviews": db.one("SELECT COUNT(*) AS n FROM signals WHERE ai_status='pending'")["n"],
+        "results": results.summary(int(config.get("min_score"))),
     }
 
 
@@ -208,6 +212,7 @@ def _signal_view(row: Any) -> dict[str, Any]:
     for k in ("facts", "parts", "ai"):
         s[k] = json.loads(s[k]) if s[k] else ({} if k != "ai" else None)
     s["max"] = scoring.MAX.get(s["kind"], {})
+    s["result_detail"] = json.loads(s["result_detail"]) if s.get("result_detail") else None
     s["brief"] = brief.lines(s)
     return s
 
@@ -229,11 +234,13 @@ async def signals(kind: str = "", min_score: int = 0, show_noise: bool = True, l
     total = db.one(f"SELECT COUNT(*) AS n FROM signals WHERE {' AND '.join(where)}", params)["n"]
     ids = [r["id"] for r in rows]
     liked_ids, repeats = marks.marked_ids(ids), marks.repeats_of(ids)
+    titles = marks.titles({i for v in repeats.values() for i in v})
     items = []
     for r in rows:
         v = _signal_view(r)
         v["liked"] = r["id"] in liked_ids
         v["repeat_of"] = repeats.get(r["id"], [])  # liked signals this is a later move of (same insider/wallet)
+        v["liked_before"] = [{"id": i, "title": titles.get(i, "")} for i in v["repeat_of"]]
         items.append(v)
     return {"total": total, "items": items}
 
@@ -297,14 +304,20 @@ async def test_claude() -> dict[str, Any]:
         raise HTTPException(502, str(e)) from None
 
 
-@app.post("/api/test/discord")
-async def test_discord() -> dict[str, Any]:
+@app.post("/api/test/telegram")
+async def test_telegram() -> dict[str, Any]:
+    """Finds the chat id when it is blank, saves it, then sends a test message."""
+    found = None
     try:
+        if not str(config.get("telegram_chat_id")).strip():
+            found = await brief.find_chat()
+            config.set_many({"telegram_chat_id": found["id"]})
+            db.log("brief", f"Telegram chat found: {found['name']} ({found['type']})")
         await brief.send("✅ **Insider Desk** is connected. Alerts scoring "
                          f"{config.get('min_score')}/100 or more will arrive here as five-line briefs.")
     except Exception as e:
         raise HTTPException(502, str(e)) from None
-    return {"ok": True}
+    return {"ok": True, "chat": found}
 
 
 @app.post("/api/test/digest")

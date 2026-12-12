@@ -6,6 +6,7 @@ from app.bots import add_signal, brief, convergence
 BASE = {"issuer": "Northwind Industrial Corp", "issuer_cik": "999001", "ticker": "NWIC", "role": "director,officer",
         "officer_title": "Chief Executive Officer", "shares": 20000, "avg_price": 52.1, "usd": 1_042_000,
         "tx_date": "2026-12-09", "filed": "2026-12-10", "shares_after": 80000, "pct_increase": 33.3, "footnotes": []}
+TG = {"telegram_bot_token": "123456789:AAE" + "x" * 32, "telegram_chat_id": "424242"}
 AI_OK = {"noise": False, "noise_reason": "", "committee_match": "strong", "whale_overlap": "none", "equity_overlap": "none",
          "adjust": 0, "why": "Three insiders bought within a week and a senator on Armed Services bought too."}
 
@@ -32,7 +33,7 @@ async def test_cluster_plus_committee_crosses_the_line_and_pings_once(fake_claud
         sent.append(text)
 
     monkeypatch.setattr(brief, "send", fake_send)
-    config.set_many({"discord_webhook_url": "https://discord.com/api/webhooks/1/abc"})
+    config.set_many(TG)
     fake_claude.reply(AI_OK)
     senator_buy()
     for i, name in enumerate(["Okafor Adaeze", "Lindqvist Par", "Rahman Imran"]):
@@ -43,7 +44,7 @@ async def test_cluster_plus_committee_crosses_the_line_and_pings_once(fake_claud
     assert [r["score"] for r in rows] == [78, 78, 78]
     assert [r["alerted"] for r in rows] == [0, 0, 0] and [r["ai_status"] for r in rows] == ["done"] * 3
     parts = json.loads(rows[0]["parts"])
-    assert parts == {"size": 16, "role": 20, "conviction": 7, "cluster": 25, "congress": 10, "whales": 0, "adjust": 0}
+    assert parts == {"size": 16, "role": 20, "conviction": 7, "cluster": 25, "congress": 10, "whales": 0, "adjust": 0, "liked": 0}
 
     # 78 < 80: nothing was sent. Lower the line and the same signals alert exactly once each.
     assert sent == []
@@ -73,7 +74,7 @@ async def test_claude_reviews_before_any_alert_and_noise_stays_silent(fake_claud
         sent.append(text)
 
     monkeypatch.setattr(brief, "send", fake_send)
-    config.set_many({"discord_webhook_url": "https://discord.com/api/webhooks/1/abc", "min_score": 40})
+    config.set_many({**TG, "min_score": 40})
     fake_claude.reply({**AI_OK, "noise": True, "noise_reason": "Footnote: shares were bought in the company's underwritten offering.",
                        "adjust": 5, "committee_match": "none"})
     insider(1, "Okafor Adaeze", footnotes=["Purchased in the Issuer's underwritten public offering."])
@@ -92,7 +93,7 @@ async def test_when_claude_is_down_facts_alone_can_still_alert(monkeypatch):
         sent.append(text)
 
     monkeypatch.setattr(brief, "send", fake_send)
-    config.set_many({"discord_webhook_url": "https://discord.com/api/webhooks/1/abc", "min_score": 40})
+    config.set_many({**TG, "min_score": 40})
     insider(1, "Okafor Adaeze")       # no token configured: Claude is unavailable
     await convergence.run_once()
     assert len(sent) == 1 and "4 · **Why** Scored on seniority of the buyer (20/20)" in sent[0]
@@ -163,7 +164,7 @@ async def test_digest_hour_follows_the_configured_time_zone(monkeypatch):
         sent.append(text)
 
     monkeypatch.setattr(brief, "send", fake_send)
-    config.set_many({"discord_webhook_url": "https://discord.com/api/webhooks/1/abc",
+    config.set_many({**TG,
                      "digest_hour": brief.local_now().hour})
     assert await brief.run_once() == "digest sent"
     assert len(sent) == 1

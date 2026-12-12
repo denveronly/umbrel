@@ -20,7 +20,7 @@ def client(monkeypatch):
 
 def test_overview_on_a_fresh_install(client):
     o = client.get("/api/overview").json()
-    assert [d["name"] for d in o["desks"]] == ["form4", "congress", "whales", "convergence", "brief"]
+    assert [d["name"] for d in o["desks"]] == ["form4", "congress", "whales", "convergence", "brief", "results"]
     assert o["claude"]["state"] == "setup" and [s["done"] for s in o["setup"]] == [False, False, False]
     assert o["funnel_24h"]["scanned"] == 0 and len(o["days"]) == 14
     assert client.get("/").status_code == 200 and "Insider Desk" in client.get("/").text
@@ -29,11 +29,13 @@ def test_overview_on_a_fresh_install(client):
 
 def test_settings_roundtrip_never_returns_secrets(client):
     r = client.put("/api/settings", headers=H, json={"claude_code_oauth_token": "sk-ant-oat01-SECRETSECRETSECRETSECRET9876",
-                                                    "discord_webhook_url": "https://discord.com/api/webhooks/1/tokentoken",
+                                                    "telegram_bot_token": "bot123456789:AAEtokentoken" + "Q" * 30,
+                                                    "telegram_chat_id": " 424242 ",
                                                     "min_score": "70", "sec_contact": "ops@example.org"})
     assert r.status_code == 200
     body = client.get("/api/settings").text
     assert "SECRETSECRET" not in body and "tokentoken" not in body
+    assert config.get("telegram_bot_token").startswith("123456789:AAE") and config.get("telegram_chat_id") == "424242"
     items = {s["key"]: s for s in client.get("/api/settings").json()}
     assert items["claude_code_oauth_token"] == {**items["claude_code_oauth_token"], "is_set": True, "hint": "…9876, 41 characters"}
     assert "value" not in items["claude_code_oauth_token"]
@@ -69,18 +71,81 @@ def test_optional_password(client, monkeypatch):
     assert client.get("/api/overview", headers=bad).status_code == 401
 
 
-def test_signals_endpoint_and_discord_url_check(client):
+def test_signals_endpoint(client):
     from app.bots import add_signal
     add_signal("whale_cluster", "w1", ticker=None, title="3 top wallets bought Yes: Q?", url="https://polymarket.com/event/q",
                facts={"wallets": 3, "usd": 9000, "avg_price": 0.5, "outcome": "Yes", "title": "Q?", "span_min": 4, "wallet_names": ["a"]},
                event_ts=db.now())
     data = client.get("/api/signals").json()
     assert data["total"] == 1 and data["items"][0]["brief"][0].startswith("🐋")
-    assert data["items"][0]["max"]["wallets"] == 40
+    assert data["items"][0]["max"]["wallets"] == 40 and data["items"][0]["max"]["liked"] == 5
+    assert data["items"][0]["result"] == "pending" and data["items"][0]["liked_before"] == []
     assert client.get("/api/signals?kind=insider_buy").json()["total"] == 0
-    config.set_many({"discord_webhook_url": "https://example.com/not-discord"})
-    r = client.post("/api/test/discord", headers=H)
-    assert r.status_code == 502 and "doesn't look like" in r.json()["detail"] and "example.com" not in r.json()["detail"]
+
+
+@pytest.mark.parametrize("pasted", ["not-a-token", "12345:short", "https://discord.com/api/webhooks/1/x"])
+def test_bad_telegram_tokens_are_refused(client, pasted):
+    r = client.put("/api/settings", headers=H, json={"telegram_bot_token": pasted})
+    assert r.status_code == 400 and "Telegram bot token" in r.json()["detail"]
+    assert client.put("/api/settings", headers=H, json={"telegram_chat_id": "my chat"}).status_code == 400
+
+
+TG_TOKEN = "123456789:AAE" + "z" * 32
+
+
+def test_test_telegram_finds_the_chat_saves_it_and_sends(client, monkeypatch):
+    from app import net
+    calls = []
+
+    class R:
+        def __init__(self, body):
+            self.body = body
+
+        def json(self):
+            return self.body
+
+    async def fake_request(method, url, **kw):
+        calls.append((url, kw.get("json")))
+        if url.endswith("/getUpdates"):
+            return R({"ok": True, "result": [
+                {"update_id": 1, "message": {"chat": {"id": 111, "type": "private", "first_name": "Old"}}},
+                {"update_id": 2, "message": {"chat": {"id": 222, "type": "private", "first_name": "Denis"}}}]})
+        return R({"ok": True, "result": {"message_id": 5}})
+
+    monkeypatch.setattr(net, "request", fake_request)
+    config.set_many({"telegram_bot_token": TG_TOKEN})
+    r = client.post("/api/test/telegram", headers=H)
+    assert r.status_code == 200 and r.json()["chat"] == {"id": "222", "name": "Denis", "type": "private"}
+    assert config.get("telegram_chat_id") == "222"
+    url, payload = calls[-1]
+    assert url == f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage"
+    assert payload["chat_id"] == "222" and payload["parse_mode"] == "HTML" and "<b>Insider Desk</b>" in payload["text"]
+    # with the chat saved, the next test just sends
+    calls.clear()
+    assert client.post("/api/test/telegram", headers=H).json()["chat"] is None and len(calls) == 1
+
+
+def test_telegram_errors_never_show_the_token(client, monkeypatch):
+    from app import net
+
+    async def refused(method, url, **kw):
+        raise net.Blocked(401, url, '{"ok":false,"error_code":401,"description":"Unauthorized"}')
+
+    monkeypatch.setattr(net, "request", refused)
+    config.set_many({"telegram_bot_token": TG_TOKEN, "telegram_chat_id": "222"})
+    r = client.post("/api/test/telegram", headers=H)
+    assert r.status_code == 502 and "rejected the bot token" in r.json()["detail"]
+    assert TG_TOKEN.split(":")[1] not in r.text and "123456789" not in r.text
+    config.set_many({"telegram_bot_token": None})
+    r = client.post("/api/test/telegram", headers=H)
+    assert r.status_code == 502 and "no Telegram bot token" in r.json()["detail"]
+
+
+def test_brief_html_escapes_third_party_text():
+    from app.bots import brief
+    out = brief.to_html("**WHO** <b>Evil</b> & co **x** <https://www.sec.gov/a?b=1&c=2>")
+    assert out.startswith("<b>WHO</b> &lt;b&gt;Evil&lt;/b&gt; &amp; co <b>x</b> ")
+    assert out.endswith('<a href="https://www.sec.gov/a?b=1&amp;c=2">open the source</a>')
 
 
 def test_version_file_matches_the_app_version():

@@ -50,8 +50,12 @@ FIELDS: list[Field] = [
           "could still reach the alert threshold. off: rule-based scoring only.",
           choices=("all", "contenders", "off")),
     # --- Alerts -----------------------------------------------------------
-    Field("discord_webhook_url", "", "secret", "Discord webhook URL", "Alerts",
-          "Server Settings → Integrations → Webhooks → New Webhook → Copy URL."),
+    Field("telegram_bot_token", "", "secret", "Telegram bot token", "Alerts",
+          "In Telegram, open @BotFather, send /newbot, and paste the token it gives you "
+          "(it looks like 123456789:AAE...)."),
+    Field("telegram_chat_id", "", "str", "Telegram chat id", "Alerts",
+          "Where alerts go. Leave blank, send your bot any message (or add it to a group), then press "
+          "Test Telegram: the chat id is found and saved for you."),
     Field("min_score", 80, "int", "Alert threshold (0-100)", "Alerts",
           "Signals scoring below this are kept on the dashboard but never pinged.", lo=0, hi=100),
     Field("digest_enabled", True, "bool", "Send a daily digest", "Alerts"),
@@ -59,6 +63,11 @@ FIELDS: list[Field] = [
     Field("timezone", "", "str", "Time zone", "Alerts",
           "IANA name such as America/New_York, used for the digest hour. Blank = the container's "
           "TZ setting (UTC unless you changed it)."),
+    # --- Results ----------------------------------------------------------
+    Field("result_days", 30, "int", "Judge stock signals after (days)", "Results",
+          "A stock signal is marked right (green) if the price is higher this many days after the filing "
+          "became public, wrong (red) if not. Whale clusters are judged when the market resolves.",
+          lo=1, hi=365),
     # --- Form 4 -----------------------------------------------------------
     Field("form4_enabled", True, "bool", "Form 4 Watch", "Form 4 Watch"),
     Field("sec_contact", "", "str", "SEC contact e-mail", "Form 4 Watch",
@@ -94,6 +103,28 @@ FIELDS: list[Field] = [
 ]
 
 BY_KEY: dict[str, Field] = {f.key: f for f in FIELDS}
+
+
+_TG_TOKEN = re.compile(r"\d{5,12}:[A-Za-z0-9_-]{30,}")
+_TG_CHAT = re.compile(r"-?\d{1,20}|@[A-Za-z][A-Za-z0-9_]{4,31}")
+
+
+def clean_telegram_token(raw: Any) -> str:
+    v = re.sub(r"\s+", "", str(raw)).strip("'\"`")
+    v = re.sub(r"^(?:https://api\.telegram\.org/)?bot(?=\d)", "", v)  # pasted with the "bot" prefix or as a URL
+    v = v.split("/")[0]
+    if v and not _TG_TOKEN.fullmatch(v):
+        raise ValueError("That is not a Telegram bot token. Paste the token @BotFather gave you: digits, a colon, "
+                         "then a long string (123456789:AAE...).")
+    return v
+
+
+def clean_telegram_chat(raw: Any) -> str:
+    v = re.sub(r"\s+", "", str(raw))
+    if v and not _TG_CHAT.fullmatch(v):
+        raise ValueError("telegram_chat_id: use the number Test Telegram finds (groups start with -100), "
+                         "or @channelname for a public channel")
+    return v
 
 
 _TOKEN_OK = re.compile(r"sk-ant-oat\d\d-[A-Za-z0-9_\-]{20,}")
@@ -137,6 +168,10 @@ def _coerce(f: Field, raw: Any) -> Any:
     else:
         if f.key == "claude_code_oauth_token":
             return clean_token(raw)
+        if f.key == "telegram_bot_token":
+            return clean_telegram_token(raw)
+        if f.key == "telegram_chat_id":
+            return clean_telegram_chat(raw)
         v = str(raw).strip()
         if f.kind == "choice" and v not in f.choices:
             raise ValueError(f"{f.key}: must be one of {', '.join(f.choices)}")

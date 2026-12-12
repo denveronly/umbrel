@@ -123,6 +123,19 @@ summary { cursor: pointer; color: var(--text-secondary); }
 .parts .fig { text-align: right; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
 .verdict { margin-top: 8px; padding: 8px 10px; background: var(--surface-2); border-radius: 8px; }
 
+/* result light: green = the signal was right, red = wrong, nothing while it's open */
+.result { display: flex; align-items: center; gap: 7px; margin-top: 8px; font-size: 12px; }
+.light { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+.light.right { background: #3ddc5f; box-shadow: 0 0 0 3px rgba(61,220,95,.22), 0 0 8px rgba(61,220,95,.7); }
+.light.wrong { background: var(--critical); box-shadow: 0 0 0 3px rgba(220,60,61,.22), 0 0 8px rgba(220,60,61,.7); }
+#record { font-size: 12px; color: var(--text-secondary); margin: -4px 0 12px; display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+#record .light { width: 9px; height: 9px; box-shadow: none; display: inline-block; margin-right: 4px; vertical-align: 0; }
+/* "Liked before": yours, not the rubric's, so it stands out in yellow */
+.parts .lb { color: var(--warning); font-weight: 600; }
+.parts .pm.lb { background: rgba(251,179,21,.22); }
+.parts .pm.lb div { background: var(--warning); }
+.likedby { margin: 6px 0 0; padding: 6px 10px; border-left: 3px solid var(--warning); background: rgba(251,179,21,.10); border-radius: 0 6px 6px 0; }
+.badge.liked-before { border-color: var(--warning); background: rgba(251,179,21,.16); color: var(--text-primary); }
 button.like[aria-pressed="true"] { background: var(--series-1); border-color: var(--series-1); color: #fff; }
 .badge.repeat { border-color: var(--good); color: var(--text-primary); }
 .liked-kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 8px; }
@@ -200,7 +213,7 @@ legend { font-weight: 600; padding: 0; margin-bottom: 6px; }
   </section>
 
   <section class="card" style="margin-bottom:12px">
-    <h2>The five desks</h2>
+    <h2>The desks</h2>
     <div class="desks" id="desks"></div>
   </section>
 
@@ -211,6 +224,7 @@ legend { font-weight: 600; padding: 0; margin-bottom: 6px; }
 
   <section class="card" style="margin-bottom:12px">
     <h2>Signals <small id="sigcount"></small></h2>
+    <div id="record" aria-label="Track record"></div>
     <div class="filters">
       <div class="chips" id="kinds" role="group" aria-label="Kind of signal"></div>
       <label>Score at least
@@ -236,7 +250,7 @@ legend { font-weight: 600; padding: 0; margin-bottom: 6px; }
     <div class="body" id="settings-body"></div>
     <div class="bottom">
       <button type="button" id="test-claude">Test Claude</button>
-      <button type="button" id="test-discord">Test Discord</button>
+      <button type="button" id="test-telegram">Test Telegram</button>
       <button type="button" id="test-digest">Send digest now</button>
       <span id="msg" class="muted"></span>
       <button type="button" class="primary" id="save">Save</button>
@@ -315,6 +329,7 @@ let minScore = 80;
 
 function renderOverview(o) {
   minScore = o.min_score;
+  renderRecord(o.results);
   $("ver").textContent = "v" + o.version;
   const c = o.claude;
   const ck = { ok: "ok", off: "idle", setup: "warn", paused: "warn", capped: "warn" }[c.state] || "idle";
@@ -383,11 +398,11 @@ const KINDS = [["", "All"], ["insider_buy", "Insider buys"], ["congress_buy", "C
 const KIND_LABEL = { insider_buy: "Insider buy", congress_buy: "Congress buy", whale_cluster: "Whale cluster" };
 const PART_LABEL = { size: "Size", role: "Buyer's role", conviction: "Conviction", cluster: "Cluster", congress: "Congress overlap",
   insiders: "Insider overlap", committee: "Committee match", freshness: "Freshness", whales: "Whale overlap", wallets: "Wallets",
-  price: "Entry price", equities: "Equity overlap", adjust: "Claude's adjustment" };
+  price: "Entry price", equities: "Equity overlap", adjust: "Claude's adjustment", liked: "Liked before" };
 let kind = "";
 
 function briefLine(text) {
-  // "**bold**" and "<https://link>" from the Discord brief, rebuilt as DOM nodes.
+  // "**bold**" and "<https://link>" from the alert brief, rebuilt as DOM nodes.
   const out = [];
   text.split(/(\*\*[^*]+\*\*|<https:\/\/[^>\s]+>)/).forEach((p) => {
     if (!p) return;
@@ -407,30 +422,33 @@ function renderSignals(data) {
     let st;
     if (s.ai_status === "noise") st = status("idle", "Killed by Claude");
     else if (s.alerted) st = status("ok", "Alert sent");
-    else if (s.score >= minScore) st = status("warn", "Over the line, not sent", "Add a Discord webhook in Settings");
+    else if (s.score >= minScore) st = status("warn", "Over the line, not sent", "Connect Telegram in Settings");
     else if (s.ai_status === "pending") st = status("idle", "Waiting for Claude");
     else st = status("idle", "Below the alert line");
-    const parts = Object.entries(s.parts).filter(([k]) => (s.max[k] ?? 0) > 0 || s.parts[k] !== 0);
+    const parts = Object.entries({ ...s.parts, liked: s.parts.liked ?? 0 }).filter(([k, v]) => (s.max[k] ?? 0) > 0 || v !== 0);
     return h("div", { class: "sig" },
       h("div", { class: "left" },
         h("div", { class: "score" }, String(s.score), h("small", {}, " / 100")),
         h("div", { class: "meter", role: "meter", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(s.score), "aria-label": "Convergence score" },
           h("div", { class: "fill", style: `width:${s.score}%` }),
           h("div", { class: "th", style: `left:${minScore}%` }, h("span", {}, `alert at ${minScore}`))),
-        st),
+        st, resultLight(s)),
       h("div", {},
         h("div", { class: "head" }, h("span", { class: "badge" }, KIND_LABEL[s.kind] || s.kind), h("span", { class: "title" }, s.title),
           h("span", { class: "muted", style: "font-size:12px" }, ago(s.created_ts)),
-          s.repeat_of.length ? h("span", { class: "badge repeat", title: "Same " + WHO[s.kind] + " as a signal you liked" },
-            "↻ repeat by a liked " + WHO[s.kind]) : null,
+          s.repeat_of.length ? h("span", { class: "badge liked-before", title: "Same " + WHO[s.kind] + " as a signal you liked" },
+            "★ Liked before") : null,
           likeButton(s)),
-        h("ul", { class: "brief" }, s.brief.slice(1).map((l) => h("li", {}, briefLine(l)))),
+        h("ul", { class: "brief" }, s.brief.slice(1).filter((l) => !l.startsWith("⭐")).map((l) => h("li", {}, briefLine(l)))),
+        s.liked_before.length ? h("div", { class: "likedby" }, h("strong", {}, "★ Liked before: "),
+          `you liked an earlier move by this ${WHO[s.kind]}: `,
+          s.liked_before.flatMap((l, i) => [i ? "; " : "", h("em", {}, l.title)])) : null,
         s.ai && s.ai_status === "noise" ? h("div", { class: "verdict" }, h("strong", {}, "Why Claude killed it: "), s.ai.noise_reason || "no reason given") : null,
         h("details", {}, h("summary", {}, "Score breakdown"),
           h("div", { class: "parts" }, parts.flatMap(([k, v]) => {
-            const max = s.max[k] || 0;
-            return [h("span", {}, PART_LABEL[k] || k),
-              h("div", { class: "pm" }, h("div", { style: `width:${max ? Math.max(0, Math.min(100, (v / max) * 100)) : 0}%` })),
+            const max = s.max[k] || 0, lb = k === "liked";
+            return [h("span", { class: lb ? "lb" : null, title: lb ? "+5 when you liked an earlier move by the same " + WHO[s.kind] : null }, (lb ? "★ " : "") + (PART_LABEL[k] || k)),
+              h("div", { class: "pm" + (lb ? " lb" : "") }, h("div", { style: `width:${max ? Math.max(0, Math.min(100, (v / max) * 100)) : 0}%` })),
               h("span", { class: "fig" }, k === "adjust" ? (v > 0 ? "+" + v : String(v)) : `${v} / ${max}`)];
           })),
           s.ai ? h("p", { class: "muted", style: "margin:8px 0 0" },
@@ -439,6 +457,29 @@ function renderSignals(data) {
 }
 
 const WHO = { insider_buy: "insider", congress_buy: "member", whale_cluster: "wallet" };
+function resultLight(s) {
+  const d = s.result_detail || {};
+  if (s.result !== "right" && s.result !== "wrong") return null;  // pending or can't be judged: no light
+  const right = s.result === "right";
+  let text, tip;
+  if (s.kind === "whale_cluster") {
+    text = right ? "Right: their side won" : "Wrong: their side lost";
+    tip = `Market resolved${d.resolved_at ? " " + String(d.resolved_at).slice(0, 10) : ""}; the wallets bought "${d.outcome ?? ""}"`;
+  } else {
+    text = `${right ? "Right" : "Wrong"}: ${pct(d.move_pct)} in ${d.days} days`;
+    tip = `Close ${d.entry_date} ${d.entry} → ${d.exit_date} ${d.exit} (adjusted)`;
+  }
+  return h("div", { class: "result", title: tip }, h("span", { class: "light " + s.result, role: "img", "aria-label": right ? "right" : "wrong" }), text);
+}
+function renderRecord(r) {
+  if (!r) return;
+  const one = (label, c) => c.hit_rate === null ? null : h("span", {}, label + " ",
+    h("strong", { style: "color:var(--text-primary)" }, c.hit_rate + "% right"),
+    ` · `, h("span", { class: "light right" }), `${fmt(c.right)} `, h("span", { class: "light wrong" }), `${fmt(c.wrong)}`);
+  const all = one("Track record:", r.all), line = one(`Score ≥ ${minScore}:`, r.alert_line);
+  $("record").replaceChildren(...(all ? [all, line ?? "", h("span", {}, `${fmt(r.all.pending)} still open · stocks judged after ${r.days} days, whales when the market resolves`)]
+    : [h("span", {}, `Results appear once signals are ${r.days} days old (stocks) or their market resolves (whales). Green = right, red = wrong.`)]));
+}
 function likeButton(s) {
   return h("button", { type: "button", class: "small like", "aria-pressed": String(s.liked),
     title: s.liked ? "Remove the positive mark" : "Mark as positive and track this insider/wallet's later moves",
@@ -546,7 +587,10 @@ $("likedonly").addEventListener("change", loadSignals);
 $("open-settings").addEventListener("click", openSettings);
 $("save").addEventListener("click", async () => { try { await saveSettings(); } catch (e) { $("msg").textContent = "Not saved: " + e.message; } });
 action($("test-claude"), async () => { const r = await api("/api/test/claude", { method: "POST" }); return `Claude answered in ${r.seconds}s (${r.model}).`; });
-action($("test-discord"), async () => { await api("/api/test/discord", { method: "POST" }); return "Sent. Check your Discord channel."; });
+action($("test-telegram"), async () => {
+  const r = await api("/api/test/telegram", { method: "POST" });
+  if (r.chat) { const el = $("set-telegram_chat_id"); if (el) el.value = r.chat.id; settingsMeta = await api("/api/settings"); }
+  return r.chat ? `Found "${r.chat.name}" and saved its chat id. Test message sent.` : "Sent. Check Telegram."; });
 action($("test-digest"), async () => { await api("/api/test/digest", { method: "POST" }); return "Digest sent."; });
 
 loadOverview(); loadSignals(); loadLiked(); loadLog();

@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .. import committees, config, db, llm, scoring
+from .. import committees, config, db, llm, marks, scoring
 from . import brief
 
 NAME = "convergence"
@@ -72,6 +72,8 @@ def context(sig: dict[str, Any]) -> dict[str, Any]:
     """What else the database knows that bears on this signal."""
     f, ticker, ts = sig["facts"], sig["ticker"], sig["event_ts"]
     ctx: dict[str, Any] = {}
+    if sig.get("id"):
+        ctx["liked_before"] = marks.liked_before(sig["id"])
     if ticker:
         insiders = [dict(r) for r in db.all(
             "SELECT accession, owner_cik, owner_name, officer_title, usd, tx_date FROM insider_buys "
@@ -145,6 +147,8 @@ async def _maybe_alert(sig: dict[str, Any]) -> None:
 
 
 async def review(sig: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    # Your likes are your call, not evidence: Claude doesn't see them.
+    ctx = {k: v for k, v in ctx.items() if k != "liked_before"}
     dossier = {"kind": sig["kind"], "facts": sig["facts"], "context": ctx,
                "rule_based_points_so_far": scoring.score(sig["kind"], sig["facts"], ctx, None)}
     ai = await llm.ask(f"{RULES}\n\n<signal>\n{json.dumps(dossier, indent=1, default=str)}\n</signal>",

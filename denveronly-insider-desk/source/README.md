@@ -1,8 +1,8 @@
 # Insider Desk
 
-Five small desks in one Docker container that read public filings and market
-data around the clock, throw away almost all of it, and ping Discord about the
-little that is left. The judgement calls are made by **Claude Code running
+Small desks in one Docker container that read public filings and market
+data around the clock, throw away almost all of it, and ping you on Telegram
+about the little that is left. The judgement calls are made by **Claude Code running
 headless on your own Claude subscription**: no API key, no paid data feed.
 
 | Desk | What it reads | What survives |
@@ -11,7 +11,8 @@ headless on your own Claude subscription**: no API key, no paid data feed.
 | **Congress Radar** | House Clerk and Senate eFD periodic transaction reports | Purchases with a ticker, at or above the size floor |
 | **Whale Tracker** | The top 50 Polymarket wallets by profit | 3+ of them buying the same outcome inside 15 minutes |
 | **Convergence** | Everything the three desks kept | A score out of 100. Below 80 it stays on the dashboard and nobody is pinged. |
-| **Brief** | Signals at 80+ | A five-line Discord message: who, size, entry price, why, official link. Plus a daily digest. |
+| **Brief** | Signals at 80+ | A five-line Telegram message: who, size, entry price, why, official link. Plus a daily digest. |
+| **Results** | Every signal, later | Green light if it was right, red if it was wrong (see below). |
 
 The dashboard shows the whole funnel (scanned → killed → survivors → alerts),
 why things were killed, every surviving signal with its score breakdown, and
@@ -103,11 +104,13 @@ shows what is still missing.
    is valid for a year. Press **Test Claude**.
 2. **SEC contact e-mail.** The SEC requires automated clients to identify
    themselves. The address is sent only to sec.gov, in the User-Agent header.
-3. **Discord webhook.** In Discord: Server Settings → Integrations → Webhooks →
-   New Webhook → Copy URL. Press **Test Discord**.
+3. **Telegram bot.** In Telegram, open @BotFather, send `/newbot`, pick a name,
+   and paste the token it gives you into Settings. Then open your new bot and
+   press **Start** (or add it to a group). Leave the chat id blank and press
+   **Test Telegram**: the app finds the chat, saves its id and sends a test.
 
 Without a token everything still works on rule-based scoring only. Without a
-webhook signals are scored and shown but nothing is sent.
+Telegram bot signals are scored and shown but nothing is sent.
 
 ## The score
 
@@ -126,6 +129,9 @@ activity 5.
 outcomes score higher than near-certain ones) 15 · link to a listed company
 with recent filings 15 · Claude's adjustment −15 to +5.
 
+Every kind also gets **★ Liked before +5** (shown in yellow) when you liked an
+earlier move by the same insider, member or wallet. The total is capped at 100.
+
 A lone purchase, however large, tops out around 50 to 60. Reaching 80 takes
 convergence: several insiders, or an insider plus a member, or a member whose
 committee oversees the company. That is the point of the threshold. Lower
@@ -139,15 +145,35 @@ offering) the signal is kept on the dashboard, marked, and never alerted.
 Press **👍 Like** on any signal to mark it positive. Every signal is indexed by who
 made the move: the insider's SEC CIK, the member's bioguide id, or each Polymarket
 wallet in a whale cluster. When the same insider, member or wallet shows up in a
-later signal, it is linked back to the one you liked and marked "↻ repeat by a liked
-insider/wallet" in the list.
+later signal, it is linked back to the one you liked: the new signal gets a yellow
+**★ Liked before** badge, a yellow row worth +5 points in its score breakdown, a
+note naming the signal you liked, and a "Liked before" line in its Telegram alert.
 
 The **Liked signals** card shows the result: how many you liked, how many came back
 (the hit rate), how many later moves there were, and the price move since the liked
 signal where a later public price exists (a later Form 4 purchase price for the same
 ticker, or a later top-wallet trade on the same Polymarket outcome; Congress reports
-carry no price). Later moves Claude called noise are not counted. Marks never change
-the score or the alerts.
+carry no price). Later moves Claude called noise are not counted. Liking or unliking
+re-scores the later moves within a minute; Claude never sees your likes.
+
+## Results: was the signal right?
+
+The **Results** desk checks every signal after the fact and puts a light on it:
+**green** if it was right, **red** if it was wrong, **no light** while it is still open.
+
+- **Insider and Congress buys** are judged on price after `Judge stock signals after`
+  days (30 by default). The entry is the close of the first trading day that ended
+  after the filing became public (a Form 4's filing time; Congress reports give
+  only a date, so the next close). The exit is the close that many days later.
+  Right means the stock was higher. Closes are split- and dividend-adjusted daily
+  prices from Yahoo Finance's public chart endpoint (unofficial; if it stops
+  answering the desk shows an error and simply tries again an hour later).
+- **Whale clusters** are judged when the Polymarket market resolves: right if the
+  outcome the wallets bought won.
+- Signals with no ticker, no price history or a 50-50 resolution get no light.
+
+The Signals card shows the track record: the share that were right overall and for
+signals at or above the alert line. The daily digest includes it too.
 
 ## Settings
 
@@ -160,7 +186,8 @@ an environment variable (upper-case name); a value saved in the dashboard wins.
 | `CLAUDE_MODEL` | `sonnet` | Claude Code model alias or full name |
 | `CLAUDE_DAILY_CAP` | `150` | Maximum Claude calls per UTC day |
 | `AI_MODE` | `all` | `all`, `contenders` (only signals that could still reach the threshold) or `off` |
-| `DISCORD_WEBHOOK_URL` | | Where alerts go |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | | Where alerts go (bot token from @BotFather; Test Telegram finds the chat id) |
+| `RESULT_DAYS` | `30` | Days after which a stock signal is judged right or wrong |
 | `MIN_SCORE` | `80` | Alert threshold |
 | `DIGEST_ENABLED` / `DIGEST_HOUR` / `TIMEZONE` | `true` / `7` / container TZ | Daily digest |
 | `SEC_CONTACT` | | Contact e-mail for EDGAR's User-Agent rule |
@@ -199,7 +226,7 @@ dashboard), `TZ`, `PORT` (default 8787), `DATA_DIR` (default `/data`).
 
 ## Security notes
 
-- The token and webhook URL are stored in `/data/insider-desk.db` (file mode
+- The Claude token and Telegram bot token are stored in `/data/insider-desk.db` (file mode
   600, container user uid 1000) and are never returned by the API; the
   dashboard shows only the last four characters.
 - The container runs as an unprivileged user and needs no extra capabilities.

@@ -77,11 +77,16 @@ def norm_trade(row: dict[str, Any], wallet_hint: str | None = None) -> dict[str,
     if not wallet or not cond or size <= 0 or not ts:
         return None
     outcome = str(_pick(row, "outcome", "outcome_name", default=_pick(row, "outcome_index", "outcomeIndex", default="")))
+    idx = _pick(row, "outcome_index", "outcomeIndex")
+    try:
+        outcome_index = int(idx) if idx is not None else None
+    except (TypeError, ValueError):
+        outcome_index = None
     tx = str(_pick(row, "transaction_hash", "transactionHash", "tx_hash", "id", default=ts))
     return {
         "uid": f"{tx}:{wallet}:{cond}:{outcome}:{size}:{price}",
         "wallet": wallet, "side": str(_pick(row, "side", default="")).upper(),
-        "condition_id": cond, "outcome": outcome, "size": size, "price": price,
+        "condition_id": cond, "outcome": outcome, "outcome_index": outcome_index, "size": size, "price": price,
         "usd": _f(_pick(row, "usdc_size", "usdcSize", "cash", "notional")) or size * price, "ts": ts,
         "title": str(_pick(row, "title", "question", "market_title", default=""))[:200],
         "slug": str(_pick(row, "slug", "market_slug", default="")),
@@ -118,6 +123,7 @@ def find_clusters(trades: list[dict[str, Any]], *, window_s: int, min_wallets: i
                 "first_ts": mine[0]["ts"], "last_ts": mine[-1]["ts"],
                 "span_min": round((mine[-1]["ts"] - mine[0]["ts"]) / 60, 1),
                 "title": next((t["title"] for t in mine if t["title"]), ""),
+                "outcome_index": next((t["outcome_index"] for t in mine if t.get("outcome_index") is not None), None),
                 "slug": next((t["slug"] for t in mine if t["slug"]), ""),
                 "event_slug": next((t["event_slug"] for t in mine if t["event_slug"]), ""),
             }
@@ -204,9 +210,9 @@ async def run_once() -> str | None:
                 db.count(NAME, "killed:near_certain_price")
             else:
                 fresh += 1
-                db.run("INSERT OR IGNORE INTO whale_trades(uid,wallet,condition_id,outcome,size,price,usd,ts,title,slug,event_slug) "
-                       "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                       (t["uid"], t["wallet"], t["condition_id"], t["outcome"], t["size"], t["price"], t["usd"],
+                db.run("INSERT OR IGNORE INTO whale_trades(uid,wallet,condition_id,outcome,outcome_index,size,price,usd,ts,"
+                       "title,slug,event_slug) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (t["uid"], t["wallet"], t["condition_id"], t["outcome"], t["outcome_index"], t["size"], t["price"], t["usd"],
                         t["ts"], t["title"], t["slug"], t["event_slug"]))
     if failures == len(wallets) and wallets:
         raise RuntimeError("could not read trades for any followed wallet")
