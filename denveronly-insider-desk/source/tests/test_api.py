@@ -106,6 +106,10 @@ def test_test_telegram_finds_the_chat_saves_it_and_sends(client, monkeypatch):
 
     async def fake_request(method, url, **kw):
         calls.append((url, kw.get("json")))
+        if url.endswith("/getMe"):
+            return R({"ok": True, "result": {"id": 9, "is_bot": True, "username": "desk_bot"}})
+        if url.endswith("/getWebhookInfo"):
+            return R({"ok": True, "result": {"url": ""}})
         if url.endswith("/getUpdates"):
             return R({"ok": True, "result": [
                 {"update_id": 1, "message": {"chat": {"id": 111, "type": "private", "first_name": "Old"}}},
@@ -115,7 +119,7 @@ def test_test_telegram_finds_the_chat_saves_it_and_sends(client, monkeypatch):
     monkeypatch.setattr(net, "request", fake_request)
     config.set_many({"telegram_bot_token": TG_TOKEN})
     r = client.post("/api/test/telegram", headers=H)
-    assert r.status_code == 200 and r.json()["chat"] == {"id": "222", "name": "Denis", "type": "private"}
+    assert r.status_code == 200 and r.json()["chat"] == {"id": "222", "name": "Denis", "type": "private", "bot": "@desk_bot"}
     assert config.get("telegram_chat_id") == "222"
     url, payload = calls[-1]
     assert url == f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage"
@@ -187,3 +191,66 @@ def test_wrong_pastes_are_refused_with_a_reason(client, pasted, says):
 def test_test_claude_without_a_token_says_so(client):
     r = client.post("/api/test/claude", headers=H)
     assert r.status_code == 502 and "No subscription token is saved yet" in r.json()["detail"]
+
+
+def _fake_bot(monkeypatch, updates, webhook=""):
+    from app import net
+    seen = []
+
+    class R:
+        def __init__(self, body):
+            self.body = body
+
+        def json(self):
+            return self.body
+
+    async def fake_request(method, url, **kw):
+        seen.append((url.rsplit("/", 1)[1], kw))
+        name = url.rsplit("/", 1)[1]
+        if name == "getMe":
+            return R({"ok": True, "result": {"username": "desk_bot"}})
+        if name == "getWebhookInfo":
+            return R({"ok": True, "result": {"url": webhook}})
+        if name == "getUpdates":
+            return R({"ok": True, "result": updates})
+        return R({"ok": True, "result": {}})
+
+    monkeypatch.setattr(net, "request", fake_request)
+    config.set_many({"telegram_bot_token": TG_TOKEN})
+    return seen
+
+
+def test_find_chat_listens_and_names_the_bot_when_nothing_came(client, monkeypatch):
+    seen = _fake_bot(monkeypatch, [])
+    r = client.post("/api/test/telegram", headers=H)
+    assert r.status_code == 502 and "@desk_bot got no message" in r.json()["detail"] and "@userinfobot" in r.json()["detail"]
+    name, kw = seen[2]
+    assert name == "getUpdates" and kw["json"]["timeout"] == 25 and kw["timeout"] > 25
+    assert "allowed_updates" not in kw["json"] and config.get("telegram_chat_id") == ""
+
+
+def test_find_chat_reads_any_kind_of_update(client, monkeypatch):
+    _fake_bot(monkeypatch, [{"update_id": 1, "edited_message": {"chat": {"id": -1001234, "type": "supergroup", "title": "Desk"}}}])
+    assert client.post("/api/test/telegram", headers=H).json()["chat"]["id"] == "-1001234"
+    config.set_many({"telegram_chat_id": None})
+    _fake_bot(monkeypatch, [{"update_id": 2, "callback_query": {"from": {"id": 777, "first_name": "D", "is_bot": False}}}])
+    assert client.post("/api/test/telegram", headers=H).json()["chat"]["id"] == "777"
+
+
+def test_find_chat_explains_a_webhook_and_a_second_reader(client, monkeypatch):
+    _fake_bot(monkeypatch, [], webhook="https://n8n.example/hook")
+    r = client.post("/api/test/telegram", headers=H)
+    assert r.status_code == 502 and "webhook" in r.json()["detail"] and "n8n" not in r.json()["detail"]
+    from app import net
+
+    async def conflict(method, url, **kw):
+        if url.endswith("/getMe") or url.endswith("/getWebhookInfo"):
+            class R:
+                def json(self):
+                    return {"ok": True, "result": {}}
+            return R()
+        raise net.HttpError(409, url, '{"ok":false,"description":"Conflict: terminated by other getUpdates request"}')
+
+    monkeypatch.setattr(net, "request", conflict)
+    r = client.post("/api/test/telegram", headers=H)
+    assert r.status_code == 502 and "Another app is reading" in r.json()["detail"] and TG_TOKEN not in r.text

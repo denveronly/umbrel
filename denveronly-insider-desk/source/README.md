@@ -105,9 +105,13 @@ shows what is still missing.
 2. **SEC contact e-mail.** The SEC requires automated clients to identify
    themselves. The address is sent only to sec.gov, in the User-Agent header.
 3. **Telegram bot.** In Telegram, open @BotFather, send `/newbot`, pick a name,
-   and paste the token it gives you into Settings. Then open your new bot and
-   press **Start** (or add it to a group). Leave the chat id blank and press
-   **Test Telegram**: the app finds the chat, saves its id and sends a test.
+   and paste the token it gives you into Settings. Leave the chat id blank,
+   press **Test Telegram**, then send your bot any message within 25 seconds:
+   the app finds the chat, saves its id and sends a test. If it says it got no
+   message, it names the bot it listened as (check it is the bot you wrote to).
+   You can also type the chat id yourself: message @userinfobot in Telegram and
+   paste the Id it replies with. A bot that already feeds another app (webhook
+   or another poller) can't be shared: make a new one for Insider Desk.
 
 Without a token everything still works on rule-based scoring only. Without a
 Telegram bot signals are scored and shown but nothing is sent.

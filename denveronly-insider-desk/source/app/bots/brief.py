@@ -203,10 +203,12 @@ def configured() -> bool:
     return bool(str(config.get("telegram_bot_token")).strip() and str(config.get("telegram_chat_id")).strip())
 
 
-async def _telegram(method: str, token: str, **payload: Any) -> Any:
-    """Call the Bot API. Errors never carry the token, which is part of the URL."""
+async def _telegram(method: str, token: str, *, wait: float = 0, **payload: Any) -> Any:
+    """Call the Bot API. Errors never carry the token, which is part of the URL.
+    `wait` is extra read time for a long-polling getUpdates."""
+    kw: dict[str, Any] = {"timeout": 30 + wait} if wait else {}
     try:
-        r = await net.request("POST", f"{TELEGRAM}/bot{token}/{method}", ok=(200,), retries=2, json=payload)
+        r = await net.request("POST", f"{TELEGRAM}/bot{token}/{method}", ok=(200,), retries=2, json=payload, **kw)
     except net.HttpError as e:
         if not e.status:
             raise RuntimeError("could not reach Telegram (network error)") from None
@@ -220,6 +222,10 @@ async def _telegram(method: str, token: str, **payload: Any) -> Any:
         if e.status == 403:
             raise RuntimeError(f"Telegram refused: {why or 'the bot cannot write to this chat'}. "
                                "Open the chat with your bot and press Start, or add the bot to the group.") from None
+        if e.status == 409:
+            raise RuntimeError("Another app is reading this bot's messages at the same time (Telegram: "
+                               f"{why or 'conflict'}). Use a separate bot for Insider Desk, or type the chat id "
+                               "by hand (message @userinfobot: it replies with your Id).") from None
         if "chat not found" in why.lower():
             raise RuntimeError("Telegram can't find that chat. Send your bot a message, clear the chat id "
                                "and press Test Telegram to find it again.") from None
@@ -230,21 +236,52 @@ async def _telegram(method: str, token: str, **payload: Any) -> Any:
     return data.get("result")
 
 
+def _chat_of(update: dict[str, Any]) -> dict[str, Any] | None:
+    """The chat any kind of update came from (message, edit, channel post, button, being added...)."""
+    for v in update.values():
+        if not isinstance(v, dict):
+            continue
+        chat = v.get("chat") or (v.get("message") or {}).get("chat")
+        if isinstance(chat, dict) and chat.get("id") is not None:
+            return chat
+        who = v.get("from")
+        if isinstance(who, dict) and who.get("id") is not None and not who.get("is_bot"):
+            return {"id": who["id"], "type": "private", "first_name": who.get("first_name"),
+                    "last_name": who.get("last_name"), "username": who.get("username")}
+    return None
+
+
+FIND_WAIT = 25  # seconds Test Telegram listens for your first message
+
+
 async def find_chat() -> dict[str, Any]:
-    """The most recent chat that wrote to the bot (or added it), from getUpdates."""
+    """The most recent chat that wrote to the bot (or added it), from getUpdates.
+
+    Listens for up to FIND_WAIT seconds, so you can press Test Telegram first and then write
+    to the bot. When nothing arrives it says which bot it was listening as, because the usual
+    cause is writing to a different bot than the token belongs to.
+    """
     token = str(config.get("telegram_bot_token")).strip()
     if not token:
         raise RuntimeError("no Telegram bot token set")
-    updates = await _telegram("getUpdates", token, limit=100, allowed_updates=["message", "my_chat_member", "channel_post"])
+    me = await _telegram("getMe", token) or {}
+    bot = f"@{me['username']}" if me.get("username") else "your bot"
+    hook = await _telegram("getWebhookInfo", token) or {}
+    if hook.get("url"):
+        raise RuntimeError(f"{bot} already sends its messages to another app (a webhook is set), so this app can't "
+                           "see them. Create a separate bot with @BotFather for Insider Desk, or type the chat id by "
+                           "hand (message @userinfobot in Telegram: it replies with your Id).")
+    # No allowed_updates filter: the default set, so an earlier filter set by anything else is reset too.
+    updates = await _telegram("getUpdates", token, wait=FIND_WAIT, limit=100, timeout=FIND_WAIT)
     for u in reversed(updates or []):
-        for key in ("message", "channel_post", "my_chat_member"):
-            chat = (u.get(key) or {}).get("chat")
-            if chat and chat.get("id") is not None:
-                name = chat.get("title") or " ".join(x for x in (chat.get("first_name"), chat.get("last_name")) if x) \
-                    or chat.get("username") or "chat"
-                return {"id": str(chat["id"]), "name": str(name)[:60], "type": chat.get("type", "")}
-    raise RuntimeError("No chat found yet. Open your bot in Telegram, press Start or send it any message "
-                       "(or add it to a group), then try again.")
+        chat = _chat_of(u) if isinstance(u, dict) else None
+        if chat:
+            name = chat.get("title") or " ".join(x for x in (chat.get("first_name"), chat.get("last_name")) if x) \
+                or chat.get("username") or "chat"
+            return {"id": str(chat["id"]), "name": str(name)[:60], "type": chat.get("type", ""), "bot": bot}
+    raise RuntimeError(f"{bot} got no message in the last {FIND_WAIT} seconds or the last day. Check that you are "
+                       f"writing to {bot} (this token's bot), send it any message, and press Test Telegram again. "
+                       "Or type the chat id by hand: message @userinfobot in Telegram, it replies with your Id.")
 
 
 async def send(text: str) -> None:

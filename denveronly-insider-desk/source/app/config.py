@@ -54,8 +54,9 @@ FIELDS: list[Field] = [
           "In Telegram, open @BotFather, send /newbot, and paste the token it gives you "
           "(it looks like 123456789:AAE...)."),
     Field("telegram_chat_id", "", "str", "Telegram chat id", "Alerts",
-          "Where alerts go. Leave blank, send your bot any message (or add it to a group), then press "
-          "Test Telegram: the chat id is found and saved for you."),
+          "Where alerts go. Leave blank and press Test Telegram, then send your bot any message within "
+          "25 seconds: the chat id is found and saved. Or type it yourself: message @userinfobot in "
+          "Telegram and paste the Id it replies with (a group's id starts with -100)."),
     Field("min_score", 80, "int", "Alert threshold (0-100)", "Alerts",
           "Signals scoring below this are kept on the dashboard but never pinged.", lo=0, hi=100),
     Field("digest_enabled", True, "bool", "Send a daily digest", "Alerts"),
