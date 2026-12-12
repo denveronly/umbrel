@@ -102,3 +102,24 @@ async def test_house_reports_wait_when_claude_is_not_connected(monkeypatch):
     congress._new_filing("house", "20031122", "Rafael", "Castellanos", "TX", "2026-12-09", "https://x/20031122.pdf")
     assert await congress._process_house() == 0
     assert db.one("SELECT status, attempts FROM congress_filings")["status"] == "pending"
+
+
+def test_senate_pause_is_lifted_by_a_new_version(monkeypatch):
+    from app import db
+    db.kv_set("senate_blocked_until", db.now() + 3600)
+    db.kv_set("senate_blocked_version", congress.__version__)
+    assert congress.senate_paused()
+    monkeypatch.setattr(congress, "__version__", "9.9.9")
+    assert not congress.senate_paused()
+
+
+async def test_senate_requests_look_like_a_browser(monkeypatch):
+    from app import net
+    seen = []
+
+    async def fake_request(method, url, *, cli=None, **kw):
+        seen.append(cli.headers["User-Agent"])
+        raise net.Blocked(403, url, "stop here")
+    monkeypatch.setattr(net, "request", fake_request)
+    await congress._poll_senate()
+    assert seen and seen[0].startswith("Mozilla/5.0") and congress.senate_paused()

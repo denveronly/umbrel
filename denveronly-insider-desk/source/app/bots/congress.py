@@ -23,13 +23,20 @@ import httpx
 from bs4 import BeautifulSoup
 from defusedxml import ElementTree as ET
 
-from .. import committees, config, db, llm, net
+from .. import __version__, committees, config, db, llm, net
 from . import add_signal, norm_ticker
 
 NAME = "congress"
 HOUSE_INDEX = "https://disclosures-clerk.house.gov/public_disc/financial-pdfs/{year}FD.zip"
 HOUSE_PTR = "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/{year}/{doc_id}.pdf"
 SENATE = "https://efdsearch.senate.gov"
+# eFD sits behind a bot wall that answered our self-describing User-Agent with HTTP 403. The owner
+# chose (Dec 2026) to send the headers a browser sends instead; nothing personal in them.
+SENATE_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
 MAX_PDF = 25 * 1024 * 1024
 MAX_TEXT = 150_000
 
@@ -340,7 +347,7 @@ async def _senate_login(cli: httpx.AsyncClient) -> str:
     m = re.search(r'name=["\']csrfmiddlewaretoken["\']\s+value=["\']([^"\']+)', r.text)
     if not m:
         raise net.Blocked(r.status_code, home, "agreement form not found")
-    await net.request("POST", home, cli=cli, headers={"Referer": home},
+    await net.request("POST", home, cli=cli, headers={"Referer": home, "Origin": SENATE},
                       data={"prohibition_agreement": "1", "csrfmiddlewaretoken": m.group(1)})
     for c in cli.cookies.jar:
         if c.name == "csrftoken":
@@ -348,18 +355,23 @@ async def _senate_login(cli: httpx.AsyncClient) -> str:
     return m.group(1)
 
 
+def senate_paused() -> bool:
+    """A refusal pauses the Senate desk, but a new app version (maybe a fix) gets a fresh try."""
+    return db.kv_get("senate_blocked_until", 0) > db.now() and db.kv_get("senate_blocked_version", "") == __version__
+
+
 async def _poll_senate() -> tuple[int, int]:
-    blocked_until = db.kv_get("senate_blocked_until", 0)
-    if blocked_until > db.now():
+    if senate_paused():
         return 0, 0
     first_run = not db.has_seen_any("senate")
     days = int(config.get("congress_backfill_days")) if first_run else 7
     since = date.today() - timedelta(days=max(days, 1))
     added = parsed = 0
     try:
-        async with net.new_client() as cli:  # its own cookie jar for the eFD session
+        async with net.new_client(headers=SENATE_HEADERS) as cli:  # its own cookie jar for the eFD session
             token = await _senate_login(cli)
-            ajax = {"Referer": f"{SENATE}/search/", "X-CSRFToken": token, "X-Requested-With": "XMLHttpRequest"}
+            ajax = {"Referer": f"{SENATE}/search/", "Origin": SENATE, "X-CSRFToken": token, "X-Requested-With": "XMLHttpRequest",
+                    "Accept": "application/json, text/javascript, */*; q=0.01"}
             r = await net.request("POST", f"{SENATE}/search/report/data/", cli=cli, headers=ajax, data={
                 "draw": "1", "start": "0", "length": "100", "order[0][column]": "4", "order[0][dir]": "desc",
                 "report_types": "[11]", "filer_types": "[]",
@@ -394,6 +406,7 @@ async def _poll_senate() -> tuple[int, int]:
         wait = min(12 * 3600, 1800 * 2 ** (streak - 1))
         db.kv_set("senate_block_streak", streak)
         db.kv_set("senate_blocked_until", db.now() + wait)
+        db.kv_set("senate_blocked_version", __version__)
         db.log(NAME, f"Senate eFD refused the request ({e}); pausing Senate checks for {wait // 60} min", "warn")
         return added, parsed
     db.kv_set("senate_block_streak", 0)
@@ -416,7 +429,7 @@ async def run_once() -> str | None:
         except Exception as e:
             errors.append(f"House: {type(e).__name__}: {e}")
     if config.get("senate_enabled"):
-        if db.kv_get("senate_blocked_until", 0) > db.now():
+        if senate_paused():
             notes.append("Senate: paused (site refused the last request)")
         else:
             try:

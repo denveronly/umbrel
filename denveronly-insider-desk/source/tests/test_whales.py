@@ -1,3 +1,5 @@
+import json
+
 from app.bots import whales
 
 W = ["0x" + c * 40 for c in "abcd"]
@@ -78,10 +80,20 @@ async def test_run_once_filters_and_clusters(monkeypatch):
                     for i, w in enumerate(W[:3])]
         return book[params["user"]]
 
+    class Gamma:
+        def json(self):
+            return [{"conditionId": "0xc1", "eventStartTime": "2026-12-13T19:00:00Z"}]
+
+    async def fake_get(url, **kw):
+        assert url == "https://gamma-api.polymarket.com/markets"
+        return Gamma()
+    from app import net
     monkeypatch.setattr(whales, "_api", fake_api)
+    monkeypatch.setattr(net, "get", fake_get)
     note = await whales.run_once()
     assert note == "3 wallets, 3 qualifying buys, 1 new clusters"
     sig = db.one("SELECT * FROM signals")
+    assert json.loads(sig["facts"])["starts_ts"] == 1797188400 and json.loads(sig["facts"])["start_kind"] == "event"
     assert sig["kind"] == "whale_cluster" and sig["url"] == "https://polymarket.com/event/bill-event"
     counts = {r["metric"]: r["n"] for r in db.all("SELECT metric, SUM(n) AS n FROM funnel WHERE bot=\'whales\' GROUP BY metric")}
     assert counts == {"scanned": 6, "survivors": 1, "killed:sell": 1, "killed:near_certain_price": 1, "killed:excluded_market": 1}
