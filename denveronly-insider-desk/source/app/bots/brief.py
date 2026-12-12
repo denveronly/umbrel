@@ -1,10 +1,15 @@
-"""BRIEF: five lines on Discord. Who, exact size, entry price, why it scored, the official link.
+"""BRIEF: five lines on Telegram. Who, exact size, entry price, why it scored, the official link.
 
 Every figure in a brief is formatted here from filed facts. Claude supplies only the "why"
 sentence; if Claude is unavailable the sentence is built from the score breakdown instead.
+
+Lines are written in a tiny neutral markup (**bold** and <https://link>) that the dashboard
+and the Telegram sender each turn into their own format. Third-party text goes through
+_clean first, which strips the characters that markup uses, so a filing can't forge either.
 """
 from __future__ import annotations
 
+import html
 import json
 import re
 from datetime import datetime
@@ -12,9 +17,10 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from .. import config, db, llm, net, scoring
+from . import results
 
 NAME = "brief"
-WEBHOOK = re.compile(r"^https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api/webhooks/\d+/[\w-]+/?$")
+TELEGRAM = "https://api.telegram.org"
 
 PART_WORDS = {
     "size": "size of the purchase", "role": "seniority of the buyer", "conviction": "how much it grew their holding",
@@ -22,6 +28,7 @@ PART_WORDS = {
     "insiders": "company insiders also bought", "committee": "committee jurisdiction",
     "freshness": "how quickly it was disclosed", "whales": "related prediction-market buying",
     "wallets": "number of top wallets", "price": "mid-range entry price", "equities": "overlap with equity signals",
+    "liked": "you liked this person's earlier move",
 }
 
 
@@ -41,7 +48,7 @@ def money(usd: float | None) -> str:
 
 
 def _clean(s: Any, limit: int = 200) -> str:
-    """Third-party text going into Discord: one line, no markdown tricks, no pings."""
+    """Third-party text going into an alert: one line, no markup tricks, no pings."""
     s = " ".join(str(s or "").split())
     s = re.sub(r"[`*_~|>\[\]()]", "", s).replace("@", "@​")
     return s[:limit]
@@ -55,6 +62,15 @@ def fallback_why(kind: str, parts: dict[str, int]) -> str:
 
 
 def lines(sig: dict[str, Any]) -> list[str]:
+    out = _lines(sig)
+    parts = sig["parts"] if isinstance(sig["parts"], dict) else json.loads(sig["parts"] or "{}")
+    if parts.get("liked"):
+        who = {"insider_buy": "insider", "congress_buy": "member", "whale_cluster": "wallet"}.get(sig["kind"], "actor")
+        out.append(f"⭐ **Liked before** you liked an earlier move by this {who} (+{parts['liked']} points)")
+    return out
+
+
+def _lines(sig: dict[str, Any]) -> list[str]:
     f = sig["facts"] if isinstance(sig["facts"], dict) else json.loads(sig["facts"])
     ai = sig.get("ai") if isinstance(sig.get("ai"), dict) else json.loads(sig.get("ai") or "{}")
     parts = sig["parts"] if isinstance(sig["parts"], dict) else json.loads(sig["parts"] or "{}")
@@ -104,35 +120,94 @@ def lines(sig: dict[str, Any]) -> list[str]:
 
 
 def render(sig: dict[str, Any]) -> str:
-    return "\n".join(lines(sig))[:1900]
+    return "\n".join(lines(sig))[:3500]
+
+
+_MARKUP = re.compile(r"(\*\*[^*]+\*\*|<https://[^>\s]+>)")
+
+
+def to_html(text: str) -> str:
+    """The neutral markup as Telegram HTML. Everything else is escaped."""
+    out = []
+    for p in _MARKUP.split(text):
+        if p.startswith("**") and p.endswith("**") and len(p) > 4:
+            out.append(f"<b>{html.escape(p[2:-2])}</b>")
+        elif p.startswith("<https://"):
+            out.append(f'<a href="{html.escape(p[1:-1], quote=True)}">open the source</a>')
+        else:
+            out.append(html.escape(p))
+    return "".join(out)
+
+
+def configured() -> bool:
+    return bool(str(config.get("telegram_bot_token")).strip() and str(config.get("telegram_chat_id")).strip())
+
+
+async def _telegram(method: str, token: str, **payload: Any) -> Any:
+    """Call the Bot API. Errors never carry the token, which is part of the URL."""
+    try:
+        r = await net.request("POST", f"{TELEGRAM}/bot{token}/{method}", ok=(200,), retries=2, json=payload)
+    except net.HttpError as e:
+        if not e.status:
+            raise RuntimeError("could not reach Telegram (network error)") from None
+        try:
+            why = str(json.loads(e.body).get("description") or "")
+        except ValueError:
+            why = ""
+        why = why.replace(token, "…")[:160]
+        if e.status == 401 or e.status == 404:
+            raise RuntimeError("Telegram rejected the bot token: copy it again from @BotFather") from None
+        if e.status == 403:
+            raise RuntimeError(f"Telegram refused: {why or 'the bot cannot write to this chat'}. "
+                               "Open the chat with your bot and press Start, or add the bot to the group.") from None
+        if "chat not found" in why.lower():
+            raise RuntimeError("Telegram can't find that chat. Send your bot a message, clear the chat id "
+                               "and press Test Telegram to find it again.") from None
+        raise RuntimeError(f"Telegram rejected the message (HTTP {e.status}{': ' + why if why else ''})") from None
+    data = r.json()
+    if not data.get("ok"):
+        raise RuntimeError(f"Telegram said no: {str(data.get('description') or 'unknown error')[:160]}")
+    return data.get("result")
+
+
+async def find_chat() -> dict[str, Any]:
+    """The most recent chat that wrote to the bot (or added it), from getUpdates."""
+    token = str(config.get("telegram_bot_token")).strip()
+    if not token:
+        raise RuntimeError("no Telegram bot token set")
+    updates = await _telegram("getUpdates", token, limit=100, allowed_updates=["message", "my_chat_member", "channel_post"])
+    for u in reversed(updates or []):
+        for key in ("message", "channel_post", "my_chat_member"):
+            chat = (u.get(key) or {}).get("chat")
+            if chat and chat.get("id") is not None:
+                name = chat.get("title") or " ".join(x for x in (chat.get("first_name"), chat.get("last_name")) if x) \
+                    or chat.get("username") or "chat"
+                return {"id": str(chat["id"]), "name": str(name)[:60], "type": chat.get("type", "")}
+    raise RuntimeError("No chat found yet. Open your bot in Telegram, press Start or send it any message "
+                       "(or add it to a group), then try again.")
 
 
 async def send(text: str) -> None:
-    url = str(config.get("discord_webhook_url")).strip()
-    if not url:
-        raise RuntimeError("no Discord webhook set")
-    if not WEBHOOK.match(url):
-        raise RuntimeError("the Discord webhook URL doesn't look like https://discord.com/api/webhooks/<id>/<token>")
-    try:
-        await net.request("POST", url, ok=(200, 204), retries=3,
-                          json={"content": text[:1990], "flags": 4, "allowed_mentions": {"parse": []}})
-    except net.HttpError as e:
-        # never echo the URL: it is the secret
-        if not e.status:
-            raise RuntimeError("could not reach Discord (network error)") from None
-        raise RuntimeError(f"Discord rejected the message (HTTP {e.status})") from None
+    token = str(config.get("telegram_bot_token")).strip()
+    chat = str(config.get("telegram_chat_id")).strip()
+    if not token:
+        raise RuntimeError("no Telegram bot token set")
+    if not chat:
+        raise RuntimeError("no Telegram chat id set: press Test Telegram to find it")
+    await _telegram("sendMessage", token, chat_id=chat, text=to_html(text)[:4000], parse_mode="HTML",
+                    link_preview_options={"is_disabled": True})
 
 
 async def alert(sig: dict[str, Any]) -> bool:
-    """Send one brief. Returns False (and leaves the signal un-alerted) if Discord isn't set up or fails."""
-    if not str(config.get("discord_webhook_url")).strip():
+    """Send one brief. Returns False (and leaves the signal un-alerted) if Telegram isn't set up or fails."""
+    if not configured():
         return False
     try:
         await send(render(sig))
     except Exception as e:
         db.log(NAME, f"alert not delivered: {e}", "error")
         return False
-    db.log(NAME, f"pinged Discord: {sig['title']} ({sig['score']}/100)")
+    db.log(NAME, f"sent to Telegram: {sig['title']} ({sig['score']}/100)")
     return True
 
 
@@ -172,8 +247,11 @@ def digest_text() -> str:
     top = db.all("SELECT title, score, url FROM signals WHERE created_ts >= ? AND ai_status <> 'noise' "
                  "ORDER BY score DESC, id DESC LIMIT 5", (db.now() - 86400,))
     body = "\n".join(f"• **{r['score']}** {_clean(r['title'], 110)} <{r['url']}>" for r in top) or "• nothing survived the filters"
+    rec = results.summary(int(config.get("min_score")))["all"]
+    track = (f"Track record: {rec['hit_rate']}% right ({rec['right']} right, {rec['wrong']} wrong, "
+             f"{rec['pending']} open)\n" if rec["hit_rate"] is not None else "")
     st = llm.status()
-    tail = f"Claude calls today: {st['calls_today']}/{st['daily_cap']}" + (f" · {st['detail']}" if st["detail"] else "")
+    tail = track + f"Claude calls today: {st['calls_today']}/{st['daily_cap']}" + (f" · {st['detail']}" if st["detail"] else "")
     return f"{head}\n**Top signals**\n{body}\n{tail}"
 
 
@@ -190,8 +268,8 @@ def local_now() -> datetime:
 
 async def run_once() -> str | None:
     """Runs every minute; sends the digest once a day at the configured local hour."""
-    if not config.get("digest_enabled") or not str(config.get("discord_webhook_url")).strip():
-        return "digest off" if not config.get("digest_enabled") else "waiting: add a Discord webhook in Settings"
+    if not config.get("digest_enabled") or not configured():
+        return "digest off" if not config.get("digest_enabled") else "waiting: connect Telegram in Settings"
     now = local_now()
     today = now.strftime("%Y-%m-%d")
     if now.hour != int(config.get("digest_hour")) or db.kv_get("digest_day") == today:

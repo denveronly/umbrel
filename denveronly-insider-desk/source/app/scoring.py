@@ -14,10 +14,15 @@ import re
 from typing import Any
 
 # kind -> part -> max points (what the dashboard shows as "x / max")
+# "liked" is yours, not the rubric's: +5 when you liked an earlier move by the same insider,
+# member or wallet. The total is still capped at 100.
+LIKED = 5
 MAX = {
-    "insider_buy": {"size": 25, "role": 20, "conviction": 10, "cluster": 25, "congress": 10, "whales": 5, "adjust": 5},
-    "congress_buy": {"size": 25, "freshness": 15, "committee": 25, "cluster": 20, "insiders": 10, "whales": 5, "adjust": 0},
-    "whale_cluster": {"wallets": 40, "size": 25, "price": 15, "equities": 15, "adjust": 5},
+    "insider_buy": {"size": 25, "role": 20, "conviction": 10, "cluster": 25, "congress": 10, "whales": 5, "adjust": 5,
+                    "liked": LIKED},
+    "congress_buy": {"size": 25, "freshness": 15, "committee": 25, "cluster": 20, "insiders": 10, "whales": 5, "adjust": 0,
+                     "liked": LIKED},
+    "whale_cluster": {"wallets": 40, "size": 25, "price": 15, "equities": 15, "adjust": 5, "liked": LIKED},
 }
 # Parts that only Claude can award.
 AI_PARTS = {
@@ -149,6 +154,7 @@ def score(kind: str, facts: dict[str, Any], ctx: dict[str, Any], ai: dict[str, A
         }
     else:
         raise ValueError(f"unknown signal kind: {kind}")
+    parts["liked"] = LIKED if ctx.get("liked_before") else 0
     return parts
 
 

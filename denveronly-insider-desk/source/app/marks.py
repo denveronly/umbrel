@@ -56,11 +56,39 @@ def mark(signal_id: int) -> bool:
         return False
     index(row["id"], row["kind"], json.loads(row["facts"]))
     db.run("INSERT OR IGNORE INTO marks(signal_id, ts) VALUES(?,?)", (signal_id, db.now()))
+    dirty_followups(signal_id)  # their "Liked before" points change
     return True
 
 
 def unmark(signal_id: int) -> None:
     db.run("DELETE FROM marks WHERE signal_id=?", (signal_id,))
+    dirty_followups(signal_id)
+
+
+def dirty_followups(signal_id: int) -> None:
+    """Ask Convergence to re-score later moves by the same actor (their "Liked before" part)."""
+    db.run("UPDATE signals SET dirty=1 WHERE id IN (SELECT b.signal_id FROM signal_actors a "
+           "JOIN signal_actors b ON b.actor = a.actor AND b.signal_id <> a.signal_id "
+           "JOIN signals s ON s.id = b.signal_id JOIN signals m ON m.id = a.signal_id "
+           "WHERE a.signal_id = ? AND s.event_ts > m.event_ts)", (signal_id,))
+
+
+def dirty_all_followups() -> None:
+    for r in db.all("SELECT signal_id FROM marks"):
+        dirty_followups(r["signal_id"])
+
+
+def liked_before(signal_id: int) -> list[int]:
+    """Liked signals by the same insider, member or wallet that came before this one."""
+    return repeats_of([signal_id]).get(signal_id, [])
+
+
+def titles(ids: Iterable[int]) -> dict[int, str]:
+    ids = list(ids)
+    if not ids:
+        return {}
+    q = ",".join("?" * len(ids))
+    return {r["id"]: r["title"] for r in db.all(f"SELECT id, title FROM signals WHERE id IN ({q})", ids)}
 
 
 def marked_ids(ids: Iterable[int]) -> set[int]:

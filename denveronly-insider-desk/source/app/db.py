@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS whale_wallets (
 
 CREATE TABLE IF NOT EXISTS whale_trades (
   id INTEGER PRIMARY KEY, uid TEXT UNIQUE NOT NULL, wallet TEXT NOT NULL,
-  condition_id TEXT NOT NULL, outcome TEXT, size REAL, price REAL, usd REAL, ts INTEGER NOT NULL,
+  condition_id TEXT NOT NULL, outcome TEXT, outcome_index INTEGER, size REAL, price REAL, usd REAL, ts INTEGER NOT NULL,
   title TEXT, slug TEXT, event_slug TEXT
 );
 CREATE INDEX IF NOT EXISTS whale_trades_ts ON whale_trades(ts);
@@ -68,7 +68,9 @@ CREATE TABLE IF NOT EXISTS signals (
   parts TEXT NOT NULL DEFAULT '{}', score INTEGER NOT NULL DEFAULT 0,
   ai_status TEXT NOT NULL DEFAULT 'pending',  -- pending | done | skipped | noise
   ai TEXT, alerted INTEGER NOT NULL DEFAULT 0, dirty INTEGER NOT NULL DEFAULT 0,
-  event_ts INTEGER NOT NULL, created_ts INTEGER NOT NULL
+  event_ts INTEGER NOT NULL, created_ts INTEGER NOT NULL,
+  result TEXT NOT NULL DEFAULT 'pending',  -- pending | right | wrong | na  (see bots/results.py)
+  result_ts INTEGER, result_detail TEXT, result_checked_ts INTEGER
 );
 CREATE INDEX IF NOT EXISTS signals_created ON signals(created_ts);
 CREATE INDEX IF NOT EXISTS signals_ticker ON signals(ticker, event_ts);
@@ -104,7 +106,7 @@ def connect(path: str | None = None) -> sqlite3.Connection:
     global _conn
     if path is None:
         data_dir = os.environ.get("DATA_DIR", "/data")
-        os.umask(0o077)  # the database (and its WAL) hold the Claude token and webhook URL
+        os.umask(0o077)  # the database (and its WAL) hold the Claude token and bot token
         os.makedirs(data_dir, exist_ok=True)
         path = os.path.join(data_dir, "insider-desk.db")
     conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
@@ -113,13 +115,32 @@ def connect(path: str | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     if path != ":memory:":
         try:
-            os.chmod(path, 0o600)  # holds the Claude token and webhook URL
+            os.chmod(path, 0o600)  # holds the Claude token and bot token
         except OSError:
             pass
     _conn = conn
     return conn
+
+
+# Columns added after a table first shipped: (table, column, definition).
+_ADDED = [
+    ("signals", "result", "TEXT NOT NULL DEFAULT 'pending'"),
+    ("signals", "result_ts", "INTEGER"),
+    ("signals", "result_detail", "TEXT"),
+    ("signals", "result_checked_ts", "INTEGER"),
+    ("whale_trades", "outcome_index", "INTEGER"),
+]
+
+
+def _migrate(c: sqlite3.Connection) -> None:
+    for table, col, definition in _ADDED:
+        have = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+        if col not in have:
+            c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {definition}")
+    c.execute("CREATE INDEX IF NOT EXISTS signals_result ON signals(result)")
 
 
 def conn() -> sqlite3.Connection:

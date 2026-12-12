@@ -18,7 +18,8 @@ PACE = {
     "efdsearch.senate.gov": 1.5,
     "disclosures-clerk.house.gov": 1.0,
     "data-api.polymarket.com": 0.15,
-    "discord.com": 0.5,
+    "api.telegram.org": 1.0,           # Telegram allows about one message a second per chat
+    "query1.finance.yahoo.com": 0.6,   # daily closes for the Results desk
 }
 
 
