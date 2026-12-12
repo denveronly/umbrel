@@ -1,13 +1,13 @@
 manifestVersion: 1
 id: denveronly-insider-desk
 name: Insider Desk
-tagline: Desks that read insider, Congress and whale filings and ping Telegram
+tagline: Desks that read insider, Congress, whale and crypto moves and ping Telegram
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.4.3"
+version: "1.5.0"
 port: 60088
 description: >-
-  Insider Desk watches three public record feeds around the clock and pings Telegram
+  Insider Desk watches public record feeds around the clock and pings Telegram
   only when something clears a high bar.
 
 
@@ -16,6 +16,12 @@ description: >-
   are dropped. Congress Radar reads House Clerk and Senate eFD transaction reports.
   Whale Tracker follows the top Polymarket wallets and fires when several of them buy
   the same outcome inside a short window.
+
+
+  Hyperliquid Whales follows the most profitable Hyperliquid futures traders, whose
+  positions are public, and fires on a big new Bitcoin or NEAR long or short. Exchange
+  Flows watches exchange wallets for big Bitcoin and NEAR transfers in or out (mempool.space
+  or your own Umbrel mempool app, and NearBlocks).
 
 
   Convergence scores every survivor out of 100 (cluster buys, committee jurisdiction,
@@ -38,10 +44,10 @@ repo: https://github.com/denveronly/umbrel/tree/main/denveronly-insider-desk/sou
 support: https://github.com/denveronly/umbrel/issues
 gallery: []
 releaseNotes: >-
-  Senate reports: the Senate disclosure site was refusing the app (HTTP 403), so Senate
-  checks kept pausing. The app now visits it the way a browser does, and updating lifts the
-  pause straight away. Also in 1.4.x: a WHEN row with game and event start times, a
-  resizable signal list and a result light on every signal.
+  Bitcoin and NEAR: two new desks. Hyperliquid Whales follows the top Hyperliquid futures
+  traders and pings when one opens or adds to a big BTC or NEAR long or short. Exchange Flows
+  watches exchange wallets for big transfers in (often selling) or out (often holding); add
+  NEAR exchange accounts in Settings. Crypto signals get a green or red light 72 hours later.
 dependencies: []
 path: ""
 defaultUsername: ""
