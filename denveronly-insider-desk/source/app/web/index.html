@@ -123,6 +123,17 @@ summary { cursor: pointer; color: var(--text-secondary); }
 .parts .fig { text-align: right; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
 .verdict { margin-top: 8px; padding: 8px 10px; background: var(--surface-2); border-radius: 8px; }
 
+button.like[aria-pressed="true"] { background: var(--series-1); border-color: var(--series-1); color: #fff; }
+.badge.repeat { border-color: var(--good); color: var(--text-primary); }
+.liked-kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 8px; }
+.liked-kpis .tile { background: var(--surface-2); border-radius: 10px; padding: 10px 12px; }
+.liked-kpis .tile::after { display: none; }
+.liked-kpis .value { font-size: 24px; }
+.lk { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 9px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.lk .title { font-weight: 600; overflow-wrap: anywhere; }
+.lk .res { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lk ul { grid-column: 1 / -1; margin: 2px 0 0; padding-left: 18px; font-size: 12px; color: var(--text-secondary); }
+
 .log { font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; max-height: 300px; overflow: auto; }
 .log div { display: grid; grid-template-columns: 62px 92px 1fr; gap: 8px; }
 .log .lv-error span:last-child, .log .lv-warn span:last-child { font-weight: 600; }
@@ -149,7 +160,7 @@ legend { font-weight: 600; padding: 0; margin-bottom: 6px; }
 #msg { font-size: 12px; flex: 1; min-width: 160px; overflow-wrap: anywhere; }
 
 @media (max-width: 820px) {
-  .kpis { grid-template-columns: repeat(2, 1fr); } .tile::after { display: none; }
+  .kpis, .liked-kpis { grid-template-columns: repeat(2, 1fr); } .tile::after { display: none; }
   .two { grid-template-columns: 1fr; }
   .desk { grid-template-columns: 1fr auto; } .desk .note { grid-column: 1 / -1; }
   .sig { grid-template-columns: 1fr; gap: 6px; } .sig .left { max-width: 220px; }
@@ -194,6 +205,11 @@ legend { font-weight: 600; padding: 0; margin-bottom: 6px; }
   </section>
 
   <section class="card" style="margin-bottom:12px">
+    <h2>Liked signals <small>did the same insider, member or wallet come back?</small></h2>
+    <div id="liked"></div>
+  </section>
+
+  <section class="card" style="margin-bottom:12px">
     <h2>Signals <small id="sigcount"></small></h2>
     <div class="filters">
       <div class="chips" id="kinds" role="group" aria-label="Kind of signal"></div>
@@ -201,6 +217,7 @@ legend { font-weight: 600; padding: 0; margin-bottom: 6px; }
         <select id="minscore"><option value="0">any</option><option value="40">40</option><option value="60">60</option><option value="80">80</option></select>
       </label>
       <label><input type="checkbox" id="noise" checked> show what Claude called noise</label>
+      <label><input type="checkbox" id="likedonly"> only liked</label>
     </div>
     <div id="signals"></div>
   </section>
@@ -403,7 +420,10 @@ function renderSignals(data) {
         st),
       h("div", {},
         h("div", { class: "head" }, h("span", { class: "badge" }, KIND_LABEL[s.kind] || s.kind), h("span", { class: "title" }, s.title),
-          h("span", { class: "muted", style: "font-size:12px" }, ago(s.created_ts))),
+          h("span", { class: "muted", style: "font-size:12px" }, ago(s.created_ts)),
+          s.repeat_of.length ? h("span", { class: "badge repeat", title: "Same " + WHO[s.kind] + " as a signal you liked" },
+            "↻ repeat by a liked " + WHO[s.kind]) : null,
+          likeButton(s)),
         h("ul", { class: "brief" }, s.brief.slice(1).map((l) => h("li", {}, briefLine(l)))),
         s.ai && s.ai_status === "noise" ? h("div", { class: "verdict" }, h("strong", {}, "Why Claude killed it: "), s.ai.noise_reason || "no reason given") : null,
         h("details", {}, h("summary", {}, "Score breakdown"),
@@ -416,6 +436,46 @@ function renderSignals(data) {
           s.ai ? h("p", { class: "muted", style: "margin:8px 0 0" },
             `Claude's calls: committee ${s.ai.committee_match}, whale overlap ${s.ai.whale_overlap}, equity overlap ${s.ai.equity_overlap}.`) : null)));
   }));
+}
+
+const WHO = { insider_buy: "insider", congress_buy: "member", whale_cluster: "wallet" };
+function likeButton(s) {
+  return h("button", { type: "button", class: "small like", "aria-pressed": String(s.liked),
+    title: s.liked ? "Remove the positive mark" : "Mark as positive and track this insider/wallet's later moves",
+    onclick: async (e) => {
+      const btn = e.currentTarget; btn.disabled = true;
+      try { await api(`/api/signals/${s.id}/like`, { method: s.liked ? "DELETE" : "PUT" }); s.liked = !s.liked; }
+      catch (err) { alert(err.message); }
+      btn.disabled = false; btn.setAttribute("aria-pressed", String(s.liked)); btn.textContent = s.liked ? "👍 Liked" : "👍 Like";
+      loadLiked(); if ($("likedonly").checked) loadSignals();
+    } }, s.liked ? "👍 Liked" : "👍 Like");
+}
+const safeUrl = (u) => (typeof u === "string" && /^https:\/\//.test(u) ? u : null);
+const pct = (v) => v === null || v === undefined ? "–" : (v > 0 ? "+" : "") + v + "%";
+function renderLiked(d) {
+  const tiles = [
+    ["Liked", fmt(d.liked), "signals you marked positive"],
+    ["Came back", d.hit_rate === null ? "–" : d.hit_rate + "%", `${fmt(d.came_back)} of ${fmt(d.liked)} made another move`],
+    ["Later moves", fmt(d.followups), "by the same insiders, members and wallets"],
+    ["Price since", pct(d.avg_move_pct), d.priced ? `average of ${d.priced} with a later public price` : "no later public price yet"],
+  ];
+  const kpis = h("div", { class: "liked-kpis" }, tiles.map(([label, value, sub]) =>
+    h("div", { class: "tile" }, h("div", { class: "label" }, label), h("div", { class: "value" }, value), h("div", { class: "sub" }, sub))));
+  if (!d.items.length) {
+    $("liked").replaceChildren(kpis, h("p", { class: "muted", style: "margin:4px 0 0" },
+      "Press 👍 Like on a signal. When the same insider, member or wallet makes another move, it is counted here."));
+    return;
+  }
+  $("liked").replaceChildren(kpis, ...d.items.map((i) => h("div", { class: "lk" },
+    h("div", {}, h("span", { class: "badge" }, KIND_LABEL[i.kind] || i.kind), " ",
+      h("a", { class: "title", href: safeUrl(i.url), target: "_blank", rel: "noopener noreferrer" }, i.title),
+      h("div", { class: "muted", style: "font-size:12px" }, `score ${i.score} · liked ${ago(i.marked_ts)}`)),
+    h("div", { class: "res" },
+      i.n_followups ? status("ok", `came back ${i.n_followups}×, last ${ago(i.last_followup_ts)}`) : status("idle", "no later move yet"),
+      h("div", { class: "muted", style: "font-size:12px", title: i.price_note || "" },
+        i.move_pct !== null ? `price ${pct(i.move_pct)} (${i.entry_price} → ${i.last_price})` : (i.price_note || ""))),
+    i.followups.length ? h("ul", {}, i.followups.map((f) => h("li", {},
+      h("a", { href: safeUrl(f.url), target: "_blank", rel: "noopener noreferrer" }, f.title), ` · score ${f.score} · ${ago(f.event_ts)}`))) : null)));
 }
 
 function renderLog(rows) {
@@ -472,22 +532,25 @@ function action(btn, fn) {
 // --- wiring -------------------------------------------------------------------------
 async function loadOverview() { try { renderOverview(await api("/api/overview")); } catch (e) { /* retried on next tick */ } }
 async function loadSignals() {
-  const q = new URLSearchParams({ kind, min_score: $("minscore").value, show_noise: $("noise").checked, limit: "60" });
+  const q = new URLSearchParams({ kind, min_score: $("minscore").value, show_noise: $("noise").checked, liked: $("likedonly").checked, limit: "60" });
   try { renderSignals(await api("/api/signals?" + q)); } catch (e) { /* retried */ }
 }
+async function loadLiked() { try { renderLiked(await api("/api/liked")); } catch (e) { /* retried */ } }
 async function loadLog() { try { renderLog(await api("/api/events?limit=80")); } catch (e) { /* retried */ } }
 
 $("kinds").replaceChildren(...KINDS.map(([k, label]) => h("button", { type: "button", "aria-pressed": String(k === kind), onclick: (e) => {
   kind = k; for (const b of $("kinds").children) b.setAttribute("aria-pressed", String(b === e.target)); loadSignals(); } }, label)));
 $("minscore").addEventListener("change", loadSignals);
 $("noise").addEventListener("change", loadSignals);
+$("likedonly").addEventListener("change", loadSignals);
 $("open-settings").addEventListener("click", openSettings);
 $("save").addEventListener("click", async () => { try { await saveSettings(); } catch (e) { $("msg").textContent = "Not saved: " + e.message; } });
 action($("test-claude"), async () => { const r = await api("/api/test/claude", { method: "POST" }); return `Claude answered in ${r.seconds}s (${r.model}).`; });
 action($("test-discord"), async () => { await api("/api/test/discord", { method: "POST" }); return "Sent. Check your Discord channel."; });
 action($("test-digest"), async () => { await api("/api/test/digest", { method: "POST" }); return "Digest sent."; });
 
-loadOverview(); loadSignals(); loadLog();
+loadOverview(); loadSignals(); loadLiked(); loadLog();
+setInterval(() => { if (!document.hidden) loadLiked(); }, 60000);
 setInterval(() => { if (!document.hidden) loadOverview(); }, 10000);
 setInterval(() => { if (!document.hidden && !document.querySelector("#signals details[open]")) loadSignals(); }, 20000);
 setInterval(() => { if (!document.hidden) loadLog(); }, 20000);

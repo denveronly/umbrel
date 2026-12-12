@@ -134,6 +134,21 @@ committee oversees the company. That is the point of the threshold. Lower
 If Claude judges a "purchase" to be noise (for example shares taken in an
 offering) the signal is kept on the dashboard, marked, and never alerted.
 
+## Liked signals
+
+Press **👍 Like** on any signal to mark it positive. Every signal is indexed by who
+made the move: the insider's SEC CIK, the member's bioguide id, or each Polymarket
+wallet in a whale cluster. When the same insider, member or wallet shows up in a
+later signal, it is linked back to the one you liked and marked "↻ repeat by a liked
+insider/wallet" in the list.
+
+The **Liked signals** card shows the result: how many you liked, how many came back
+(the hit rate), how many later moves there were, and the price move since the liked
+signal where a later public price exists (a later Form 4 purchase price for the same
+ticker, or a later top-wallet trade on the same Polymarket outcome; Congress reports
+carry no price). Later moves Claude called noise are not counted. Marks never change
+the score or the alerts.
+
 ## Settings
 
 Everything can be changed in the dashboard. Each setting can also be given as
