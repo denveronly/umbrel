@@ -147,7 +147,8 @@ async def healthz() -> dict[str, Any]:
 
 @app.get("/")
 async def index() -> FileResponse:
-    return FileResponse(os.path.join(WEB, "index.html"), media_type="text/html")
+    page = "classic.html" if config.get("ui") == "classic" else "index.html"
+    return FileResponse(os.path.join(WEB, page), media_type="text/html")
 
 
 def _desk_view(d: Desk) -> dict[str, Any]:

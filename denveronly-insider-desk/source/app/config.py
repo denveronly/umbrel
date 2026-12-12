@@ -35,6 +35,11 @@ class Field:
 
 
 FIELDS: list[Field] = [
+    # --- Interface --------------------------------------------------------
+    Field("ui", "new", "choice", "Dashboard design", "Interface",
+          "new: the signal desk (list on the left, the open signal on the right; Liked and System as tabs). "
+          "classic: the original single-page dashboard. The page reloads when you save.",
+          choices=("new", "classic")),
     # --- Claude -----------------------------------------------------------
     Field("claude_code_oauth_token", "", "secret", "Claude subscription token", "Claude",
           "Run `claude setup-token` in a terminal (a shell command, not inside a Claude chat) and paste "
