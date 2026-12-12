@@ -11,6 +11,7 @@ trade when it becomes public, never when it happens. Every signal carries the la
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import os
 import re
@@ -176,15 +177,95 @@ def parse_senate_ptr(html: str) -> list[dict[str, Any]]:
     return out
 
 
+# --- Senate mirror (Bargo) -------------------------------------------------------
+# A free, keyless mirror of the same Senate eFD periodic transaction reports, used when the
+# Senate site refuses us. Its terms ask for a visible credit wherever the data is shown, so
+# every signal from it carries source="Bargo" and the dashboard links back.
+MIRROR = "https://www.bargo.ai/free-apis/congress/v1"
+MIRROR_CREDIT = "https://www.bargo.ai/free-apis/congress"
+MIRROR_EVERY = 3 * 3600   # keyless limit is ~30 requests a day per IP
+_HONORIFIC = re.compile(r"^(?:the\s+)?(?:hon\.?|honorable|sen\.?|senator|mr\.?|mrs\.?|ms\.?|dr\.?)\s+", re.I)
+_MIRROR_TYPES = {"purchase": "purchase", "buy": "purchase", "sale": "sale", "sale (full)": "sale",
+                 "sale (partial)": "sale_partial", "sale_partial": "sale_partial", "exchange": "exchange"}
+
+
+def split_name(member: str) -> tuple[str, str]:
+    name = str(member or "").strip()
+    while _HONORIFIC.match(name):
+        name = _HONORIFIC.sub("", name, count=1)
+    name = re.sub(r",?\s+(jr|sr|ii|iii|iv)\.?$", "", name, flags=re.I).strip()
+    parts = name.split()
+    return (" ".join(parts[:-1]), parts[-1]) if len(parts) > 1 else ("", name)
+
+
+def parse_mirror(payload: Any) -> list[dict[str, Any]]:
+    """Bargo /trades rows -> one pseudo-filing per senator and disclosure day, PTR-row shaped."""
+    rows = payload.get("trades") if isinstance(payload, dict) else payload
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in rows if isinstance(rows, list) else []:
+        if not isinstance(r, dict) or not str(r.get("chamber") or "").lower().startswith("sen"):
+            continue
+        member, filed = str(r.get("member") or "").strip(), iso_date(r.get("disclosure_date"))
+        if not member or not filed:
+            continue
+        first, last = split_name(member)
+        g = groups.setdefault((member, filed), {
+            "doc_id": "bargo-" + hashlib.sha1(f"{member}|{filed}".encode()).hexdigest()[:16],
+            "first": first, "last": last, "state": str(r.get("state") or "")[:2].upper(), "filed": filed,
+            "url": r["filing_portal"] if str(r.get("filing_portal") or "").startswith("https://") else f"{SENATE}/search/",
+            "trades": []})
+        lo, hi = parse_amount(r.get("amount_range"))
+        g["trades"].append({
+            "owner": r.get("owner") or "Self", "asset": r.get("asset") or "", "ticker": r.get("ticker") or "",
+            "asset_type": str(r.get("asset_type") or "stock").lower(),
+            "tx_type": _MIRROR_TYPES.get(str(r.get("type") or "").strip().lower(), "other"),
+            "tx_date": iso_date(r.get("transaction_date")), "amount_min": lo, "amount_max": hi, "description": None})
+    return list(groups.values())
+
+
+async def _poll_mirror() -> tuple[int, int]:
+    """Senate trades from the mirror. Returns (new filings, signals made)."""
+    if db.now() - db.kv_get("senate_mirror_ts", 0) < MIRROR_EVERY:
+        return 0, 0
+    db.kv_set("senate_mirror_ts", db.now())
+    first_run = not db.has_seen_any("senate_mirror")
+    since = date.today() - timedelta(days=int(config.get("congress_backfill_days")) if first_run else 10)
+    r = await net.get(f"{MIRROR}/trades", retries=1, params={"chamber": "senate", "from": since.isoformat(), "limit": 100})
+    added = made = 0
+    for f in parse_mirror(r.json()):
+        if not db.mark_seen("senate_mirror", f["doc_id"]):
+            continue
+        filing = _new_filing("senate", f["doc_id"], f["first"], f["last"], f["state"], f["filed"], f["url"])
+        if not filing:
+            continue
+        added += 1
+        made += ingest(filing, f["trades"], source="Bargo")
+        db.run("UPDATE congress_filings SET status='parsed' WHERE id=?", (filing["id"],))
+    db.kv_set("senate_mirror_ok_ts", db.now())
+    return added, made
+
+
 # --- shared ingest -----------------------------------------------------------
 
-def ingest(filing: dict[str, Any], trades: list[dict[str, Any]]) -> int:
+def _already_have(filing: dict[str, Any], ticker: str | None, t: dict[str, Any]) -> bool:
+    """The same trade reached us through the other Senate source (eFD vs the mirror)."""
+    if filing["chamber"] != "senate" or not ticker or not t.get("tx_date"):
+        return False
+    who, val = ("bioguide", filing["bioguide"]) if filing.get("bioguide") else ("member", filing["member"])
+    return bool(db.one(f"SELECT 1 AS x FROM congress_trades WHERE chamber='senate' AND {who}=? AND ticker=? AND tx_date=? "
+                       "AND tx_type=? AND amount_min IS ? AND filing_id<>?",
+                       (val, ticker, t["tx_date"], t.get("tx_type"), t.get("amount_min"), filing["id"])))
+
+
+def ingest(filing: dict[str, Any], trades: list[dict[str, Any]], source: str | None = None) -> int:
     """Store every row; turn stock purchases above the minimum into signals. Returns signals made."""
     min_usd = float(config.get("congress_min_usd"))
     buys: dict[str, list[dict[str, Any]]] = {}
     for t in trades:
-        db.count(NAME, "scanned")
         ticker = norm_ticker(t.get("ticker"))
+        if _already_have(filing, ticker, t):
+            continue
+        db.count(NAME, "scanned")
         db.run(
             "INSERT INTO congress_trades(filing_id,chamber,member,bioguide,owner,asset,ticker,asset_type,tx_type,"
             "tx_date,amount_min,amount_max,description,filed_date,url,created_ts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -220,6 +301,8 @@ def ingest(filing: dict[str, Any], trades: list[dict[str, Any]]) -> int:
             "filed": filing["filed_date"], "lag_days": lag, "n_trades": len(rows),
             "descriptions": [r["description"] for r in rows if r.get("description")][:5],
         }
+        if source == "Bargo":
+            facts.update({"source": "Bargo", "source_url": MIRROR_CREDIT})
         ts = int(datetime.fromisoformat(filing["filed_date"]).timestamp()) if filing["filed_date"] else db.now()
         if add_signal("congress_buy", f"congress:{filing['chamber']}:{filing['doc_id']}:{ticker}", ticker=ticker,
                       title=f"{title_word} {filing['member']} bought {ticker} ({facts['amount_label']})",
@@ -407,10 +490,35 @@ async def _poll_senate() -> tuple[int, int]:
         db.kv_set("senate_block_streak", streak)
         db.kv_set("senate_blocked_until", db.now() + wait)
         db.kv_set("senate_blocked_version", __version__)
-        db.log(NAME, f"Senate eFD refused the request ({e}); pausing Senate checks for {wait // 60} min", "warn")
+        mode = config.get("senate_source")
+        then = "Senate trades come from the Bargo mirror meanwhile" if mode == "auto" else "no Senate trades meanwhile"
+        db.log(NAME, f"Senate site (efdsearch.senate.gov) turned the app away with HTTP {e.status}, most likely its "
+                     f"bot wall blocking this connection. Trying it again in {_span(wait)}; {then}.", "warn")
         return added, parsed
     db.kv_set("senate_block_streak", 0)
     return added, parsed
+
+
+def _span(seconds: int) -> str:
+    return f"{seconds // 3600} h" if seconds >= 5400 else f"{max(1, seconds // 60)} min"
+
+
+async def _senate() -> str:
+    mode = config.get("senate_source")
+    if mode != "mirror":
+        if not senate_paused():
+            new, read = await _poll_senate()
+            if not senate_paused():
+                return f"Senate: {new} new, {read} read"
+        if mode == "efd":
+            left = db.kv_get("senate_blocked_until", 0) - db.now()
+            return f"Senate: site blocked the app, retrying in {_span(left)}"
+    try:
+        new, made = await _poll_mirror()
+    except net.Blocked as e:
+        return f"Senate: site and mirror both refused (mirror HTTP {e.status})"
+    via = "via Bargo mirror" + (" (Senate site blocked the app)" if mode == "auto" else "")
+    return f"Senate {via}: {new} new, {made} kept"
 
 
 async def run_once() -> str | None:
@@ -429,14 +537,10 @@ async def run_once() -> str | None:
         except Exception as e:
             errors.append(f"House: {type(e).__name__}: {e}")
     if config.get("senate_enabled"):
-        if senate_paused():
-            notes.append("Senate: paused (site refused the last request)")
-        else:
-            try:
-                new, read = await _poll_senate()
-                notes.append(f"Senate: {new} new, {read} read")
-            except Exception as e:
-                errors.append(f"Senate: {type(e).__name__}: {e}")
+        try:
+            notes.append(await _senate())
+        except Exception as e:
+            errors.append(f"Senate: {type(e).__name__}: {e}")
     if errors:
         raise RuntimeError("; ".join(errors + notes))
     return "; ".join(notes) or "both chambers switched off"

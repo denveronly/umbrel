@@ -123,3 +123,74 @@ async def test_senate_requests_look_like_a_browser(monkeypatch):
     monkeypatch.setattr(net, "request", fake_request)
     await congress._poll_senate()
     assert seen and seen[0].startswith("Mozilla/5.0") and congress.senate_paused()
+
+
+MIRROR_PAGE = {"page": 0, "limit": 100, "count": 4, "trades": [
+    {"member": "Hon. Marguerite Dupree", "chamber": "senate", "state": "LA", "ticker": "NWIC", "asset": "Northwind Industrial Corp",
+     "type": "purchase", "amount_range": "$100,001 - $250,000", "transaction_date": "2026-11-24", "disclosure_date": "2026-12-09",
+     "filing_portal": "https://efdsearch.senate.gov/search/"},
+    {"member": "Hon. Marguerite Dupree", "chamber": "senate", "state": "LA", "ticker": "HSFT", "asset": "Harbor Software Inc",
+     "type": "sale", "amount_range": "$15,001 - $50,000", "transaction_date": "2026-11-20", "disclosure_date": "2026-12-09"},
+    {"member": "Hon. Jane Doe", "chamber": "house", "state": "CA", "ticker": "NVDA", "type": "purchase",
+     "amount_range": "$1,001 - $15,000", "transaction_date": "2026-05-12", "disclosure_date": "2026-06-02"},
+    {"member": "Sen. Nobody Known Jr.", "chamber": "senate", "ticker": "ABC", "type": "purchase",
+     "amount_range": "$50,001 - $100,000", "transaction_date": "2026-12-01", "disclosure_date": "2026-12-10"},
+]}
+
+
+def test_mirror_rows_become_senate_filings():
+    assert congress.split_name("Hon. Marguerite Dupree") == ("Marguerite", "Dupree")
+    assert congress.split_name("Sen. Nobody Known Jr.") == ("Nobody", "Known")
+    filings = congress.parse_mirror(MIRROR_PAGE)
+    assert [(f["last"], f["filed"], len(f["trades"])) for f in filings] == [("Dupree", "2026-12-09", 2), ("Known", "2026-12-10", 1)]
+    t = filings[0]["trades"][0]
+    assert (t["tx_type"], t["amount_min"], t["amount_max"], t["tx_date"]) == ("purchase", 100001, 250000, "2026-11-24")
+    assert filings[0]["trades"][1]["tx_type"] == "sale" and filings[0]["doc_id"].startswith("bargo-")
+
+
+class _Resp:
+    def __init__(self, data):
+        self.data = data
+
+    def json(self):
+        return self.data
+
+
+async def test_auto_falls_back_to_the_mirror_when_the_senate_site_refuses(monkeypatch):
+    from app import config, net
+    calls = []
+
+    async def refused(method, url, **kw):
+        calls.append(url)
+        raise net.Blocked(403, url, "bot wall")
+
+    async def mirror(url, **kw):
+        calls.append(url)
+        assert kw["params"]["chamber"] == "senate"
+        return _Resp(MIRROR_PAGE)
+    monkeypatch.setattr(net, "request", refused)
+    monkeypatch.setattr(net, "get", mirror)
+    note = await congress._senate()
+    assert note == "Senate via Bargo mirror (Senate site blocked the app): 2 new, 2 kept"
+    assert calls[0].startswith("https://efdsearch.senate.gov") and calls[1] == "https://www.bargo.ai/free-apis/congress/v1/trades"
+    sig = db.one("SELECT * FROM signals WHERE ticker='NWIC'")
+    f = json.loads(sig["facts"])
+    assert f["source"] == "Bargo" and f["source_url"].startswith("https://www.bargo.ai") and f["bioguide"] == "D000001"
+    log = db.one("SELECT msg FROM events WHERE level='warn' ORDER BY id DESC")["msg"]
+    assert "HTTP 403" in log and "Bargo mirror meanwhile" in log
+    # paused and polled recently: neither source is asked again
+    calls.clear()
+    assert (await congress._senate()).endswith("0 new, 0 kept") and calls == []
+    # efd-only mode says so instead of using the mirror
+    config.set_many({"senate_source": "efd"})
+    assert (await congress._senate()).startswith("Senate: site blocked the app, retrying in")
+
+
+def test_the_same_senate_trade_from_both_sources_is_kept_once():
+    efd = congress._new_filing("senate", "abc", "Marguerite", "Dupree", "", "2026-12-09",
+                               "https://efdsearch.senate.gov/search/view/ptr/abc/")
+    assert congress.ingest(efd, congress.parse_senate_ptr(fixture("senate_ptr.html"))) == 1
+    f = congress.parse_mirror(MIRROR_PAGE)[0]
+    mirror = congress._new_filing("senate", f["doc_id"], f["first"], f["last"], f["state"], f["filed"], f["url"])
+    assert congress.ingest(mirror, f["trades"], source="Bargo") == 0
+    assert db.one("SELECT COUNT(*) AS n FROM signals")["n"] == 1

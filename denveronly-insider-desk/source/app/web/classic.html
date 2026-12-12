@@ -441,6 +441,8 @@ function renderSignals(data) {
       h("div", {},
         h("div", { class: "head" }, h("span", { class: "badge" }, KIND_LABEL[s.kind] || s.kind), h("span", { class: "title" }, s.title),
           h("span", { class: "muted", style: "font-size:12px" }, ago(s.created_ts)),
+          s.facts && s.facts.source && safeUrl(s.facts.source_url) ? h("a", { class: "badge", href: safeUrl(s.facts.source_url), target: "_blank",
+            rel: "noopener noreferrer", title: "Senate report via the " + s.facts.source + " mirror of eFD" }, "data: " + s.facts.source) : null,
           s.repeat_of.length ? h("span", { class: "badge liked-before", title: "Same " + WHO[s.kind] + " as a signal you liked" },
             "★ Liked before") : null,
           likeButton(s)),

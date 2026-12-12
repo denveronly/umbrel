@@ -90,6 +90,11 @@ FIELDS: list[Field] = [
     Field("senate_enabled", True, "bool", "Congress Radar (Senate)", "Congress Radar",
           "The Senate eFD site makes visitors accept a use agreement (no commercial use, no credit "
           "rating, no solicitation). Enabling this accepts it on your behalf."),
+    Field("senate_source", "auto", "choice", "Where Senate trades come from", "Congress Radar",
+          "auto: the official Senate eFD site, and when it refuses the app (its bot wall answers some home "
+          "connections with HTTP 403), the free Bargo mirror of the same reports (bargo.ai, keyless, "
+          "about 30 requests a day). efd: the Senate site only. mirror: Bargo only.",
+          choices=("auto", "efd", "mirror")),
     Field("congress_min_usd", 15001, "int", "Minimum disclosed amount (USD, low end of range)",
           "Congress Radar", lo=0),
     Field("congress_interval_s", 900, "int", "Poll every (seconds)", "Congress Radar", lo=300, hi=86400),
