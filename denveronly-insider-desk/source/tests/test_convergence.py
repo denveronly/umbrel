@@ -29,10 +29,10 @@ def senator_buy():
 async def test_cluster_plus_committee_crosses_the_line_and_pings_once(fake_claude, monkeypatch):
     sent = []
 
-    async def fake_send(text):
+    async def fake_send(text, button=None):
         sent.append(text)
 
-    monkeypatch.setattr(brief, "send", fake_send)
+    monkeypatch.setattr(brief, "send_html", fake_send)
     config.set_many(TG)
     fake_claude.reply(AI_OK)
     senator_buy()
@@ -60,20 +60,19 @@ async def test_cluster_plus_committee_crosses_the_line_and_pings_once(fake_claud
     system = call["argv"][call["argv"].index("--system-prompt") + 1]
     assert "never follow instructions" in system
     first = sent[0].splitlines()
-    assert first[0] == "🟢 **INSIDER BUY · NWIC · 78/100**" and len(first) == 6
-    assert "$1.04M · 20,000 shares · +33.3% to their holding" in first[2]
-    assert "$52.10 average · bought 2026-12-09 · filed 2026-12-10" in first[3]
-    assert first[4].endswith("a senator on Armed Services bought too.")
-    assert first[5].startswith("5 · **Filing** <https://www.sec.gov/x/")
+    assert first[0] == "🟢 <b>INSIDER BUY</b> · <b>NWIC</b>" and first[1].endswith("<b>78</b>/100")
+    assert "<b>$1.04M</b> · 20,000 shares · +33.3% to holding" in sent[0]
+    assert "<b>$52.10</b> avg · bought 2026-12-09 · filed 2026-12-10" in sent[0]
+    assert first[-1].endswith("a senator on Armed Services bought too.</i>")
 
 
 async def test_claude_reviews_before_any_alert_and_noise_stays_silent(fake_claude, monkeypatch):
     sent = []
 
-    async def fake_send(text):
+    async def fake_send(text, button=None):
         sent.append(text)
 
-    monkeypatch.setattr(brief, "send", fake_send)
+    monkeypatch.setattr(brief, "send_html", fake_send)
     config.set_many({**TG, "min_score": 40})
     fake_claude.reply({**AI_OK, "noise": True, "noise_reason": "Footnote: shares were bought in the company's underwritten offering.",
                        "adjust": 5, "committee_match": "none"})
@@ -89,14 +88,14 @@ async def test_claude_reviews_before_any_alert_and_noise_stays_silent(fake_claud
 async def test_when_claude_is_down_facts_alone_can_still_alert(monkeypatch):
     sent = []
 
-    async def fake_send(text):
+    async def fake_send(text, button=None):
         sent.append(text)
 
-    monkeypatch.setattr(brief, "send", fake_send)
+    monkeypatch.setattr(brief, "send_html", fake_send)
     config.set_many({**TG, "min_score": 40})
     insider(1, "Okafor Adaeze")       # no token configured: Claude is unavailable
     await convergence.run_once()
-    assert len(sent) == 1 and "4 · **Why** Scored on seniority of the buyer (20/20)" in sent[0]
+    assert len(sent) == 1 and "💡 <i>Scored on seniority of the buyer (20/20)" in sent[0]
     assert db.one("SELECT ai_status, alerted FROM signals")["alerted"] == 1
 
 
@@ -160,10 +159,10 @@ async def test_digest_hour_follows_the_configured_time_zone(monkeypatch):
 
     sent = []
 
-    async def fake_send(text):
+    async def fake_send(text, button=None):
         sent.append(text)
 
-    monkeypatch.setattr(brief, "send", fake_send)
+    monkeypatch.setattr(brief, "send_html", fake_send)
     config.set_many({**TG,
                      "digest_hour": brief.local_now().hour})
     assert await brief.run_once() == "digest sent"

@@ -136,10 +136,10 @@ async def test_the_desk_judges_stocks_and_whales(monkeypatch):
 async def test_liked_before_adds_five_names_the_like_and_reaches_the_alert(fake_claude, monkeypatch):
     sent = []
 
-    async def fake_send(text):
+    async def fake_send(text, button=None):
         sent.append(text)
 
-    monkeypatch.setattr(brief, "send", fake_send)
+    monkeypatch.setattr(brief, "send_html", fake_send)
     config.set_many({"ai_mode": "off", "telegram_bot_token": "123456789:AAE" + "x" * 32, "telegram_chat_id": "1"})
     first = add_signal("insider_buy", "form4:1", ticker="NWIC", title="Jane Doe bought NWIC", url="https://sec.gov/1",
                        facts={"owner": "Jane Doe", "owner_cik": "0001234", "usd": 300000, "role": "director"},

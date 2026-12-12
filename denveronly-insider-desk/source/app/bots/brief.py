@@ -1,4 +1,4 @@
-"""BRIEF: five lines on Telegram. Who, exact size, entry price, why it scored, the official link.
+"""BRIEF: a short card on Telegram. Who, exact size, entry price, why it scored, the official link.
 
 Every figure in a brief is formatted here from filed facts. Claude supplies only the "why"
 sentence; if Claude is unavailable the sentence is built from the score breakdown instead.
@@ -139,6 +139,66 @@ def to_html(text: str) -> str:
     return "".join(out)
 
 
+def _bar(score: int) -> str:
+    n = max(0, min(10, round(score / 10)))
+    fill = "🟩" if score >= 80 else "🟨" if score >= 60 else "🟧"
+    return fill * n + "⬜" * (10 - n)
+
+
+def _e(s: Any, limit: int = 200) -> str:
+    return html.escape(_clean(s, limit))
+
+
+def telegram_card(sig: dict[str, Any]) -> tuple[str, str, str]:
+    """The alert as Telegram HTML, plus the source link and its button label.
+
+    The dashboard keeps the plain five lines; Telegram gets a roomier card with a score bar
+    and the official source as a button. Every third-party value is cleaned and escaped.
+    """
+    f = sig["facts"] if isinstance(sig["facts"], dict) else json.loads(sig["facts"])
+    ai = sig.get("ai") if isinstance(sig.get("ai"), dict) else json.loads(sig.get("ai") or "{}")
+    parts = sig["parts"] if isinstance(sig["parts"], dict) else json.loads(sig["parts"] or "{}")
+    why = _clean(ai.get("why"), 220) or fallback_why(sig["kind"], parts)
+    score, url = int(sig["score"]), str(sig.get("url") or "")
+    if sig["kind"] == "insider_buy":
+        ticker = f.get("ticker") or _clean(f.get("issuer"), 40)
+        title = _clean(f.get("officer_title")) or " / ".join(
+            ROLE_WORDS.get(r, r) for r in (f.get("role") or "other").split(",") if r)
+        pct, after, shares = f.get("pct_increase"), f.get("shares_after"), f.get("shares", 0)
+        grew = "" if pct is None else (" · new position" if after and after - shares <= 0 else f" · +{pct:g}% to holding")
+        head, label = f"🟢 <b>INSIDER BUY</b> · <b>{_e(ticker, 40)}</b>", "📄 Open the Form 4"
+        body = [
+            f"👤 <b>{_e(f.get('owner'), 80)}</b>, {html.escape(title)}",
+            f"🏢 {_e(f.get('issuer'), 60)} · open-market purchase",
+            f"💵 <b>{money(f.get('usd'))}</b> · {f.get('shares', 0):,.0f} shares{grew}",
+            f"🎯 <b>${f.get('avg_price', 0):,.2f}</b> avg · bought {_e(f.get('tx_date'), 20)} · filed {_e(f.get('filed'), 20)}",
+        ]
+    elif sig["kind"] == "congress_buy":
+        who = ("Sen." if f.get("chamber") == "senate" else "Rep.") + f" {_clean(f.get('member'), 60)}"
+        if f.get("state"):
+            who += f" ({_clean(f['state'], 4)})"
+        lag = f.get("lag_days")
+        head, label = f"🏛️ <b>CONGRESS BUY</b> · <b>{_e(f.get('ticker'), 12)}</b>", "📄 Open the disclosure"
+        body = [
+            f"👤 <b>{html.escape(who)}</b> · account: {_e(', '.join(f.get('owners') or ['Self']), 60)}",
+            f"💵 <b>{_e(f.get('amount_label'), 40)}</b> (only a range is required)",
+            f"📅 bought {_e(f.get('tx_date') or 'date not given', 20)} · disclosed {_e(f.get('filed'), 20)}"
+            + (f", {lag} days later" if lag is not None else ""),
+        ]
+    else:
+        names = ", ".join(_clean(n, 24) for n in (f.get("wallet_names") or [])[:5])
+        head, label = "🐋 <b>WHALE CLUSTER</b> · Polymarket", "📈 Open the market"
+        body = [
+            f"❓ <b>{_e(f.get('title'), 120)}</b>",
+            f"👛 {f.get('wallets')} top wallets within {f.get('span_min', 0):g} min" + (f" ({html.escape(names)})" if names else ""),
+            f"💵 <b>{money(f.get('usd'))}</b> on “{_e(f.get('outcome'), 30)}” · {f.get('avg_price', 0) * 100:.0f}¢ avg",
+        ]
+    out = [head, f"{_bar(score)} <b>{score}</b>/100", "", *body, "", f"💡 <i>{html.escape(why)}</i>"]
+    if parts.get("liked"):
+        out.append(f"⭐ <b>Liked before</b> · +{int(parts['liked'])} points")
+    return "\n".join(out)[:3900], url, label
+
+
 def configured() -> bool:
     return bool(str(config.get("telegram_bot_token")).strip() and str(config.get("telegram_chat_id")).strip())
 
@@ -188,14 +248,22 @@ async def find_chat() -> dict[str, Any]:
 
 
 async def send(text: str) -> None:
+    await send_html(to_html(text)[:4000])
+
+
+async def send_html(text: str, button: tuple[str, str] | None = None) -> None:
+    """Send ready Telegram HTML, optionally with one link button under it."""
     token = str(config.get("telegram_bot_token")).strip()
     chat = str(config.get("telegram_chat_id")).strip()
     if not token:
         raise RuntimeError("no Telegram bot token set")
     if not chat:
         raise RuntimeError("no Telegram chat id set: press Test Telegram to find it")
-    await _telegram("sendMessage", token, chat_id=chat, text=to_html(text)[:4000], parse_mode="HTML",
-                    link_preview_options={"is_disabled": True})
+    extra: dict[str, Any] = {}
+    if button and button[1].startswith("https://"):
+        extra["reply_markup"] = {"inline_keyboard": [[{"text": button[0], "url": button[1]}]]}
+    await _telegram("sendMessage", token, chat_id=chat, text=text, parse_mode="HTML",
+                    link_preview_options={"is_disabled": True}, **extra)
 
 
 async def alert(sig: dict[str, Any]) -> bool:
@@ -203,7 +271,8 @@ async def alert(sig: dict[str, Any]) -> bool:
     if not configured():
         return False
     try:
-        await send(render(sig))
+        text, url, label = telegram_card(sig)
+        await send_html(text, (label, url))
     except Exception as e:
         db.log(NAME, f"alert not delivered: {e}", "error")
         return False
