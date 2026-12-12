@@ -66,7 +66,12 @@ main { flex: 1; min-height: 0; display: flex; }
 .view { flex: 1; min-height: 0; }
 
 /* --- signals: list + detail -------------------------------------------------- */
-.split { display: grid; grid-template-columns: minmax(330px, 420px) 1fr; }
+.split { display: grid; grid-template-columns: var(--listw, 420px) 1fr; position: relative; }
+/* drag the border between the list and the signal to resize; the width is remembered */
+.resizer { position: absolute; top: 0; bottom: 0; left: calc(var(--listw, 420px) - 4px); width: 9px; cursor: col-resize; z-index: 5; touch-action: none; }
+.resizer::after { content: ""; position: absolute; left: 4px; top: 0; bottom: 0; width: 1px; background: transparent; transition: background .12s; }
+.resizer:hover::after, .resizer.dragging::after, .resizer:focus-visible::after { background: var(--accent); width: 2px; left: 3px; }
+body.resizing { cursor: col-resize; user-select: none; }
 .list { border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; background: var(--surface-1); }
 .filters { padding: 10px 12px; display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--line); }
 .seg { display: inline-flex; background: var(--page); border: 1px solid var(--line); border-radius: 8px; padding: 2px; }
@@ -83,7 +88,10 @@ main { flex: 1; min-height: 0; display: flex; }
 .row.noise { opacity: .55; }
 .row .t { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .s { font-size: 12px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.row .marks { display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.row .marks { display: grid; justify-items: end; gap: 6px; font-size: 12px; min-width: 34px; }
+.row .marks .icons { display: flex; gap: 4px; line-height: 1; min-height: 14px; }
+.light.open { background: transparent; border: 2px solid #4d5562; }
+.light.na { background: #2b313b; }
 .ring { --p: 0; --c: var(--accent); width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center;
   background: conic-gradient(var(--c) calc(var(--p) * 1%), var(--accent-track) 0); }
 .ring span { width: 30px; height: 30px; border-radius: 50%; background: var(--surface-1); display: grid; place-items: center;
@@ -238,7 +246,7 @@ legend { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; colo
 
 @media (max-width: 900px) {
   .pulse { display: none; }
-  .split { grid-template-columns: 1fr; }
+  .split { grid-template-columns: 1fr; } .resizer { display: none; }
   .list { border-right: 0; }
   .detail { position: fixed; inset: 0; z-index: 20; background: var(--page); display: none; }
   .split.open .detail { display: block; }
@@ -290,6 +298,8 @@ legend { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; colo
       <div class="rows" id="rows" role="listbox" aria-label="Signals" tabindex="0"></div>
       <div class="more" id="more"></div>
     </aside>
+    <div class="resizer" id="resizer" role="separator" aria-orientation="vertical" aria-label="Resize the signal list" tabindex="0"
+      title="Drag to resize the list. Double-click to reset."></div>
     <article class="detail" id="detail" aria-live="polite"></article>
   </section>
 
@@ -409,11 +419,12 @@ const REASONS = {
   near_certain_price: "Whale: near-certain price", no_cluster: "Whale: lone buy, no cluster",
 };
 const DESK_STATE = { ok: ["ok", "Running"], running: ["ok", "Working…"], error: ["bad", "Error"], waiting: ["warn", "Needs setup"], off: ["", "Off"], starting: ["", "Starting"] };
-let minScore = 80;
+let minScore = 80, resultDays = 30;
 
 function renderOverview(o) {
   const firstLine = minScore !== o.min_score;
   minScore = o.min_score;
+  if (o.results) resultDays = o.results.days;
   $("ver").textContent = "v" + o.version;
   $("f-line").textContent = `${minScore}+`;
   if (firstLine) renderDetail();
@@ -545,15 +556,30 @@ function renderRows() {
     ring(s.score),
     h("div", { style: "min-width:0" }, h("div", { class: "t" }, s.title), h("div", { class: "s" }, subline(s))),
     h("div", { class: "marks" },
-      s.repeat_of.length ? h("span", { class: "star", title: "Liked before: same " + WHO[s.kind] + " as a signal you liked" }, "★") : null,
-      s.liked ? h("span", { title: "You liked this" }, "👍") : null,
-      s.alerted ? h("span", { title: "Alert sent to Telegram" }, "🔔") : null,
-      s.result === "right" || s.result === "wrong" ? h("span", { class: "light " + s.result, role: "img", "aria-label": s.result, title: s.result === "right" ? "Right" : "Wrong" }) : null))));
+      resultDot(s),
+      h("div", { class: "icons" },
+        s.repeat_of.length ? h("span", { class: "star", title: "Liked before: same " + WHO[s.kind] + " as a signal you liked" }, "★") : null,
+        s.alerted ? h("span", { title: "Alert sent to Telegram" }, "🔔") : null,
+        s.liked ? h("span", { title: "You liked this" }, "👍") : null)))));
   $("more").replaceChildren(...[h("span", {}, `${fmt(items.length)} of ${fmt(total)}`),
-    items.length < total ? h("button", { class: "ghost", style: "font-size:12px", onclick: () => { filt.limit += 60; loadSignals(); } }, "Show more") : null,
-    h("span", { class: "grow" }), h("span", { style: "color:var(--text-faint)" }, h("kbd", {}, "j"), " ", h("kbd", {}, "k"), " to move")].filter(Boolean));
+    items.length < total ? h("button", { class: "ghost", style: "font-size:12px", onclick: () => { filt.limit += 60; loadSignals(); } }, "Show more") : null].filter(Boolean));
 }
 
+function judgeDate(s) {
+  // stocks: the exit close is result_days after the signal went public; whales: whenever the market resolves
+  const days = resultDays;
+  return new Date((s.event_ts + days * 86400) * 1000).toLocaleDateString([], { day: "numeric", month: "short" });
+}
+function resultDot(s) {
+  // green = right, red = wrong, hollow grey = still open, solid grey = can't be judged
+  const r = s.result, d = s.result_detail || {};
+  let title;
+  if (r === "right" || r === "wrong") title = (r === "right" ? "Right" : "Wrong") + (s.kind === "whale_cluster" ? (r === "right" ? ": their side won" : ": their side lost") : `: ${pct(d.move_pct)} in ${d.days} days`);
+  else if (r === "na") title = "Can't be judged: " + (d.note || "no data");
+  else title = s.kind === "whale_cluster" ? "Open: judged when the market resolves" : `Open: judged around ${judgeDate(s)}, ${resultDays} days after it went public`;
+  const cls = r === "right" || r === "wrong" || r === "na" ? r : "open";
+  return h("span", { class: "light " + cls, role: "img", "aria-label": title, title });
+}
 function select(id, user) {
   selected = id;
   for (const r of $("rows").children) r.setAttribute?.("aria-selected", String(r.dataset.id === String(id)));
@@ -568,7 +594,14 @@ function move(step) {
 }
 
 function resultCallout(s) {
-  if (s.result !== "right" && s.result !== "wrong") return null;
+  if (s.result !== "right" && s.result !== "wrong") {
+    const na = s.result === "na";
+    return h("div", { class: "callout" }, h("span", { class: "light " + (na ? "na" : "open") }),
+      h("div", {}, h("strong", {}, na ? "Can't be judged" : "Result still open"), h("div", { class: "muted", style: "font-size:12px" },
+        na ? ((s.result_detail || {}).note || "")
+          : s.kind === "whale_cluster" ? "Green or red once the market resolves (sports and short markets within days, others can take months)."
+          : `Green or red around ${judgeDate(s)}: the price ${resultDays} days after the filing went public against the first close after it.`)));
+  }
   const d = s.result_detail || {}, right = s.result === "right";
   let text, note;
   if (s.kind === "whale_cluster") {
@@ -628,8 +661,7 @@ function renderDetail() {
         h("div", { class: "pm" + (lb ? " lb" : "") }, h("div", { style: `width:${max ? Math.max(0, Math.min(100, (v / max) * 100)) : 0}%` })),
         h("span", { class: "fig" }, k === "adjust" ? (v > 0 ? "+" + v : String(v)) : `${v} / ${max}`)];
     })),
-    s.ai ? h("div", { class: "aicalls" }, `Claude's calls: committee ${s.ai.committee_match}, whale overlap ${s.ai.whale_overlap}, equity overlap ${s.ai.equity_overlap}.`) : null,
-    h("div", { class: "hint" }, h("kbd", {}, "j"), " / ", h("kbd", {}, "k"), " next and previous · ", h("kbd", {}, "l"), " like · ", h("kbd", {}, "o"), " open the source")));
+    s.ai ? h("div", { class: "aicalls" }, `Claude's calls: committee ${s.ai.committee_match}, whale overlap ${s.ai.whale_overlap}, equity overlap ${s.ai.equity_overlap}.`) : null));
 }
 
 async function toggleLike(s, btn) {
@@ -766,6 +798,32 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "l" && s) toggleLike(s);
   else if (e.key === "o" && s && safeUrl(s.url)) window.open(s.url, "_blank", "noopener,noreferrer");
   else if (e.key === "Escape") $("view-signals").classList.remove("open");
+});
+
+// --- resizable list -------------------------------------------------------------------------
+const LIST_MIN = 280, LIST_DEFAULT = 420;
+function setListWidth(px, save) {
+  const w = Math.round(Math.max(LIST_MIN, Math.min(window.innerWidth - 360, px)));
+  $("view-signals").style.setProperty("--listw", w + "px");
+  if (save) localStorage.setItem("desk.listw", String(w));
+}
+setListWidth(Number(localStorage.getItem("desk.listw")) || LIST_DEFAULT, false);
+$("resizer").addEventListener("pointerdown", (e) => {
+  const rz = e.currentTarget, left = $("view-signals").getBoundingClientRect().left;
+  rz.setPointerCapture(e.pointerId); rz.classList.add("dragging"); document.body.classList.add("resizing");
+  const moveTo = (ev) => setListWidth(ev.clientX - left, false);
+  const stop = (ev) => {
+    rz.removeEventListener("pointermove", moveTo); rz.removeEventListener("pointerup", stop);
+    rz.classList.remove("dragging"); document.body.classList.remove("resizing"); setListWidth(ev.clientX - left, true);
+  };
+  rz.addEventListener("pointermove", moveTo); rz.addEventListener("pointerup", stop);
+  e.preventDefault();
+});
+$("resizer").addEventListener("dblclick", () => setListWidth(LIST_DEFAULT, true));
+$("resizer").addEventListener("keydown", (e) => {
+  const cur = $("view-signals").querySelector(".list").getBoundingClientRect().width;
+  if (e.key === "ArrowLeft") { setListWidth(cur - 24, true); e.preventDefault(); e.stopPropagation(); }
+  if (e.key === "ArrowRight") { setListWidth(cur + 24, true); e.preventDefault(); e.stopPropagation(); }
 });
 
 const start = location.hash.slice(1);
