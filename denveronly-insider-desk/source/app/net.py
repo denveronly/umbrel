@@ -20,6 +20,10 @@ PACE = {
     "data-api.polymarket.com": 0.15,
     "api.telegram.org": 1.0,           # Telegram allows about one message a second per chat
     "query1.finance.yahoo.com": 0.6,   # daily closes for the Results desk
+    "api.hyperliquid.xyz": 0.25,       # weight-based limit of 1200 a minute per IP
+    "stats-data.hyperliquid.xyz": 2.0,
+    "mempool.space": 0.5,
+    "api.nearblocks.io": 10.5,         # free plan: 6 calls a minute
 }
 
 

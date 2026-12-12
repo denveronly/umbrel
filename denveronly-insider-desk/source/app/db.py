@@ -61,6 +61,20 @@ CREATE TABLE IF NOT EXISTS whale_trades (
 );
 CREATE INDEX IF NOT EXISTS whale_trades_ts ON whale_trades(ts);
 
+-- Hyperliquid: followed perp traders, their last seen positions, and the big bets they added.
+CREATE TABLE IF NOT EXISTS hl_traders (
+  wallet TEXT PRIMARY KEY, name TEXT, account REAL, pnl REAL, rank INTEGER, refreshed_ts INTEGER
+);
+CREATE TABLE IF NOT EXISTS hl_positions (
+  wallet TEXT NOT NULL, coin TEXT NOT NULL, szi REAL, entry REAL, value REAL, lev REAL, ts INTEGER,
+  PRIMARY KEY (wallet, coin)
+);
+CREATE TABLE IF NOT EXISTS hl_moves (
+  id INTEGER PRIMARY KEY, wallet TEXT NOT NULL, coin TEXT NOT NULL, side TEXT NOT NULL, action TEXT,
+  usd REAL, size REAL, px REAL, entry REAL, lev REAL, position_usd REAL, ts INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS hl_moves_ts ON hl_moves(ts);
+
 -- One row per thing worth a human's attention after the hard filters.
 CREATE TABLE IF NOT EXISTS signals (
   id INTEGER PRIMARY KEY, kind TEXT NOT NULL, ref TEXT UNIQUE NOT NULL,
@@ -221,3 +235,4 @@ def prune(days: int = 120) -> None:
     cutoff = now() - days * 86400
     run("DELETE FROM seen WHERE ts < ?", (cutoff,))
     run("DELETE FROM whale_trades WHERE ts < ?", (now() - 14 * 86400,))
+    run("DELETE FROM hl_moves WHERE ts < ?", (now() - 14 * 86400,))

@@ -10,7 +10,9 @@ headless on your own Claude subscription**: no API key, no paid data feed.
 | **Form 4 Watch** | Every new SEC Form 4 (EDGAR, every 5 min) | Open-market cash purchases (code P) of $250K+. Grants, option exercises, gifts, sales, 10b5-1 plan trades and amendments are dropped. |
 | **Congress Radar** | House Clerk and Senate eFD periodic transaction reports | Purchases with a ticker, at or above the size floor |
 | **Whale Tracker** | The top 50 Polymarket wallets by profit | 3+ of them buying the same outcome inside 15 minutes |
-| **Convergence** | Everything the three desks kept | A score out of 100. Below 80 it stays on the dashboard and nobody is pinged. |
+| **Hyperliquid Whales** | Open positions of the top 40 Hyperliquid futures traders by monthly profit (plus wallets you add) | A new or bigger BTC long or short of $1M+, or $100K+ in NEAR and other coins |
+| **Exchange Flows** | Exchange wallets you list: Bitcoin via mempool.space (or your own Umbrel mempool app), NEAR via NearBlocks | One transfer into or out of an exchange of $5M+ in BTC, $500K+ in NEAR |
+| **Convergence** | Everything the other desks kept | A score out of 100. Below 80 it stays on the dashboard and nobody is pinged. |
 | **Brief** | Signals at 80+ | A five-line Telegram message: who, size, entry price, why, official link. Plus a daily digest. |
 | **Results** | Every signal, later | Green light if it was right, red if it was wrong (see below). |
 
@@ -174,10 +176,30 @@ The **Results** desk checks every signal after the fact and puts a light on it:
   answering the desk shows an error and simply tries again an hour later).
 - **Whale clusters** are judged when the Polymarket market resolves: right if the
   outcome the wallets bought won.
+- **Hyperliquid bets and exchange flows** are judged `Judge crypto signals after` hours
+  later (72 by default) on Hyperliquid's hourly closes: a long, or coins taken off an
+  exchange, is right if the coin rose; a short, or coins sent to an exchange, if it fell.
 - Signals with no ticker, no price history or a 50-50 resolution get no light.
 
 The Signals card shows the track record: the share that were right overall and for
 signals at or above the alert line. The daily digest includes it too.
+
+## Crypto desks
+
+**Hyperliquid Whales.** Hyperliquid runs on its own chain, so every account's positions are
+public. The desk downloads the leaderboard every 12 hours, follows the most profitable traders
+with an account of $1M+, and reads their positions every two minutes. The positions a trader
+already held when first seen are the baseline; after that, opening, adding to or flipping a
+position in a watched coin above the floor is a move. Moves on the same coin and side inside an
+hour form one signal, scored on how many traders (30), the dollars (25, NEAR on a tenth of the
+Bitcoin steps), the best trader's rank (25) and exchange flows pointing the same way (15).
+
+**Exchange Flows.** Exchange wallets aren't labelled on chain, so the desk watches the wallets in
+Settings (`Name=address`, comma separated; the first word of the name is the exchange). The
+Bitcoin defaults are wallets widely attributed to Binance and Bitfinex; NEAR has none by default,
+add the accounts you trust. Transfers between two wallets of the same exchange are ignored. Scored
+on size (40), other big transfers the same way that day (25) and Hyperliquid whales betting the
+same way (30). A lone flow tops out around 45, so it pings only when something agrees with it.
 
 ## Settings
 

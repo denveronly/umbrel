@@ -23,12 +23,16 @@ MAX = {
     "congress_buy": {"size": 25, "freshness": 15, "committee": 25, "cluster": 20, "insiders": 10, "whales": 5, "adjust": 0,
                      "liked": LIKED},
     "whale_cluster": {"wallets": 40, "size": 25, "price": 15, "equities": 15, "adjust": 5, "liked": LIKED},
+    "perp_whale": {"wallets": 30, "size": 25, "trader": 25, "flows": 15, "adjust": 5, "liked": LIKED},
+    "exchange_flow": {"size": 40, "repeat": 25, "perps": 30, "adjust": 5, "liked": LIKED},
 }
 # Parts that only Claude can award.
 AI_PARTS = {
     "insider_buy": ("whales", "adjust"),
     "congress_buy": ("committee", "whales"),
     "whale_cluster": ("equities", "adjust"),
+    "perp_whale": ("adjust",),
+    "exchange_flow": ("adjust",),
 }
 ADJUST_MIN = -15
 
@@ -110,6 +114,37 @@ def whale_price(avg: float) -> int:
     return 0
 
 
+def _ladder(usd: float, steps: tuple[tuple[float, int], ...], scale: float, floor_pts: int) -> int:
+    for floor, pts in steps:
+        if usd >= floor * scale:
+            return pts
+    return floor_pts
+
+
+def coin_scale(coin: str | None) -> float:
+    """Smaller coins trade a tenth of Bitcoin's size, so their size steps are a tenth too."""
+    return 1.0 if str(coin or "").upper() in ("BTC", "ETH") else 0.1
+
+
+def perp_wallets(n: int) -> int:
+    return 30 if n >= 4 else 24 if n == 3 else 18 if n == 2 else 10 if n == 1 else 0
+
+
+def perp_size(usd: float, coin: str | None) -> int:
+    return _ladder(usd, ((25e6, 25), (10e6, 20), (5e6, 15), (1e6, 10), (250e3, 6)), coin_scale(coin), 2)
+
+
+def perp_trader(best_rank: int) -> int:
+    """Rank on the monthly profit board of the best trader in the signal; 0 = a wallet you added yourself."""
+    if best_rank <= 0:
+        return 12
+    return 25 if best_rank <= 5 else 20 if best_rank <= 10 else 14 if best_rank <= 25 else 8
+
+
+def flow_size(usd: float, coin: str | None) -> int:
+    return _ladder(usd, ((100e6, 40), (50e6, 34), (25e6, 28), (10e6, 20), (5e6, 14)), coin_scale(coin), 8)
+
+
 def _clamp(v: Any, lo: int, hi: int) -> int:
     try:
         return max(lo, min(hi, int(v)))
@@ -150,6 +185,23 @@ def score(kind: str, facts: dict[str, Any], ctx: dict[str, Any], ai: dict[str, A
             "size": whale_size(facts.get("usd", 0)),
             "price": whale_price(facts.get("avg_price", 0)),
             "equities": {"direct": 15, "related": 8}.get(ai.get("equity_overlap", "none"), 0),
+            "adjust": _clamp(ai.get("adjust", 0), ADJUST_MIN, 5),
+        }
+    elif kind == "perp_whale":
+        agree = ctx.get("flows_agree", 0)
+        parts = {
+            "wallets": perp_wallets(facts.get("wallets", 0)),
+            "size": perp_size(facts.get("usd", 0), facts.get("coin")),
+            "trader": perp_trader(int(facts.get("best_rank") or 0)),
+            "flows": 15 if agree >= 2 else 10 if agree == 1 else 0,
+            "adjust": _clamp(ai.get("adjust", 0), ADJUST_MIN, 5),
+        }
+    elif kind == "exchange_flow":
+        same, perps = ctx.get("same_flows", 0), ctx.get("perps_agree", 0)
+        parts = {
+            "size": flow_size(facts.get("usd", 0), facts.get("coin")),
+            "repeat": 25 if same >= 3 else 18 if same == 2 else 10 if same == 1 else 0,
+            "perps": 30 if perps >= 2 else 20 if perps == 1 else 0,
             "adjust": _clamp(ai.get("adjust", 0), ADJUST_MIN, 5),
         }
     else:

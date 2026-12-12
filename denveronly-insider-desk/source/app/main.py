@@ -17,7 +17,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from . import __version__, config, db, llm, marks, net, scoring
-from .bots import brief, congress, convergence, form4, results, whales
+from .bots import brief, chain, congress, convergence, form4, hyper, results, whales
 
 WEB = os.path.join(os.path.dirname(__file__), "web")
 
@@ -44,10 +44,14 @@ DESKS = [
          lambda: config.get("congress_enabled") or config.get("senate_enabled"), timeout=1800),
     Desk("whales", "Whale Tracker", "Top Polymarket wallets: fires when several buy the same outcome together",
          whales.run_once, lambda: config.get("whales_interval_s"), lambda: config.get("whales_enabled")),
+    Desk("hyper", "Hyperliquid Whales", "Top Hyperliquid futures traders: fires on a big new BTC or NEAR long or short",
+         hyper.run_once, lambda: config.get("hl_interval_s"), lambda: config.get("hl_enabled")),
+    Desk("chain", "Exchange Flows", "Big BTC and NEAR transfers into or out of exchange wallets",
+         chain.run_once, lambda: config.get("chain_interval_s"), lambda: config.get("chain_enabled")),
     Desk("convergence", "Convergence", "Scores every survivor out of 100; Claude makes the judgement calls",
          convergence.run_once, lambda: 20, timeout=1800),
     Desk("brief", "Brief", "Five-line Telegram alerts and the daily digest", brief.run_once, lambda: 60),
-    Desk("results", "Results", "Checks each signal later: did the stock rise, did the whales' side win",
+    Desk("results", "Results", "Checks each signal later: did the stock rise, did the whales' side win, did the coin move their way",
          results.run_once, lambda: 3600, timeout=1800),
 ]
 BY_NAME = {d.name: d for d in DESKS}

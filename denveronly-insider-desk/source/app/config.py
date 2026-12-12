@@ -74,6 +74,9 @@ FIELDS: list[Field] = [
           "A stock signal is marked right (green) if the price is higher this many days after the filing "
           "became public, wrong (red) if not. Whale clusters are judged when the market resolves.",
           lo=1, hi=365),
+    Field("crypto_result_hours", 72, "int", "Judge crypto signals after (hours)", "Results",
+          "A Hyperliquid bet or exchange flow is right if the coin moved its way this many hours later: up for a long "
+          "or coins leaving an exchange, down for a short or coins sent to one.", lo=1, hi=2160),
     # --- Form 4 -----------------------------------------------------------
     Field("form4_enabled", True, "bool", "Form 4 Watch", "Form 4 Watch"),
     Field("sec_contact", "", "str", "SEC contact e-mail", "Form 4 Watch",
@@ -106,6 +109,48 @@ FIELDS: list[Field] = [
     Field("whales_interval_s", 180, "int", "Poll every (seconds)", "Whale Tracker", lo=60, hi=86400),
     Field("polymarket_api", "https://data-api.polymarket.com", "str", "Polymarket Data API base URL",
           "Whale Tracker"),
+    # --- Hyperliquid --------------------------------------------------------
+    Field("hl_enabled", True, "bool", "Hyperliquid Whales (BTC, NEAR futures)", "Hyperliquid Whales",
+          "Follows the most profitable Hyperliquid traders this month. Their positions are public, so the desk "
+          "sees when one opens or adds to a big long or short."),
+    Field("hl_coins", "BTC,NEAR", "str", "Coins to watch", "Hyperliquid Whales",
+          "Hyperliquid tickers, comma separated (BTC, NEAR, ETH, SOL...)."),
+    Field("hl_top_n", 40, "int", "Traders to follow (top by monthly profit)", "Hyperliquid Whales", lo=5, hi=100),
+    Field("hl_min_account", 1000000, "int", "Only traders with an account of at least (USD)", "Hyperliquid Whales",
+          "Skips small accounts that topped the board with one lucky trade.", lo=0),
+    Field("hl_min_usd_btc", 1000000, "int", "Minimum new bet in BTC or ETH (USD)", "Hyperliquid Whales", lo=0),
+    Field("hl_min_usd_other", 100000, "int", "Minimum new bet in other coins (USD)", "Hyperliquid Whales",
+          "NEAR and other smaller coins: a tenth of the Bitcoin floor by default.", lo=0),
+    Field("hl_min_wallets", 1, "int", "Traders needed for a signal", "Hyperliquid Whales",
+          "1 = one big bet is enough; more traders on the same side score higher.", lo=1, hi=10),
+    Field("hl_window_min", 60, "int", "Same-side window (minutes)", "Hyperliquid Whales", lo=1, hi=360),
+    Field("hl_extra_wallets", "", "str", "Also follow these wallets", "Hyperliquid Whales",
+          "Name=0xaddress pairs, comma separated (for example a trader you saw on Hyperdash)."),
+    Field("hl_interval_s", 120, "int", "Poll every (seconds)", "Hyperliquid Whales", lo=30, hi=86400),
+    Field("hl_api", "https://api.hyperliquid.xyz", "str", "Hyperliquid API base URL", "Hyperliquid Whales"),
+    Field("hl_leaderboard_url", "https://stats-data.hyperliquid.xyz/Mainnet/leaderboard", "str",
+          "Hyperliquid leaderboard URL", "Hyperliquid Whales"),
+    # --- Exchange flows -----------------------------------------------------
+    Field("chain_enabled", True, "bool", "Exchange Flows (BTC, NEAR on chain)", "Exchange Flows",
+          "Big transfers into an exchange wallet (usually to sell) or out of one (usually to hold)."),
+    Field("btc_watch",
+          "Binance cold=34xp4vRoCGJym3xR7yCVPFHoCNxv4Twseo, Binance=bc1qm34lsc65zpw79lxes69zkqmk6ee3ewf0j77s3h, "
+          "Bitfinex cold=bc1qgdjqv0av3q56jvd82tkdjpy7gdp9ut8tlqmgrpmv24sq90ecnvqqjwvw97",
+          "str", "Bitcoin exchange wallets", "Exchange Flows",
+          "Name=address pairs, comma separated. The first word of the name is the exchange: moves between "
+          "two wallets of the same exchange are ignored. Defaults are wallets widely attributed to Binance and Bitfinex."),
+    Field("near_watch", "", "str", "NEAR exchange accounts", "Exchange Flows",
+          "Name=account pairs, comma separated (for example Binance=<account id>). NearBlocks shows which accounts "
+          "belong to exchanges on its account pages. Empty = NEAR flows off."),
+    Field("chain_min_usd", 5000000, "int", "Minimum Bitcoin transfer (USD)", "Exchange Flows",
+          "NEAR uses a tenth of this.", lo=0),
+    Field("chain_interval_s", 600, "int", "Poll every (seconds)", "Exchange Flows",
+          "NearBlocks' free plan allows 6 calls a minute.", lo=120, hi=86400),
+    Field("mempool_api", "https://mempool.space/api", "str", "mempool API base URL", "Exchange Flows",
+          "To use the mempool app on your own Umbrel instead, put its address here, e.g. http://umbrel.local:3006/api."),
+    Field("nearblocks_api", "https://api.nearblocks.io", "str", "NearBlocks API base URL", "Exchange Flows"),
+    Field("nearblocks_key", "", "secret", "NearBlocks API key (optional)", "Exchange Flows",
+          "Not needed for the free plan."),
 ]
 
 BY_KEY: dict[str, Field] = {f.key: f for f in FIELDS}

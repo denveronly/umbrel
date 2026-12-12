@@ -20,7 +20,7 @@ def client(monkeypatch):
 
 def test_overview_on_a_fresh_install(client):
     o = client.get("/api/overview").json()
-    assert [d["name"] for d in o["desks"]] == ["form4", "congress", "whales", "convergence", "brief", "results"]
+    assert [d["name"] for d in o["desks"]] == ["form4", "congress", "whales", "hyper", "chain", "convergence", "brief", "results"]
     assert o["claude"]["state"] == "setup" and [s["done"] for s in o["setup"]] == [False, False, False]
     assert o["funnel_24h"]["scanned"] == 0 and len(o["days"]) == 14
     assert client.get("/").status_code == 200 and "Insider Desk" in client.get("/").text

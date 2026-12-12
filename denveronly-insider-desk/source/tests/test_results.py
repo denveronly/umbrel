@@ -114,7 +114,7 @@ async def test_the_desk_judges_stocks_and_whales(monkeypatch):
 
     monkeypatch.setattr(net, "get", fake_get)
     note = await results.run_once()
-    assert note == "stocks: 2 judged; whales: 2 resolved"
+    assert note == "stocks: 2 judged; whales: 2 resolved; crypto: 0 judged"
     got = {r["id"]: r for r in db.all("SELECT id, result, result_detail FROM signals")}
     assert got[up]["result"] == "right" and got[down]["result"] == "wrong" and got[gone]["result"] == "na"
     assert got[fresh]["result"] == "pending" and got[open_]["result"] == "pending"
@@ -129,7 +129,7 @@ async def test_the_desk_judges_stocks_and_whales(monkeypatch):
     assert s["all"] == {"right": 2, "wrong": 2, "pending": 2, "hit_rate": 50}
     # nothing is asked twice in a row
     seen.clear()
-    assert await results.run_once() == "stocks: 0 judged; whales: 0 resolved" and seen == []
+    assert await results.run_once() == "stocks: 0 judged; whales: 0 resolved; crypto: 0 judged" and seen == []
     assert "Track record: 50% right" in brief.digest_text()
 
 

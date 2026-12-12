@@ -419,12 +419,12 @@ const REASONS = {
   near_certain_price: "Whale: near-certain price", no_cluster: "Whale: lone buy, no cluster",
 };
 const DESK_STATE = { ok: ["ok", "Running"], running: ["ok", "Working…"], error: ["bad", "Error"], waiting: ["warn", "Needs setup"], off: ["", "Off"], starting: ["", "Starting"] };
-let minScore = 80, resultDays = 30;
+let minScore = 80, resultDays = 30, cryptoHours = 72;
 
 function renderOverview(o) {
   const firstLine = minScore !== o.min_score;
   minScore = o.min_score;
-  if (o.results) resultDays = o.results.days;
+  if (o.results) { resultDays = o.results.days; cryptoHours = o.results.crypto_hours || 72; }
   $("ver").textContent = "v" + o.version;
   $("f-line").textContent = `${minScore}+`;
   if (firstLine) renderDetail();
@@ -503,13 +503,22 @@ function renderLog(rows) {
 }
 
 // --- signals ----------------------------------------------------------------------------
-const KINDS = [["", "All"], ["insider_buy", "Insiders"], ["congress_buy", "Congress"], ["whale_cluster", "Whales"]];
-const KIND_LABEL = { insider_buy: "Insider buy", congress_buy: "Congress buy", whale_cluster: "Whale cluster" };
-const KIND_ICON = { insider_buy: "🟢", congress_buy: "🏛️", whale_cluster: "🐋" };
-const WHO = { insider_buy: "insider", congress_buy: "member", whale_cluster: "wallet" };
+const KINDS = [["", "All"], ["insider_buy", "Insiders"], ["congress_buy", "Congress"], ["whale_cluster", "Whales"],
+  ["perp_whale", "Hyperliquid"], ["exchange_flow", "Flows"]];
+const KIND_LABEL = { insider_buy: "Insider buy", congress_buy: "Congress buy", whale_cluster: "Whale cluster",
+  perp_whale: "Hyperliquid bet", exchange_flow: "Exchange flow" };
+const KIND_ICON = { insider_buy: "🟢", congress_buy: "🏛️", whale_cluster: "🐋", perp_whale: "📈", exchange_flow: "🔗" };
+const WHO = { insider_buy: "insider", congress_buy: "member", whale_cluster: "wallet", perp_whale: "trader", exchange_flow: "wallet" };
+const CRYPTO = new Set(["perp_whale", "exchange_flow"]);
+const SRC_LABEL = { whale_cluster: "Market ↗", perp_whale: "Trader ↗", exchange_flow: "Transaction ↗" };
+function cryptoResult(s, d) {
+  // "Right: BTC +3.2% in 72 h" (the bet was on a rise for longs and coins leaving an exchange)
+  return `${s.result === "right" ? "Right" : "Wrong"}: ${d.coin || ""} ${pct(d.move_pct)} in ${d.hours} h (bet on ${d.expected === "up" ? "a rise" : "a fall"})`;
+}
 const PART_LABEL = { size: "Size", role: "Buyer's role", conviction: "Conviction", cluster: "Cluster", congress: "Congress overlap",
   insiders: "Insider overlap", committee: "Committee match", freshness: "Freshness", whales: "Whale overlap", wallets: "Wallets",
-  price: "Entry price", equities: "Equity overlap", adjust: "Claude's adjustment", liked: "Liked before" };
+  price: "Entry price", equities: "Equity overlap", adjust: "Claude's adjustment", liked: "Liked before",
+  trader: "Trader's rank", flows: "Exchange flows agree", repeat: "Same-way transfers", perps: "Futures whales agree" };
 const filt = { kind: "", line: false, liked: false, noise: false, limit: 60 };
 let items = [], total = 0, selected = null;
 
@@ -547,6 +556,8 @@ function whenLine(s) {
   }
   if (s.kind === "insider_buy") return [`bought ${f.tx_date || "–"} · filed `, h("strong", {}, dt(s.event_ts, true)), ` (${rel(s.event_ts)})`];
   if (s.kind === "congress_buy") return [`bought ${f.tx_date || "date not given"} · disclosed `, h("strong", {}, String(f.filed || "–"))];
+  if (s.kind === "perp_whale") return [f.wallets > 1 ? `first bet ${dt(f.first_ts)} · last ` : "placed ", h("strong", {}, dt(f.last_ts || s.event_ts, true)), ` (${rel(f.last_ts || s.event_ts)})`];
+  if (s.kind === "exchange_flow") return ["confirmed ", h("strong", {}, dt(s.event_ts, true)), ` (${rel(s.event_ts)})`];
   return null;
 }
 function sigState(s) {
@@ -563,7 +574,10 @@ function ring(score, big) {
 }
 function subline(s) {
   const f = s.facts || {};
-  const who = s.kind === "insider_buy" ? f.owner : s.kind === "congress_buy" ? f.member : (f.wallets ? `${f.wallets} wallets` : "");
+  const who = s.kind === "insider_buy" ? f.owner : s.kind === "congress_buy" ? f.member
+    : s.kind === "perp_whale" ? `${f.coin} ${f.side} · ${(f.wallet_names || []).slice(0, 2).join(", ")}`
+    : s.kind === "exchange_flow" ? `${f.coin} ${f.direction === "in" ? "→" : "←"} ${f.exchange}`
+    : (f.wallets ? `${f.wallets} wallets` : "");
   return [KIND_ICON[s.kind] || "", " ", who || KIND_LABEL[s.kind] || s.kind, " · ", ago(s.created_ts)];
 }
 
@@ -599,8 +613,10 @@ function resultDot(s) {
   // green = right, red = wrong, hollow grey = still open, solid grey = can't be judged
   const r = s.result, d = s.result_detail || {};
   let title;
-  if (r === "right" || r === "wrong") title = (r === "right" ? "Right" : "Wrong") + (s.kind === "whale_cluster" ? (r === "right" ? ": their side won" : ": their side lost") : `: ${pct(d.move_pct)} in ${d.days} days`);
+  if ((r === "right" || r === "wrong") && CRYPTO.has(s.kind)) title = cryptoResult(s, d);
+  else if (r === "right" || r === "wrong") title = (r === "right" ? "Right" : "Wrong") + (s.kind === "whale_cluster" ? (r === "right" ? ": their side won" : ": their side lost") : `: ${pct(d.move_pct)} in ${d.days} days`);
   else if (r === "na") title = "Can't be judged: " + (d.note || "no data");
+  else if (CRYPTO.has(s.kind)) title = `Open: judged ${cryptoHours} h after the signal (${dt(s.event_ts + cryptoHours * 3600)})`;
   else title = s.kind === "whale_cluster" ? "Open: judged when the market resolves" : `Open: judged around ${judgeDate(s)}, ${resultDays} days after it went public`;
   const cls = r === "right" || r === "wrong" || r === "na" ? r : "open";
   return h("span", { class: "light " + cls, role: "img", "aria-label": title, title });
@@ -624,12 +640,16 @@ function resultCallout(s) {
     return h("div", { class: "callout" }, h("span", { class: "light " + (na ? "na" : "open") }),
       h("div", {}, h("strong", {}, na ? "Can't be judged" : "Result still open"), h("div", { class: "muted", style: "font-size:12px" },
         na ? ((s.result_detail || {}).note || "")
+          : CRYPTO.has(s.kind) ? `Green or red ${cryptoHours} h after the signal (${dt(s.event_ts + cryptoHours * 3600)}): did the coin move the way they bet.`
           : s.kind === "whale_cluster" ? "Green or red once the market resolves (sports and short markets within days, others can take months)."
           : `Green or red around ${judgeDate(s)}: the price ${resultDays} days after the filing went public against the first close after it.`)));
   }
   const d = s.result_detail || {}, right = s.result === "right";
   let text, note;
-  if (s.kind === "whale_cluster") {
+  if (CRYPTO.has(s.kind)) {
+    text = cryptoResult(s, d);
+    note = `Hyperliquid hourly close ${dt(d.entry_ts)} ${d.entry} → ${dt(d.exit_ts)} ${d.exit}.`;
+  } else if (s.kind === "whale_cluster") {
     text = right ? "Right: their side won" : "Wrong: their side lost";
     note = `Market resolved${d.resolved_at ? " " + String(d.resolved_at).slice(0, 10) : ""}; the wallets bought "${d.outcome ?? ""}".`;
   } else {
@@ -667,7 +687,7 @@ function renderDetail() {
         h("button", { class: "like", "aria-pressed": String(s.liked),
           title: s.liked ? "Remove the positive mark" : "Mark as positive and track this insider/wallet's later moves",
           onclick: (e) => toggleLike(s, e.currentTarget) }, s.liked ? "👍 Liked" : "👍 Like"),
-        src ? h("a", { class: "btn", href: src, target: "_blank", rel: "noopener noreferrer" }, s.kind === "whale_cluster" ? "Market ↗" : "Filing ↗") : null)),
+        src ? h("a", { class: "btn", href: src, target: "_blank", rel: "noopener noreferrer" }, SRC_LABEL[s.kind] || "Filing ↗") : null)),
     h("div", { class: "dtitle" }, s.title),
     h("div", { class: "hero" },
       h("div", { class: "big" }, String(s.score), h("small", {}, " / 100")),
@@ -690,7 +710,7 @@ function renderDetail() {
         h("div", { class: "pm" + (lb ? " lb" : "") }, h("div", { style: `width:${max ? Math.max(0, Math.min(100, (v / max) * 100)) : 0}%` })),
         h("span", { class: "fig" }, k === "adjust" ? (v > 0 ? "+" + v : String(v)) : `${v} / ${max}`)];
     })),
-    s.ai ? h("div", { class: "aicalls" }, `Claude's calls: committee ${s.ai.committee_match}, whale overlap ${s.ai.whale_overlap}, equity overlap ${s.ai.equity_overlap}.`) : null));
+    s.ai && !CRYPTO.has(s.kind) ? h("div", { class: "aicalls" }, `Claude's calls: committee ${s.ai.committee_match}, whale overlap ${s.ai.whale_overlap}, equity overlap ${s.ai.equity_overlap}.`) : null));
 }
 
 async function toggleLike(s, btn) {

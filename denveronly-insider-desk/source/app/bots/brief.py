@@ -29,8 +29,12 @@ PART_WORDS = {
     "freshness": "how quickly it was disclosed", "whales": "related prediction-market buying",
     "wallets": "number of top wallets", "price": "mid-range entry price", "equities": "overlap with equity signals",
     "liked": "you liked this person's earlier move",
+    "trader": "trader's rank on the profit board", "flows": "exchange flows pointing the same way",
+    "repeat": "other big transfers the same way", "perps": "top futures traders betting the same way",
 }
 
+KIND_WORDS = {"perp_whale": {"size": "size of the bet", "wallets": "number of top traders"},
+              "exchange_flow": {"size": "size of the transfer"}}
 
 ROLE_WORDS = {"director": "director", "officer": "officer", "ten_percent": "10% owner", "other": "insider"}
 
@@ -58,16 +62,38 @@ def fallback_why(kind: str, parts: dict[str, int]) -> str:
     top = sorted(((v, k) for k, v in parts.items() if v > 0 and k != "adjust"), reverse=True)[:3]
     if not top:
         return "Passed the hard filters; nothing else stands out."
-    return "Scored on " + ", ".join(f"{PART_WORDS.get(k, k)} ({v}/{scoring.MAX[kind][k]})" for v, k in top) + "."
+    words = {**PART_WORDS, **KIND_WORDS.get(kind, {})}
+    return "Scored on " + ", ".join(f"{words.get(k, k)} ({v}/{scoring.MAX[kind][k]})" for v, k in top) + "."
 
 
 def lines(sig: dict[str, Any]) -> list[str]:
     out = _lines(sig)
     parts = sig["parts"] if isinstance(sig["parts"], dict) else json.loads(sig["parts"] or "{}")
     if parts.get("liked"):
-        who = {"insider_buy": "insider", "congress_buy": "member", "whale_cluster": "wallet"}.get(sig["kind"], "actor")
+        who = {"insider_buy": "insider", "congress_buy": "member", "whale_cluster": "wallet", "perp_whale": "trader",
+               "exchange_flow": "wallet"}.get(sig["kind"], "actor")
         out.append(f"⭐ **Liked before** you liked an earlier move by this {who} (+{parts['liked']} points)")
     return out
+
+
+def price(px: float | None) -> str:
+    px = float(px or 0)
+    return f"${px:,.0f}" if px >= 1000 else f"${px:,.2f}" if px >= 1 else f"${px:.4f}"
+
+
+def _trader_bits(f: dict[str, Any]) -> list[str]:
+    out = []
+    for t in (f.get("traders") or [])[:4]:
+        rank = f"#{t['rank']} " if t.get("rank") else ""
+        lev = f", {t['lev']:g}x" if t.get("lev") else ""
+        out.append(f"{rank}{_clean(t.get('name'), 24)} {t.get('action', '')} {money(t.get('usd'))} "
+                   f"(position {money(t.get('position_usd'))}{lev})")
+    return out
+
+
+def _flow_meaning(f: dict[str, Any]) -> str:
+    return ("sent to an exchange: often a sign of selling" if f.get("direction") == "in"
+            else "taken off an exchange: often a sign of holding")
 
 
 def _lines(sig: dict[str, Any]) -> list[str]:
@@ -107,6 +133,30 @@ def _lines(sig: dict[str, Any]) -> list[str]:
             f"3 · **Entry** bought {f.get('tx_date') or 'date not given'} · {disclosed} · price is not disclosed",
             f"4 · **Why** {why}",
             f"5 · **Filing** <{url}>",
+        ]
+    if sig["kind"] == "perp_whale":
+        side = "LONG" if f.get("side") == "long" else "SHORT"
+        return [
+            f"{'📈' if side == 'LONG' else '📉'} **HYPERLIQUID {side} · {_clean(f.get('coin'), 12)} · {score}/100**",
+            f"1 · **Who** " + "; ".join(_trader_bits(f)),
+            f"2 · **Size** {money(f.get('usd'))} of new {side.lower()} {_clean(f.get('coin'), 12)} from "
+            f"{f.get('wallets')} trader{'s' if f.get('wallets', 0) != 1 else ''}"
+            + (f" within {f.get('span_min', 0):g} min" if f.get("wallets", 0) > 1 else ""),
+            f"3 · **Entry** {price(f.get('avg_price'))} average fill" + (f" · up to {f['max_lev']:g}x leverage" if f.get("max_lev") else ""),
+            f"4 · **Why** {why}",
+            f"5 · **Trader** <{url}>",
+        ]
+    if sig["kind"] == "exchange_flow":
+        into = "INTO" if f.get("direction") == "in" else "OUT OF"
+        cps = ", ".join(_clean(c, 20) for c in (f.get("counterparties") or [])[:2])
+        return [
+            f"🔗 **{_clean(f.get('coin'), 8)} {into} {_clean(f.get('exchange'), 20).upper()} · {score}/100**",
+            f"1 · **Who** {'from' if f.get('direction') == 'in' else 'to'} {cps or 'an unknown wallet'} · "
+            f"exchange wallet: {_clean(f.get('wallet_label'), 30)}",
+            f"2 · **Size** {f.get('amount', 0):,.2f} {_clean(f.get('coin'), 8)} · {money(f.get('usd'))}",
+            f"3 · **Price** {price(f.get('price'))} per {_clean(f.get('coin'), 8)} at the time · {_flow_meaning(f)}",
+            f"4 · **Why** {why}",
+            f"5 · **Transaction** <{url}>",
         ]
     names = ", ".join(_clean(n, 24) for n in (f.get("wallet_names") or [])[:5])
     return [
@@ -184,6 +234,24 @@ def telegram_card(sig: dict[str, Any]) -> tuple[str, str, str]:
             f"💵 <b>{_e(f.get('amount_label'), 40)}</b> (only a range is required)",
             f"📅 bought {_e(f.get('tx_date') or 'date not given', 20)} · disclosed {_e(f.get('filed'), 20)}"
             + (f", {lag} days later" if lag is not None else ""),
+        ]
+    elif sig["kind"] == "perp_whale":
+        long_ = f.get("side") == "long"
+        head = f"{'📈' if long_ else '📉'} <b>HYPERLIQUID {'LONG' if long_ else 'SHORT'}</b> · <b>{_e(f.get('coin'), 12)}</b>"
+        label = "👤 Open the trader"
+        body = [f"👤 {html.escape(b)}" for b in _trader_bits(f)] + [
+            f"💵 <b>{money(f.get('usd'))}</b> new {'long' if long_ else 'short'} · {html.escape(price(f.get('avg_price')))} avg"
+            + (f" · up to {f['max_lev']:g}x" if f.get("max_lev") else ""),
+        ]
+    elif sig["kind"] == "exchange_flow":
+        into = f.get("direction") == "in"
+        head = f"🔗 <b>{_e(f.get('coin'), 8)} {'INTO' if into else 'OUT OF'} {_e(f.get('exchange'), 20).upper()}</b>"
+        label = "🔎 Open the transaction"
+        cps = ", ".join(_clean(c, 20) for c in (f.get("counterparties") or [])[:2])
+        body = [
+            f"💵 <b>{f.get('amount', 0):,.2f} {_e(f.get('coin'), 8)}</b> · {money(f.get('usd'))} at {html.escape(price(f.get('price')))}",
+            f"👛 {'from' if into else 'to'} {html.escape(cps or 'an unknown wallet')} · {_e(f.get('wallet_label'), 30)}",
+            f"{'🔴' if into else '🟢'} {html.escape(_flow_meaning(f))}",
         ]
     else:
         names = ", ".join(_clean(n, 24) for n in (f.get("wallet_names") or [])[:5])

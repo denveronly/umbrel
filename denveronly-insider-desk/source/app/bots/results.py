@@ -10,6 +10,11 @@ acted on it:
 
 Whale clusters are judged by the market itself: right if the outcome the wallets bought won.
 
+Crypto signals (Hyperliquid bets, exchange flows) are judged on the coin's hourly closes from
+Hyperliquid: entry = first hourly close after the signal, exit = first close at least
+`crypto_result_hours` later. A long or coins leaving an exchange is right if the price rose;
+a short or coins sent to an exchange is right if it fell.
+
 "na" means it can never be judged (no ticker, no price history, a 50-50 resolution) and,
 like pending, shows no light.
 """
@@ -112,6 +117,20 @@ def outcome_index(facts: dict[str, Any]) -> int | None:
     return {"yes": 0, "no": 1}.get(name)
 
 
+def judge_crypto(closes: list[tuple[int, float]], event_ts: int, hours: int, up: bool) -> dict[str, Any] | None:
+    """None while the exit hour hasn't closed yet."""
+    entry = next(((t, px) for t, px in closes if t >= event_ts), None)
+    if entry is None:
+        return None
+    exit_ = next(((t, px) for t, px in closes if t >= entry[0] + hours * 3600), None)
+    if exit_ is None:
+        return None
+    move = (exit_[1] - entry[1]) / entry[1] * 100
+    return {"result": "right" if (exit_[1] > entry[1]) == up and exit_[1] != entry[1] else "wrong",
+            "expected": "up" if up else "down", "entry_ts": entry[0], "entry": entry[1],
+            "exit_ts": exit_[0], "exit": exit_[1], "move_pct": round(move, 2), "hours": hours}
+
+
 # --- the desk ------------------------------------------------------------------
 
 def _set(sig_id: int, result: str, detail: dict[str, Any] | None) -> None:
@@ -206,6 +225,34 @@ async def _whales() -> int:
     return judged
 
 
+async def _crypto() -> int:
+    from . import convergence, hyper
+    hours = int(config.get("crypto_result_hours"))
+    rows = db.all("SELECT id, kind, facts, event_ts FROM signals WHERE result='pending' "
+                  "AND kind IN ('perp_whale','exchange_flow') AND event_ts <= ? "
+                  "AND (result_checked_ts IS NULL OR result_checked_ts < ?) ORDER BY event_ts LIMIT 40",
+                  (db.now() - hours * 3600, db.now() - 3600))
+    judged = 0
+    for r in rows:
+        f = json.loads(r["facts"])
+        coin = str(f.get("coin") or "")
+        if not coin:
+            _set(r["id"], "na", {"note": "no coin on the signal"})
+            continue
+        closes = await hyper.hourly_closes(coin, r["event_ts"] - 3600, min(db.now(), r["event_ts"] + (hours + 6) * 3600))
+        verdict = judge_crypto(closes, r["event_ts"], hours, convergence.bullish(r["kind"], f))
+        if verdict is None:
+            if db.now() - r["event_ts"] > hours * 3600 + 7 * DAY:
+                _set(r["id"], "na", {"note": f"no {coin} prices for that time"})
+            else:
+                db.run("UPDATE signals SET result_checked_ts=? WHERE id=?", (db.now(), r["id"]))
+            continue
+        verdict["coin"] = coin
+        _set(r["id"], verdict["result"], verdict)
+        judged += 1
+    return judged
+
+
 async def run_once() -> str | None:
     days = int(config.get("result_days"))
     notes, errors = [], []
@@ -222,6 +269,12 @@ async def run_once() -> str | None:
         raise
     except Exception as e:
         errors.append(f"whales: {type(e).__name__}: {e}")
+    try:
+        notes.append(f"crypto: {await _crypto()} judged")
+    except net.Blocked:
+        raise
+    except Exception as e:
+        errors.append(f"crypto: {type(e).__name__}: {e}")
     if errors:
         raise RuntimeError("; ".join(errors + notes))
     return "; ".join(notes)
@@ -234,4 +287,5 @@ def summary(min_score: int) -> dict[str, Any]:
                      f"FROM signals WHERE ai_status<>'noise' {extra}", params)
         r, w, p = row["r"] or 0, row["w"] or 0, row["p"] or 0
         return {"right": r, "wrong": w, "pending": p, "hit_rate": round(r / (r + w) * 100) if r + w else None}
-    return {"all": count(), "alert_line": count("AND score >= ?", (min_score,)), "days": int(config.get("result_days"))}
+    return {"all": count(), "alert_line": count("AND score >= ?", (min_score,)), "days": int(config.get("result_days")),
+            "crypto_hours": int(config.get("crypto_result_hours"))}

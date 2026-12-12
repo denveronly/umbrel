@@ -396,11 +396,14 @@ function renderOverview(o) {
 }
 
 // --- signals ----------------------------------------------------------------------
-const KINDS = [["", "All"], ["insider_buy", "Insider buys"], ["congress_buy", "Congress"], ["whale_cluster", "Whales"]];
-const KIND_LABEL = { insider_buy: "Insider buy", congress_buy: "Congress buy", whale_cluster: "Whale cluster" };
+const KINDS = [["", "All"], ["insider_buy", "Insider buys"], ["congress_buy", "Congress"], ["whale_cluster", "Whales"],
+  ["perp_whale", "Hyperliquid"], ["exchange_flow", "Exchange flows"]];
+const KIND_LABEL = { insider_buy: "Insider buy", congress_buy: "Congress buy", whale_cluster: "Whale cluster",
+  perp_whale: "Hyperliquid bet", exchange_flow: "Exchange flow" };
 const PART_LABEL = { size: "Size", role: "Buyer's role", conviction: "Conviction", cluster: "Cluster", congress: "Congress overlap",
   insiders: "Insider overlap", committee: "Committee match", freshness: "Freshness", whales: "Whale overlap", wallets: "Wallets",
-  price: "Entry price", equities: "Equity overlap", adjust: "Claude's adjustment", liked: "Liked before" };
+  price: "Entry price", equities: "Equity overlap", adjust: "Claude's adjustment", liked: "Liked before",
+  trader: "Trader's rank", flows: "Exchange flows agree", repeat: "Same-way transfers", perps: "Futures whales agree" };
 let kind = "";
 
 function briefLine(text) {
@@ -453,18 +456,21 @@ function renderSignals(data) {
               h("div", { class: "pm" + (lb ? " lb" : "") }, h("div", { style: `width:${max ? Math.max(0, Math.min(100, (v / max) * 100)) : 0}%` })),
               h("span", { class: "fig" }, k === "adjust" ? (v > 0 ? "+" + v : String(v)) : `${v} / ${max}`)];
           })),
-          s.ai ? h("p", { class: "muted", style: "margin:8px 0 0" },
+          s.ai && !["perp_whale", "exchange_flow"].includes(s.kind) ? h("p", { class: "muted", style: "margin:8px 0 0" },
             `Claude's calls: committee ${s.ai.committee_match}, whale overlap ${s.ai.whale_overlap}, equity overlap ${s.ai.equity_overlap}.`) : null)));
   }));
 }
 
-const WHO = { insider_buy: "insider", congress_buy: "member", whale_cluster: "wallet" };
+const WHO = { insider_buy: "insider", congress_buy: "member", whale_cluster: "wallet", perp_whale: "trader", exchange_flow: "wallet" };
 function resultLight(s) {
   const d = s.result_detail || {};
   if (s.result !== "right" && s.result !== "wrong") return null;  // pending or can't be judged: no light
   const right = s.result === "right";
   let text, tip;
-  if (s.kind === "whale_cluster") {
+  if (s.kind === "perp_whale" || s.kind === "exchange_flow") {
+    text = `${right ? "Right" : "Wrong"}: ${d.coin || ""} ${pct(d.move_pct)} in ${d.hours} h`;
+    tip = `Bet on ${d.expected === "up" ? "a rise" : "a fall"}; Hyperliquid hourly close ${d.entry} → ${d.exit}`;
+  } else if (s.kind === "whale_cluster") {
     text = right ? "Right: their side won" : "Wrong: their side lost";
     tip = `Market resolved${d.resolved_at ? " " + String(d.resolved_at).slice(0, 10) : ""}; the wallets bought "${d.outcome ?? ""}"`;
   } else {

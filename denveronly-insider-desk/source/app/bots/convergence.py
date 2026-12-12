@@ -15,7 +15,9 @@ from . import brief
 
 NAME = "convergence"
 DAY = 86400
-ORIGIN = {"insider_buy": "form4", "congress_buy": "congress", "whale_cluster": "whales"}
+ORIGIN = {"insider_buy": "form4", "congress_buy": "congress", "whale_cluster": "whales",
+          "perp_whale": "hyper", "exchange_flow": "chain"}
+CRYPTO = ("perp_whale", "exchange_flow")
 
 AI_SCHEMA = {
     "type": "object",
@@ -60,6 +62,12 @@ whale_overlap: "related" only if a market in context.recent_whale_markets is cle
 equity_overlap: only for whale clusters. "direct" = the market is about a specific company listed in
   context.recent_equity_signals; "related" = same sector or policy; otherwise "none".
 
+perp_whale (a top Hyperliquid futures trader opened or added to a big long or short) and exchange_flow (a big
+  on-chain transfer into or out of an exchange wallet): committee_match, whale_overlap and equity_overlap are "none".
+  noise is true for an exchange_flow only when the facts show an exchange shuffling its own coins (counterparties
+  that look like the same exchange, round internal amounts); for a perp_whale only when it is clearly a hedge or a
+  tiny part of the trader's book. Use adjust for high leverage (fragile bets), or traders betting both ways.
+
 adjust: an integer from -15 to +5, 0 by default. Use a negative number for things the rubric cannot see:
   routine or patterned buying, a purchase that is trivial for this buyer, a buy offset by sales in the same filing
   period, a very stale trade. Use a positive number rarely.
@@ -101,8 +109,10 @@ def context(sig: dict[str, Any]) -> dict[str, Any]:
                                     "tx_date": i["tx_date"]} for i in insiders[:5]]
     if sig["kind"] == "congress_buy":
         ctx["member_committees"] = committees.committees_of(f.get("bioguide"))[:20]
-    if sig["kind"] == "whale_cluster":
-        rows = db.all("SELECT ticker, title FROM signals WHERE kind<>'whale_cluster' AND ai_status<>'noise' "
+    if sig["kind"] in CRYPTO:
+        ctx.update(crypto_context(sig))
+    elif sig["kind"] == "whale_cluster":
+        rows = db.all("SELECT ticker, title FROM signals WHERE kind IN ('insider_buy','congress_buy') AND ai_status<>'noise' "
                       "AND created_ts>=? ORDER BY score DESC LIMIT 40", (db.now() - 7 * DAY,))
         ctx["recent_equity_signals"] = [{"ticker": r["ticker"], "what": r["title"]} for r in rows]
     else:
@@ -110,6 +120,30 @@ def context(sig: dict[str, Any]) -> dict[str, Any]:
                       "ORDER BY score DESC LIMIT 15", (db.now() - 3 * DAY,))
         ctx["recent_whale_markets"] = [r["title"] for r in rows]
     return ctx
+
+
+def bullish(kind: str, facts: dict[str, Any]) -> bool:
+    """A long, or coins leaving an exchange, bets on a rise; a short, or coins sent to one, on a fall."""
+    if kind == "perp_whale":
+        return facts.get("side") == "long"
+    return facts.get("direction") == "out"
+
+
+def crypto_context(sig: dict[str, Any]) -> dict[str, Any]:
+    """Other crypto signals on the same coin within a day that point the same way."""
+    f, ts = sig["facts"], sig["event_ts"]
+    up = bullish(sig["kind"], f)
+    agree = {"perp_whale": 0, "exchange_flow": 0}
+    notes = []
+    for r in db.all("SELECT id, kind, title, facts FROM signals WHERE kind IN ('perp_whale','exchange_flow') AND id<>? "
+                    "AND event_ts BETWEEN ? AND ? AND ai_status<>'noise'", (sig.get("id") or 0, ts - DAY, ts + DAY)):
+        of = json.loads(r["facts"])
+        if str(of.get("coin")) == str(f.get("coin")) and bullish(r["kind"], of) == up:
+            agree[r["kind"]] += 1
+            notes.append(r["title"])
+    if sig["kind"] == "perp_whale":
+        return {"flows_agree": agree["exchange_flow"], "same_way_last_day": notes[:6]}
+    return {"same_flows": agree["exchange_flow"], "perps_agree": agree["perp_whale"], "same_way_last_day": notes[:6]}
 
 
 def _days(a: str | None, b: str | None) -> int:

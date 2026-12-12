@@ -31,6 +31,10 @@ def actors(kind: str, facts: dict[str, Any]) -> list[str]:
             out.append("member:" + " ".join(str(facts["member"]).lower().split()))
     elif kind == "whale_cluster":
         out.extend(f"wallet:{str(w).lower()}" for w in (facts.get("wallet_usd") or {}))
+    elif kind == "perp_whale":
+        out.extend(f"hl:{str(w).lower()}" for w in (facts.get("wallet_usd") or {}))
+    elif kind == "exchange_flow":
+        out.extend(f"{facts.get('chain', 'chain')}:{c}" for c in (facts.get("counterparties") or [])[:5])
     return out
 
 
