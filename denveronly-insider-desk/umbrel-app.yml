@@ -1,13 +1,13 @@
 manifestVersion: 1
 id: denveronly-insider-desk
 name: Insider Desk
-tagline: Five desks that read insider, Congress and whale filings and ping Discord
+tagline: Desks that read insider, Congress and whale filings and ping Telegram
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.1.0"
+version: "1.2.0"
 port: 60088
 description: >-
-  Insider Desk watches three public record feeds around the clock and pings Discord
+  Insider Desk watches three public record feeds around the clock and pings Telegram
   only when something clears a high bar.
 
 
@@ -19,7 +19,7 @@ description: >-
 
 
   Convergence scores every survivor out of 100 (cluster buys, committee jurisdiction,
-  whale overlap) and Brief sends a five-line Discord message with size, entry price and
+  whale overlap) and Brief sends a five-line Telegram message with size, entry price and
   the official filing link.
 
 
@@ -38,10 +38,12 @@ repo: https://github.com/denveronly/umbrel/tree/main/denveronly-insider-desk/sou
 support: https://github.com/denveronly/umbrel/issues
 gallery: []
 releaseNotes: >-
-  Press Like on any signal to mark it positive. When the same insider, member of Congress
-  or Polymarket wallet makes a later move, it is linked back and counted in the new Liked
-  signals card: hit rate, number of later moves, and price move since where a later public
-  price exists.
+  Alerts now go to Telegram instead of Discord: paste a bot token from @BotFather in
+  Settings, message your bot, and press Test Telegram. Every signal now gets a light once
+  it can be judged: green if it was right, red if it was wrong (stocks after 30 days, whale
+  clusters when the market resolves), with your hit rate on the dashboard and in the digest.
+  When you liked an earlier move by the same insider, member or wallet, a new signal gets
+  +5 points and a yellow "Liked before" row.
 dependencies: []
 path: ""
 defaultUsername: ""
