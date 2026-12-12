@@ -73,6 +73,18 @@ CREATE TABLE IF NOT EXISTS signals (
 CREATE INDEX IF NOT EXISTS signals_created ON signals(created_ts);
 CREATE INDEX IF NOT EXISTS signals_ticker ON signals(ticker, event_ts);
 
+-- Who made each move (SEC CIK, bioguide id, Polymarket wallet), so later moves by the same actor can be found.
+CREATE TABLE IF NOT EXISTS signal_actors (
+  signal_id INTEGER NOT NULL, actor TEXT NOT NULL, PRIMARY KEY (signal_id, actor)
+);
+CREATE INDEX IF NOT EXISTS signal_actors_actor ON signal_actors(actor);
+
+-- Signals you marked as positive. last_price* keeps the newest later price seen, since its source gets pruned.
+CREATE TABLE IF NOT EXISTS marks (
+  signal_id INTEGER PRIMARY KEY, ts INTEGER NOT NULL,
+  last_price REAL, last_price_ts INTEGER, last_price_src TEXT
+);
+
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, bot TEXT NOT NULL, level TEXT NOT NULL, msg TEXT NOT NULL
 );

@@ -5,7 +5,7 @@ import json
 import re
 from typing import Any
 
-from .. import db
+from .. import db, marks
 
 _NOT_A_TICKER = {"", "--", "N/A", "NA", "NONE", "NULL", "N.A."}
 
@@ -27,10 +27,12 @@ def add_signal(kind: str, ref: str, *, ticker: str | None, title: str, url: str,
     row = db.one("SELECT id FROM signals WHERE ref=?", (ref,))
     if row:
         db.run("UPDATE signals SET facts=?, title=? WHERE id=?", (json.dumps(facts), title, row["id"]))
+        marks.index(row["id"], kind, facts)  # a whale cluster may have gained wallets
         return None
     new_id = db.run(
         "INSERT INTO signals(kind,ref,ticker,title,url,facts,event_ts,created_ts) VALUES(?,?,?,?,?,?,?,?)",
         (kind, ref, ticker, title, url, json.dumps(facts), event_ts, db.now()))
+    marks.index(new_id, kind, facts)
     if ticker:
         # Another buyer in the same ticker changes the cluster score of the earlier ones.
         db.run("UPDATE signals SET dirty=1 WHERE ticker=? AND id<>? AND event_ts>?",

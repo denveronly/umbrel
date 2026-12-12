@@ -16,7 +16,7 @@ from typing import Any, Awaitable, Callable
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
-from . import __version__, config, db, llm, net, scoring
+from . import __version__, config, db, llm, marks, net, scoring
 from .bots import brief, congress, convergence, form4, whales
 
 WEB = os.path.join(os.path.dirname(__file__), "web")
@@ -95,6 +95,7 @@ async def _loop(d: Desk, delay: float) -> None:
 async def lifespan(app: FastAPI):
     db.connect()
     db.prune()
+    marks.backfill()
     tasks = []
     if os.environ.get("DESK_NO_BOTS") != "1":
         tasks = [asyncio.create_task(_loop(d, 2 + i * 3)) for i, d in enumerate(DESKS)]
@@ -212,18 +213,48 @@ def _signal_view(row: Any) -> dict[str, Any]:
 
 
 @app.get("/api/signals")
-async def signals(kind: str = "", min_score: int = 0, show_noise: bool = True, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+async def signals(kind: str = "", min_score: int = 0, show_noise: bool = True, liked: bool = False,
+                  limit: int = 50, offset: int = 0) -> dict[str, Any]:
     where, params = ["score >= ?"], [min_score]
     if kind:
         where.append("kind = ?")
         params.append(kind)
     if not show_noise:
         where.append("ai_status <> 'noise'")
+    if liked:
+        where.append("id IN (SELECT signal_id FROM marks)")
     limit = max(1, min(limit, 200))
     rows = db.all(f"SELECT * FROM signals WHERE {' AND '.join(where)} ORDER BY created_ts DESC, id DESC LIMIT ? OFFSET ?",
                   (*params, limit, max(0, offset)))
     total = db.one(f"SELECT COUNT(*) AS n FROM signals WHERE {' AND '.join(where)}", params)["n"]
-    return {"total": total, "items": [_signal_view(r) for r in rows]}
+    ids = [r["id"] for r in rows]
+    liked_ids, repeats = marks.marked_ids(ids), marks.repeats_of(ids)
+    items = []
+    for r in rows:
+        v = _signal_view(r)
+        v["liked"] = r["id"] in liked_ids
+        v["repeat_of"] = repeats.get(r["id"], [])  # liked signals this is a later move of (same insider/wallet)
+        items.append(v)
+    return {"total": total, "items": items}
+
+
+@app.get("/api/liked")
+async def liked() -> dict[str, Any]:
+    """Liked signals, the later moves by the same insider, member or wallet, and the success metric."""
+    return marks.summary()
+
+
+@app.put("/api/signals/{signal_id}/like")
+async def like(signal_id: int) -> dict[str, Any]:
+    if not marks.mark(signal_id):
+        raise HTTPException(404, "no such signal")
+    return {"ok": True, "liked": True}
+
+
+@app.delete("/api/signals/{signal_id}/like")
+async def unlike(signal_id: int) -> dict[str, Any]:
+    marks.unmark(signal_id)
+    return {"ok": True, "liked": False}
 
 
 @app.get("/api/events")
