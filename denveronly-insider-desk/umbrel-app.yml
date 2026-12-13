@@ -4,7 +4,7 @@ name: Insider Desk
 tagline: Desks that read insider, Congress, whale and crypto moves and ping Telegram
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.6.2"
+version: "1.7.0"
 port: 60088
 description: >-
   Insider Desk watches public record feeds around the clock and pings Telegram
@@ -44,9 +44,9 @@ repo: https://github.com/denveronly/umbrel/tree/main/denveronly-insider-desk/sou
 support: https://github.com/denveronly/umbrel/issues
 gallery: []
 releaseNotes: >-
-  Wallet track record fixes: the stake of a bet is now everything the wallet bought (it showed
-  only the small leftover, so $896 could sit next to +$32K), and win rates are counted on the
-  wallet's newest bets instead of its most profitable ones (which made big wallets look 95%+).
+  New Deep analyze button on every signal: Claude searches the web (news, Reddit, forums,
+  betting and prediction-market odds) about the signal's event or company and estimates the
+  chance it turns out right, next to the market price, with points for and against and sources.
 dependencies: []
 path: ""
 defaultUsername: ""
