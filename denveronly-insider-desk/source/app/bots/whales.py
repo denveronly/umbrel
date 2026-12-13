@@ -206,15 +206,16 @@ def find_clusters(trades: list[dict[str, Any]], *, window_s: int, min_wallets: i
     return out
 
 
-async def _api(v2_path: str, v1_path: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-    """Call the Data API, preferring whichever generation answered last time."""
+async def _api(v2_path: str, v1_path: str, params: dict[str, Any], v1_params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Call the Data API, preferring whichever generation answered last time.
+    v1_params: what to send to v1 when its parameter names differ (v2 filters a market with `condition`, v1 with `market`)."""
     base = str(config.get("polymarket_api")).rstrip("/")
     paths = {"v2": v2_path, "v1": v1_path}
     first = db.kv_get("polymarket_gen", "v2")
     last: Exception | None = None
     for gen in (first, "v1" if first == "v2" else "v2"):
         try:
-            r = await net.get(base + paths[gen], params=params, retries=1)
+            r = await net.get(base + paths[gen], params=v1_params if gen == "v1" and v1_params is not None else params, retries=1)
             rows = unwrap(r.json())
             db.kv_set("polymarket_gen", gen)
             return rows

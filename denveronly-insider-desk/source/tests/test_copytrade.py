@@ -20,7 +20,7 @@ class Feed:
     def __init__(self):
         self.trades, self.left = [], None
 
-    async def __call__(self, v2, v1, params):
+    async def __call__(self, v2, v1, params, v1_params=None):
         if "trades" in v2:
             who = str(params.get("user", "")).lower()
             return [t for t in self.trades if not who or t["proxyWallet"].lower() == who]
@@ -404,7 +404,7 @@ def test_trade_detail_says_who_what_when_and_marks_mid_game_sells(setup):
     start = db.now() - 1800                                              # the game began half an hour ago
     db.run("INSERT INTO market_times(condition_id,start_ts,start_kind,end_ts,checked_ts) VALUES('0xc1',?,?,?,?)",
            (start, "game", start + 7200, db.now()))
-    early = [trade(i, usd=100_000, price=0.5, ts=start - 3600 + i) for i in (1, 2)]        # two fills an hour before the start
+    early = [trade(i, usd=100_000, price=0.5, ts=start - 3600) for i in (1, 2)]            # two fills of one order, an hour before the start
     late_sell = trade(3, side="SELL", usd=60_000, price=0.6, ts=db.now() - 5)              # sold during the game
     other = {**trade(4, ts=db.now() - 5), "conditionId": "0xother"}
     feed.trades = early + [late_sell, other]
@@ -613,20 +613,26 @@ def test_position_detail_names_the_whale_its_entry_and_its_result(setup, monkeyp
     feed.trades.append(trade(3, side="SELL", usd=14_000, price=0.7))     # the whale sells 20,000 shares
     run()
     price(TOK, 0.65)
+    feed.left = 80_000                                                   # what Polymarket lists for the whale now
     d = asyncio.run(copytrade.position_detail(TOK))
     assert d["price"] == 0.65 and len(d["whales"]) == 1
     w = d["whales"][0]
+    assert (w["holds_now"], w["off_book"]) == (80_000, False)
     assert (w["name"], w["copied"], w["source"], w["partial"]) == ("Navi", True, "polymarket", False)
     assert (w["bought_usd"], w["bought_shares"], w["avg_buy"], w["first_ts"]) == (50_000, 100_000, 0.5, t0)
     assert (w["sold_usd"], w["sold_shares"], w["sold_pct"], w["left_shares"]) == (14_000, 20_000, 20, 80_000)
     assert (w["pnl"], w["pnl_pct"]) == (16_000, 32.0)                    # 14,000 back + 80,000 x 65¢ - 50,000 paid
     assert (w["you_usd"], w["you_price"]) == (5, 0.5) and [m["side"] for m in w["moves"]] == ["BUY", "SELL"]
 
-    async def dead(v2, v1, params):
+    feed.left = None                                                     # Polymarket lists nothing: out, but only 20% was sold
+    w = asyncio.run(copytrade.position_detail(TOK))["whales"][0]
+    assert (w["holds_now"], w["left_shares"], w["off_book"], w["pnl"]) == (0, 0, True, None)
+
+    async def dead(v2, v1, params, v1_params=None):
         raise OSError("no route")
     monkeypatch.setattr(copytrade, "_api", dead)                         # Polymarket silent: what the bot itself saw
     w = asyncio.run(copytrade.position_detail(TOK))["whales"][0]
-    assert w["source"] == "desk" and (w["bought_usd"], w["avg_buy"], w["pnl"]) == (50_000, 0.5, 16_000)
+    assert w["source"] == "desk" and (w["bought_usd"], w["avg_buy"], w["pnl"], w["holds_now"]) == (50_000, 0.5, 16_000, None)
     assert asyncio.run(copytrade.position_detail("nope")) is None
 
 
@@ -638,10 +644,67 @@ def test_position_detail_of_a_wallet_with_too_many_trades_counts_what_it_still_h
     run()
     price(TOK, 0.6)
 
-    async def busy(v2, v1, params):
+    async def busy(v2, v1, params, v1_params=None):
         if "trades" in v2:
             return [trade(i, usd=100, price=0.55) for i in range(500)]   # a full page: older buys are cut off
         return [{"asset": TOK, "size": 300_000, "avgPrice": 0.45}]
     monkeypatch.setattr(copytrade, "_api", busy)
     w = asyncio.run(copytrade.position_detail(TOK))["whales"][0]
     assert w["partial"] and (w["avg_buy"], w["left_shares"], w["pnl"], w["pnl_pct"]) == (0.45, 300_000, 45_000, 33.3)
+
+
+def test_a_sell_seen_late_is_still_copied_at_the_current_price(setup):
+    feed, fake, _ = setup
+    config.set_many({"copy_dry_balance": 100})
+    run()
+    feed.trades = [trade(1, usd=200_000, price=0.5)]                     # $20 buys 40 shares
+    run()
+    price(TOK, 0.4)
+    feed.trades += [trade(2, side="SELL", usd=100_000, price=0.6, ts=db.now() - 900),       # the feed delivered it 15 minutes late
+                    trade(3, usd=300_000, price=0.5, ts=db.now() - 900, tok="222")]          # a late buy is still not chased
+    run()
+    rows = db.all("SELECT side, token_id, status, usd, reason FROM copy_trades ORDER BY id")
+    assert [(r["side"], r["token_id"], r["status"]) for r in rows] == [("BUY", TOK, "dry"), ("SELL", TOK, "dry")]
+    assert fake.calls[-1] == ("SELL", TOK, 40.0, pytest.approx(0.37)) and rows[-1]["usd"] == 16       # at 40¢ now, not the whale's 60¢
+    assert "seen 15 min late" in rows[-1]["reason"] and copytrade.held_shares(TOK) == 0
+
+
+def test_positions_say_whether_the_whale_is_still_in(setup, monkeypatch):
+    feed, fake, _ = setup
+    config.set_many({"copy_dry_balance": 100})
+    run()
+    feed.trades = [trade(1, usd=200_000, price=0.5)]
+    run()
+    price(TOK, 0.4)
+    feed.left = 123_456                                                  # Polymarket lists the whale's shares
+    asyncio.run(copytrade.upkeep(force=True))
+    x = copytrade.portfolio()["held"][0]
+    assert x["whale_out"] is False and [(w["name"], w["state"], w["shares"]) for w in x["whales"]] == [("Navi", "in", 123_456)]
+    feed.left = None                                                     # a complete list without it: the whale is out
+    asyncio.run(copytrade.upkeep(force=True))
+    x = copytrade.portfolio()["held"][0]
+    assert x["whale_out"] is True and x["whales"][0]["state"] == "out"
+    price(TOK, 0.995)                                                    # a decided market is not flagged
+    assert copytrade.portfolio()["held"][0]["whale_out"] is False
+    price(TOK, 0.4)
+    db.run("DELETE FROM kv WHERE key LIKE 'copy_whale_pos:%'")
+
+    async def dead(v2, v1, params, v1_params=None):
+        raise OSError("no route")
+    monkeypatch.setattr(copytrade, "_api", dead)
+    asyncio.run(copytrade.upkeep(force=True))                            # Polymarket silent: not known, so not flagged
+    x = copytrade.portfolio()["held"][0]
+    assert x["whale_out"] is False and x["whales"][0]["state"] == "unknown"
+
+
+def test_market_filter_is_named_for_each_api_generation(setup, monkeypatch):
+    asked = []
+
+    async def spy(v2, v1, params, v1_params=None):
+        asked.append((v2, params, v1_params))
+        return []
+    monkeypatch.setattr(copytrade, "_api", spy)
+    pos, complete = asyncio.run(copytrade.open_positions(W, "0xc1"))
+    assert pos == {} and complete
+    v2, p2, p1 = asked[-1]
+    assert v2 == "/v2/positions" and p2["condition"] == "0xc1" and "market" not in p2 and p1["market"] == "0xc1" and "condition" not in p1

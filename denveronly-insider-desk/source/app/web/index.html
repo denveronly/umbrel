@@ -1074,6 +1074,8 @@ function renderCopy(d) {
             title: "Which whale entered, at what price, and how the bet stands for them", onclick: () => toggleHeld(x.token_id) }, open ? "▾" : "▸"),
           h("div", { style: "min-width:0;flex:1 1 auto" }, safeUrl(x.url) ? h("a", { href: x.url, target: "_blank", rel: "noopener noreferrer" }, x.title) : x.title,
             " ", h("span", { class: "muted" }, x.outcome),
+            x.whale_out ? h("span", { class: "pill live", title: "Polymarket lists no open position in this outcome any more for " + x.whales.map((w) => w.name).join(", ")
+              + ": sold, or closed another way. CopyBot still holds it for you; Sell gets you out too." }, x.whales.length > 1 ? "whales are out" : "whale is out") : "",
             !x.priced ? h("span", { class: "muted", style: "font-size:12px" }, " · no price yet, counted at cost")
               : pt - x.price_ts > 120 ? h("span", { class: "muted", style: "font-size:12px" }, " · price from " + ago(x.price_ts)) : ""),
           h("span", { class: "num", style: "text-align:right;white-space:nowrap;flex:none", title: `${x.shares.toFixed(2)} shares bought at ${c(x.avg_price)}, now ${c(x.price)}` + (x.priced ? "" : " (no price yet, counted at cost)") },
@@ -1129,6 +1131,10 @@ function heldDetailView(x, c) {
         w.sold_shares ? `Sold ${w.sold_pct === null ? sh(w.sold_shares) + " shares" : w.sold_pct + "% of it"} for ${money(w.sold_usd)} at ${c(w.avg_sell)} on average; still holds ${sh(w.left_shares)} shares. `
           : w.avg_buy === null ? "" : "Has not sold any of it. ",
         w.copied ? `CopyBot bought ${usd2(w.you_usd)} for you at ${c(w.you_price)}, ${whenLocal(w.you_ts)}.` : ""),
+      w.holds_now === null || w.holds_now === undefined ? h("p", { class: "muted", style: "margin:6px 0 0" }, "Could not read from Polymarket what this wallet holds now.")
+        : w.holds_now >= 0.1 ? h("p", { style: "margin:6px 0 0" }, h("b", {}, "Still in: "), `Polymarket lists ${sh(w.holds_now)} shares of this outcome in the wallet now.`)
+          : h("p", { style: "margin:6px 0 0;color:var(--warning)" }, h("b", {}, "Out: "), "Polymarket lists no open position of this outcome in the wallet now."
+            + (w.off_book ? " It did not sell all of it on the market, so the rest was merged with the other side, paid out or moved, and its result here is unknown." : "")),
       w.moves.length > 1 ? h("table", { class: "ct moves", style: "margin-top:6px" },
         h("thead", {}, h("tr", {}, h("th", {}, "When"), h("th", {}, ""), h("th", { class: "r" }, "Shares"), h("th", { class: "r" }, "Price"), h("th", { class: "r" }, "Amount"))),
         h("tbody", {}, w.moves.map((m) => h("tr", {},
@@ -1140,12 +1146,13 @@ function heldDetailView(x, c) {
         + (w.source === "desk" ? "Polymarket did not answer, so this counts only the trades CopyBot itself saw." : "")))),
     e.error ? h("div", { class: "down" }, "Not updated: " + e.error) : "");
 }
-const walletOpen = new Set();   // wallets whose copy results are open
+const walletOpen = new Set(), walletAll = new Set();   // wallets whose copy results are open, and those listing every bet
 function walletResults(w, mode) {
   const st = w.stats, dry = mode === "dry";
   const head = h("div", { class: "muted", style: "font:12px var(--mono);overflow-wrap:anywhere" }, w.wallet);
   if (!st) return h("div", { class: "cwres" }, head, h("p", { class: "muted", style: "margin:6px 0 0" },
     "Nothing from this wallet yet. Only trades it makes after it was added are copied."));
+  const all = walletAll.has(w.wallet), shown = all ? st.positions : st.positions.slice(0, 8);
   const cell = (label, value, sub, cls) => h("div", {}, h("div", { class: "label" }, label), h("div", { class: "v " + (cls || "") }, value), sub ? h("div", { class: "muted" }, sub) : "");
   return h("div", { class: "cwres" }, head,
     h("div", { class: "cwgrid" },
@@ -1156,14 +1163,17 @@ function walletResults(w, mode) {
       cell("Open bets now", usd2(st.value), `got back so far ${usd2(st.proceeds)}`, null),
       cell("Trades", `${fmt(st.buys + st.sells)} copied`, `${st.buys} buy${st.buys === 1 ? "" : "s"} · ${st.sells} sell${st.sells === 1 ? "" : "s"} · ${st.skipped} skipped` + (st.failed ? ` · ${st.failed} failed` : ""), null)),
     st.positions.length ? h("table", { class: "ct moves", style: "margin-top:8px" },
-      h("thead", {}, h("tr", {}, h("th", {}, "Latest bets"), h("th", { class: "r" }, "Bet"), h("th", { class: "r" }, "Result"))),
-      h("tbody", {}, st.positions.map((x) => h("tr", {},
+      h("thead", {}, h("tr", {}, h("th", {}, all ? "All bets, newest first" : "Latest bets"), h("th", { class: "r" }, "Bet"), h("th", { class: "r" }, "Result"))),
+      h("tbody", {}, shown.map((x) => h("tr", {},
         h("td", {}, safeUrl(x.url) ? h("a", { href: x.url, target: "_blank", rel: "noopener noreferrer" }, x.title) : x.title, " ", h("span", { class: "muted" }, x.outcome)),
         h("td", { class: "r" }, usd2(x.cost)),
         h("td", { class: "r", style: "white-space:nowrap" }, h("span", { class: tone(x.pnl) || "muted" }, signed2(x.pnl)), x.open ? h("span", { class: "muted" }, " open") : ""))))) : "",
+    st.positions.length > 8 ? h("button", { type: "button", class: "ghost", style: "font-size:12px;margin-top:6px",
+      onclick: () => { all ? walletAll.delete(w.wallet) : walletAll.add(w.wallet); renderCopy(copyState); } },
+      all ? "Show only the latest 8" : `Show all ${st.positions.length} bets`) : "",
     h("div", { class: "why" }, (dry ? "Dry run. " : "") + "Counts the bets CopyBot made for you by copying this wallet" + (st.since ? " since " + whenLocal(st.since) : "")
       + ", not the wallet's own results. Open bets are valued at the current Polymarket price."
-      + (st.bets > st.positions.length ? ` The table lists the latest ${st.positions.length} of ${st.bets} bets.` : "")));
+      + (st.bets > st.positions.length ? ` Only the latest ${st.positions.length} of ${st.bets} bets can be listed.` : "")));
 }
 const whenDay = (ts) => new Date(ts * 1000).toLocaleDateString([], { day: "numeric", month: "short" });
 const whenTime = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
