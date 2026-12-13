@@ -4,7 +4,7 @@ name: Insider Desk
 tagline: Desks that read insider, Congress, whale and crypto moves and ping Telegram
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.10.3"
+version: "1.10.4"
 port: 60088
 description: >-
   Insider Desk watches public record feeds around the clock and pings Telegram
@@ -53,6 +53,8 @@ releaseNotes: >-
   re-read every 10 seconds.
   1.10.3: a Sell button on every open CopyBot position sells it by hand, and CopyBot will not buy
   that market again ("Allow again" undoes that). A Refresh button re-reads the prices at once.
+  1.10.4: Sell first re-reads the price and shows the amount with its profit or loss, does not
+  sell if the price fell since you confirmed, and tells you what each sale made.
 dependencies: []
 path: ""
 defaultUsername: ""
