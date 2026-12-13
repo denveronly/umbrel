@@ -153,6 +153,33 @@ h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: v
 .parts .lb { color: var(--warning); font-weight: 600; }
 .parts .pm.lb { background: rgba(251,179,21,.18); } .parts .pm.lb div { background: var(--warning); }
 .aicalls { font-size: 12px; color: var(--text-secondary); margin-top: 10px; }
+/* deep analyze: Claude's web research and odds */
+button.deepbtn { border-color: rgba(51,140,237,.55); }
+button.deepbtn[aria-busy="true"] { color: var(--text-secondary); }
+.deep { margin-top: 16px; padding: 14px 16px; border-radius: 12px; background: var(--surface-1); border: 1px solid var(--line); }
+.deep .dh { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+.deep .odds { font-size: 34px; font-weight: 650; letter-spacing: -0.02em; line-height: 1; font-variant-numeric: tabular-nums; }
+.deep .odds small { font-size: 13px; font-weight: 400; color: var(--text-secondary); letter-spacing: 0; margin-left: 4px; }
+.deep .meta { font-size: 12px; color: var(--text-secondary); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.deep .pill.with { border-color: rgba(61,220,95,.55); color: var(--good-glow); }
+.deep .pill.against { border-color: rgba(235,98,99,.55); color: var(--critical); }
+.deep .bar2 { position: relative; height: 8px; border-radius: 4px; background: var(--accent-track); margin: 12px 0 4px; }
+.deep .bar2 > div { height: 100%; border-radius: 4px; background: var(--accent); }
+.deep .bar2 .mk { position: absolute; top: -4px; bottom: -4px; border-left: 2px solid var(--text-primary); }
+.deep .q { font-size: 12px; color: var(--text-secondary); margin-top: 8px; }
+.deep .sum { margin: 10px 0 0; line-height: 1.5; }
+.deep .pc { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 12px; font-size: 13px; }
+.deep .pc b { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+.deep .pc ul { margin: 4px 0 0; padding-left: 16px; color: var(--text-secondary); }
+.deep .pc li { margin-bottom: 4px; }
+.deep .src { margin: 12px 0 0; padding-left: 16px; font-size: 12px; color: var(--text-secondary); }
+.deep .src li { margin-bottom: 3px; overflow-wrap: anywhere; }
+.deep .src a { color: var(--text-primary); }
+.deep .run { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--text-secondary); }
+.deep .err { color: var(--critical); font-size: 13px; }
+.spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--accent-track); border-top-color: var(--accent); animation: spin 1s linear infinite; flex: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
 .hint { font-size: 12px; color: var(--text-faint); margin-top: 28px; }
 kbd { font: 11px var(--mono); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; }
 
@@ -289,6 +316,7 @@ table.bets a { text-decoration: none; } table.bets a:hover { text-decoration: un
   .grid2 { grid-template-columns: 1fr; } .desks { grid-template-columns: 1fr; }
   .hero { grid-template-columns: 1fr; gap: 14px; }
   .parts { grid-template-columns: 120px 1fr 56px; }
+  .deep .pc { grid-template-columns: 1fr; } .actions { flex-wrap: wrap; }
   nav.tabs { margin-left: 0; } .brand small, .brand .name { display: none; }
   .bar { gap: 8px; padding: 0 10px; }
 }
@@ -735,6 +763,7 @@ function renderDetail() {
         h("button", { class: "like", "aria-pressed": String(s.liked),
           title: s.liked ? "Remove the positive mark" : "Mark as positive and track this insider/wallet's later moves",
           onclick: (e) => toggleLike(s, e.currentTarget) }, s.liked ? "👍 Liked" : "👍 Like"),
+        deepButton(s),
         src ? h("a", { class: "btn", href: src, target: "_blank", rel: "noopener noreferrer" }, SRC_LABEL[s.kind] || "Filing ↗") : null)),
     h("div", { class: "dtitle" }, s.title),
     h("div", { class: "hero" },
@@ -747,6 +776,7 @@ function renderDetail() {
       if (who) { const i = rows.findIndex(([k]) => k === "Who"); if (i >= 0) rows[i] = ["Who", who]; }
       return rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", { class: k === "Why" ? "why" : null }, v)]);
     })()),
+    deepBlock(s),
     s.liked_before.length ? h("div", { class: "callout lb" }, h("span", { class: "star" }, "★"),
       h("div", {}, h("strong", {}, "Liked before. "), `You liked an earlier move by this ${WHO[s.kind]}: `,
         s.liked_before.flatMap((l, i) => [i ? "; " : "", h("em", {}, l.title)]), ` (+${s.parts.liked || 0} points)`)) : null,
@@ -761,6 +791,67 @@ function renderDetail() {
         h("span", { class: "fig" }, k === "adjust" ? (v > 0 ? "+" + v : String(v)) : `${v} / ${max}`)];
     })),
     s.ai && !CRYPTO.has(s.kind) ? h("div", { class: "aicalls" }, `Claude's calls: committee ${s.ai.committee_match}, whale overlap ${s.ai.whale_overlap}, equity overlap ${s.ai.equity_overlap}.`) : null));
+}
+
+// --- deep analyze: Claude searches the web (news, Reddit, forums, odds) and estimates the chance ---
+const deepRunning = (s) => s.deep && s.deep.status === "running";
+function deepButton(s) {
+  const run = deepRunning(s);
+  return h("button", { class: "deepbtn", "aria-busy": String(run), disabled: run,
+    title: "Claude searches news, Reddit, forums and betting odds about this signal and estimates its chance (1 to 3 minutes)",
+    onclick: () => startDeep(s) }, run ? "🔎 Analyzing…" : s.deep && s.deep.data ? "🔎 Re-analyze" : "🔎 Deep analyze");
+}
+function deepBlock(s) {
+  const d = s.deep;
+  if (!d) return null;
+  const kids = [];
+  if (d.status === "running") kids.push(h("div", { class: "run" }, h("span", { class: "spin", "aria-hidden": "true" }),
+    `Claude is searching the web about this signal (started ${ago(d.ts)}, usually 1 to 3 minutes)…`));
+  if (d.status === "error") kids.push(h("div", { class: "err" }, "Deep analysis failed: " + (d.error || "unknown error")));
+  const a = d.data;
+  if (a) {
+    const edge = { with: ["with", "Edge: with the signal"], against: ["against", "Edge: against the signal"], none: ["", "No clear edge"] }[a.edge] || ["", ""];
+    kids.push(
+      h("div", { class: "dh" },
+        h("div", { class: "odds" }, a.odds_pct + "%", h("small", {}, "chance it's right")),
+        h("div", { class: "meta" },
+          a.market_pct !== null && a.market_pct !== undefined ? h("span", {}, `market says ${a.market_pct}%`) : null,
+          h("span", { class: "pill " + edge[0] }, edge[1]),
+          h("span", { class: "pill" }, a.confidence + " confidence"),
+          d.status !== "running" ? h("span", {}, "analyzed " + ago(d.ts)) : null)),
+      h("div", { class: "bar2", role: "meter", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(a.odds_pct), "aria-label": "Claude's odds" },
+        h("div", { style: `width:${a.odds_pct}%` }),
+        a.market_pct !== null && a.market_pct !== undefined ? h("div", { class: "mk", style: `left:${a.market_pct}%`, title: "market price" }) : null),
+      a.question ? h("div", { class: "q" }, a.question + (a.side ? " · side: " + a.side : "")) : null,
+      a.summary ? h("p", { class: "sum" }, a.summary) : null,
+      a.for.length || a.against.length ? h("div", { class: "pc" },
+        h("div", {}, h("b", { class: "up" }, "For"), h("ul", {}, a.for.map((x) => h("li", {}, x)))),
+        h("div", {}, h("b", { class: "down" }, "Against"), h("ul", {}, a.against.map((x) => h("li", {}, x))))) : null,
+      a.sources.length ? h("ol", { class: "src" }, a.sources.map((x) => h("li", {},
+        safeUrl(x.url) ? h("a", { href: safeUrl(x.url), target: "_blank", rel: "noopener noreferrer" }, x.title) : x.title,
+        x.note ? " · " + x.note : ""))) : null);
+  }
+  return h("section", { class: "deep", "aria-live": "polite" }, h("h3", { style: "margin:0 0 10px" }, "Deep analysis"), kids);
+}
+async function startDeep(s) {
+  try { s.deep = await api(`/api/signals/${s.id}/deep`, { method: "POST" }); }
+  catch (err) { s.deep = { ...(s.deep || {}), status: "error", ts: Math.floor(Date.now() / 1000), error: err.message }; }
+  const cur = items.find((x) => x.id === s.id); if (cur) cur.deep = s.deep;  // the list may have been reloaded meanwhile
+  if (selected === s.id) renderDetail();
+  pollDeep(s.id);
+}
+const deepPolls = new Set();
+function pollDeep(id) {
+  if (deepPolls.has(id)) return;
+  deepPolls.add(id);
+  const tick = async () => {
+    let d = null;
+    try { d = await api(`/api/signals/${id}/deep`); } catch (e) { /* try again */ }
+    const s = items.find((x) => x.id === id);
+    if (s && d && d.status !== "none") { s.deep = d; if (selected === id) renderDetail(); }
+    if (d && d.status === "running") setTimeout(tick, 5000); else if (!d) setTimeout(tick, 10000); else deepPolls.delete(id);
+  };
+  setTimeout(tick, 4000);
 }
 
 async function toggleLike(s, btn) {
@@ -867,6 +958,7 @@ async function loadSignals() {
     items = d.items; total = d.total;
     if (!items.some((s) => s.id === selected)) selected = items.length ? items[0].id : null;
     renderRows(); renderDetail();
+    for (const s of items) if (deepRunning(s)) pollDeep(s.id);
   } catch (e) { /* retried */ }
 }
 async function loadLiked() { try { renderLiked(await api("/api/liked")); } catch (e) { /* retried */ } }

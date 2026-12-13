@@ -1,8 +1,8 @@
 """Claude, through the Claude Code CLI in headless mode, on the user's subscription.
 
 Each call is `claude -p --output-format json --json-schema ...` with every built-in tool
-removed (unless a caller asks for Read), so text from filings can't make it do anything:
-the model can only return JSON matching the schema we gave it.
+removed (unless a caller asks for Read, or for read-only web search on a Deep analyze click), so
+text from filings can't make it do anything: the model can only return JSON matching the schema we gave it.
 
 Auth is the subscription token from `claude setup-token` (CLAUDE_CODE_OAUTH_TOKEN) or a
 login stored in CLAUDE_CONFIG_DIR. API-key variables are stripped from the child process
@@ -24,6 +24,8 @@ from . import config, db
 CLAUDE_BIN = os.environ.get("CLAUDE_BIN", "claude")
 _STRIP = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK",
           "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_PROFILE")
+
+WEB_TOOLS = ("WebSearch", "WebFetch")
 
 _lock = asyncio.Lock()  # one call at a time: gentle on subscription limits
 _paused_until = 0.0
@@ -145,8 +147,9 @@ def _classify_failure(res: dict[str, Any]) -> ClaudeError:
 
 
 async def ask(prompt: str, schema: dict[str, Any], *, system: str, read_dir: str | None = None,
-              timeout: int = 240, force: bool = False) -> dict[str, Any]:
-    """Ask Claude for JSON matching `schema`. `read_dir` exposes one folder through the Read tool."""
+              web: bool = False, timeout: int = 240, force: bool = False) -> dict[str, Any]:
+    """Ask Claude for JSON matching `schema`. `read_dir` exposes one folder through the Read tool;
+    `web` adds WebSearch and WebFetch (read-only, pre-approved) for the Deep analyze button."""
     if not force and not available():
         raise ClaudeUnavailable(status()["detail"] or "Claude is not available")
 
@@ -159,13 +162,15 @@ async def ask(prompt: str, schema: dict[str, Any], *, system: str, read_dir: str
         "--json-schema", json.dumps(schema),
         "--model", str(config.get("claude_model")),
         "--system-prompt", system,
-        "--tools", "Read" if read_dir else "",
+        "--tools", ",".join((["Read"] if read_dir else []) + (list(WEB_TOOLS) if web else [])),
         "--restricted",               # no code-running tools, file tools confined to the workdir
         "--strict-mcp-config",        # no MCP servers
         "--disable-slash-commands",
         "--no-session-persistence",
         "--permission-prompts", "none",  # nobody is here to approve anything: deny instead
     ]
+    if web:
+        cmd += ["--allowedTools", ",".join(WEB_TOOLS)]  # else a fetch would prompt, and be denied
     async with _lock:
         if not force and not available():
             raise ClaudeUnavailable(status()["detail"])

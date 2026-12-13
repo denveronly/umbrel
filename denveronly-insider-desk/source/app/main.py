@@ -16,7 +16,7 @@ from typing import Any, Awaitable, Callable
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
-from . import __version__, config, db, llm, marks, net, scoring, wallets
+from . import __version__, config, db, deep, llm, marks, net, scoring, wallets
 from .bots import brief, chain, congress, convergence, form4, hyper, results, whales
 
 WEB = os.path.join(os.path.dirname(__file__), "web")
@@ -246,12 +246,14 @@ async def signals(kind: str = "", min_score: int = 0, show_noise: bool = True, l
     ids = [r["id"] for r in rows]
     liked_ids, repeats = marks.marked_ids(ids), marks.repeats_of(ids)
     titles = marks.titles({i for v in repeats.values() for i in v})
+    deeps = deep.views(ids)
     items = []
     for r in rows:
         v = _signal_view(r)
         v["liked"] = r["id"] in liked_ids
         v["repeat_of"] = repeats.get(r["id"], [])  # liked signals this is a later move of (same insider/wallet)
         v["liked_before"] = [{"id": i, "title": titles.get(i, "")} for i in v["repeat_of"]]
+        v["deep"] = deeps.get(r["id"])  # Deep analyze: Claude's web research and odds, if asked for
         items.append(v)
     return {"total": total, "items": items}
 
@@ -273,6 +275,22 @@ async def like(signal_id: int) -> dict[str, Any]:
 async def unlike(signal_id: int) -> dict[str, Any]:
     marks.unmark(signal_id)
     return {"ok": True, "liked": False}
+
+
+@app.post("/api/signals/{signal_id}/deep")
+async def deep_start(signal_id: int) -> dict[str, Any]:
+    """Deep analyze: Claude searches the web about this signal and estimates its odds (runs in the background)."""
+    try:
+        return deep.start(signal_id)
+    except LookupError:
+        raise HTTPException(404, "no such signal") from None
+    except deep.Refused as e:
+        raise HTTPException(409, str(e)) from None
+
+
+@app.get("/api/signals/{signal_id}/deep")
+async def deep_get(signal_id: int) -> dict[str, Any]:
+    return deep.view(signal_id) or {"status": "none"}
 
 
 @app.get("/api/wallets")

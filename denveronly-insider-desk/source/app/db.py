@@ -114,6 +114,12 @@ CREATE TABLE IF NOT EXISTS ai_usage (day TEXT PRIMARY KEY, calls INTEGER NOT NUL
 
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
+-- Deep analyze: Claude's web research and odds for one signal, on request (app/deep.py).
+CREATE TABLE IF NOT EXISTS deep (
+  signal_id INTEGER PRIMARY KEY, status TEXT NOT NULL,  -- running | done | error
+  ts INTEGER NOT NULL, data TEXT, error TEXT
+);
+
 -- When a Polymarket market's game or event starts and ends (Gamma API), for the WHEN row.
 CREATE TABLE IF NOT EXISTS market_times (
   condition_id TEXT PRIMARY KEY, start_ts INTEGER, start_kind TEXT, end_ts INTEGER, checked_ts INTEGER NOT NULL

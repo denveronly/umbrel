@@ -138,6 +138,19 @@ summary { cursor: pointer; color: var(--text-secondary); }
 .badge.liked-before { border-color: var(--warning); background: rgba(251,179,21,.16); color: var(--text-primary); }
 button.like[aria-pressed="true"] { background: var(--series-1); border-color: var(--series-1); color: #fff; }
 .badge.repeat { border-color: var(--good); color: var(--text-primary); }
+/* deep analyze: Claude's web research and odds */
+.deep { margin-top: 8px; padding: 8px 10px; background: var(--surface-2); border-radius: 8px; font-size: 13px; }
+.deep .dh { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.deep .odds { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.deep .bar2 { position: relative; height: 6px; border-radius: 3px; background: var(--series-1-track); margin: 6px 0; max-width: 460px; }
+.deep .bar2 > div { height: 100%; border-radius: 3px; background: var(--series-1); }
+.deep .bar2 .mk { position: absolute; top: -3px; bottom: -3px; border-left: 2px solid var(--text-primary); }
+.deep .with { color: var(--good); font-weight: 600; } .deep .against { color: var(--critical); font-weight: 600; }
+.deep p { margin: 6px 0 0; }
+.deep .pc { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 6px; }
+.deep ul, .deep ol { margin: 2px 0 0; padding-left: 16px; color: var(--text-secondary); }
+.deep .err { color: var(--critical); }
+@media (max-width: 700px) { .deep .pc { grid-template-columns: 1fr; } }
 .liked-kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 8px; }
 .liked-kpis .tile { background: var(--surface-2); border-radius: 10px; padding: 10px 12px; }
 .liked-kpis .tile::after { display: none; }
@@ -445,7 +458,7 @@ function renderSignals(data) {
             rel: "noopener noreferrer", title: "Senate report via the " + s.facts.source + " mirror of eFD" }, "data: " + s.facts.source) : null,
           s.repeat_of.length ? h("span", { class: "badge liked-before", title: "Same " + WHO[s.kind] + " as a signal you liked" },
             "★ Liked before") : null,
-          likeButton(s)),
+          likeButton(s), deepButton(s)),
         h("ul", { class: "brief" }, s.brief.slice(1).filter((l) => !l.startsWith("⭐")).map((l) => h("li", {}, briefLine(l)))),
         s.kind === "whale_cluster" && s.facts && s.facts.wallet_usd ? h("div", { class: "brief", style: "margin-top:4px" }, "🔎 Wallet track record: ",
           Object.keys(s.facts.wallet_usd).flatMap((w, i) => [i ? ", " : "", h("a", { href: `/wallet#${w}?about=${encodeURIComponent(s.title || "")}`,
@@ -454,6 +467,7 @@ function renderSignals(data) {
         s.liked_before.length ? h("div", { class: "likedby" }, h("strong", {}, "★ Liked before: "),
           `you liked an earlier move by this ${WHO[s.kind]}: `,
           s.liked_before.flatMap((l, i) => [i ? "; " : "", h("em", {}, l.title)])) : null,
+        deepSlot(s),
         s.ai && s.ai_status === "noise" ? h("div", { class: "verdict" }, h("strong", {}, "Why Claude killed it: "), s.ai.noise_reason || "no reason given") : null,
         h("details", {}, h("summary", {}, "Score breakdown"),
           h("div", { class: "parts" }, parts.flatMap(([k, v]) => {
@@ -465,6 +479,71 @@ function renderSignals(data) {
           s.ai && !["perp_whale", "exchange_flow"].includes(s.kind) ? h("p", { class: "muted", style: "margin:8px 0 0" },
             `Claude's calls: committee ${s.ai.committee_match}, whale overlap ${s.ai.whale_overlap}, equity overlap ${s.ai.equity_overlap}.`) : null)));
   }));
+}
+
+// --- deep analyze: Claude searches the web (news, Reddit, forums, odds) and estimates the chance ---
+const deepSlots = new Map(), deepPolls = new Set();
+function deepButton(s) {
+  const run = s.deep && s.deep.status === "running";
+  return h("button", { type: "button", class: "small", disabled: run, "data-deep": String(s.id),
+    title: "Claude searches news, Reddit, forums and betting odds about this signal and estimates its chance (1 to 3 minutes)",
+    onclick: () => startDeep(s) }, run ? "🔎 Analyzing…" : s.deep && s.deep.data ? "🔎 Re-analyze" : "🔎 Deep analyze");
+}
+function deepSlot(s) {
+  const slot = h("div", {});
+  deepSlots.set(s.id, { slot, s });
+  fillDeep(s, slot);
+  if (s.deep && s.deep.status === "running") pollDeep(s.id);
+  return slot;
+}
+function fillDeep(s, slot) {
+  const d = s.deep;
+  for (const b of document.querySelectorAll(`button[data-deep="${s.id}"]`)) b.replaceWith(deepButton(s));
+  if (!d) { slot.replaceChildren(); return; }
+  const kids = [h("strong", {}, "🔎 Deep analysis")];
+  if (d.status === "running") kids.push(h("p", { class: "muted" }, `Claude is searching the web about this signal (started ${ago(d.ts)}, usually 1 to 3 minutes)…`));
+  if (d.status === "error") kids.push(h("p", { class: "err" }, "Failed: " + (d.error || "unknown error")));
+  const a = d.data;
+  if (a) {
+    const hasMkt = a.market_pct !== null && a.market_pct !== undefined;
+    const edge = { with: ["with", "edge: with the signal"], against: ["against", "edge: against the signal"], none: ["muted", "no clear edge"] }[a.edge] || ["muted", ""];
+    kids.push(
+      h("div", { class: "dh" }, h("span", { class: "odds" }, a.odds_pct + "%"), h("span", { class: "muted" }, "chance it's right"),
+        hasMkt ? h("span", { class: "muted" }, `· market says ${a.market_pct}%`) : null,
+        h("span", { class: edge[0] }, "· " + edge[1]), h("span", { class: "muted" }, `· ${a.confidence} confidence`),
+        d.status !== "running" ? h("span", { class: "muted" }, "· " + ago(d.ts)) : null),
+      h("div", { class: "bar2", role: "meter", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(a.odds_pct), "aria-label": "Claude's odds" },
+        h("div", { style: `width:${a.odds_pct}%` }), hasMkt ? h("div", { class: "mk", style: `left:${a.market_pct}%`, title: "market price" }) : null),
+      a.question ? h("div", { class: "muted", style: "font-size:12px" }, a.question + (a.side ? " · side: " + a.side : "")) : null,
+      a.summary ? h("p", {}, a.summary) : null,
+      a.for.length || a.against.length ? h("div", { class: "pc" },
+        h("div", {}, h("b", { class: "with" }, "For"), h("ul", {}, a.for.map((x) => h("li", {}, x)))),
+        h("div", {}, h("b", { class: "against" }, "Against"), h("ul", {}, a.against.map((x) => h("li", {}, x))))) : null,
+      a.sources.length ? h("details", {}, h("summary", {}, `Sources (${a.sources.length})`), h("ol", {}, a.sources.map((x) => h("li", {},
+        safeUrl(x.url) ? h("a", { href: safeUrl(x.url), target: "_blank", rel: "noopener noreferrer" }, x.title) : x.title,
+        x.note ? " · " + x.note : "")))) : null);
+  }
+  slot.replaceChildren(h("div", { class: "deep", "aria-live": "polite" }, kids));
+}
+function redrawDeep(id) { const e = deepSlots.get(id); if (e && e.slot.isConnected) fillDeep(e.s, e.slot); }
+async function startDeep(s) {
+  try { s.deep = await api(`/api/signals/${s.id}/deep`, { method: "POST" }); }
+  catch (err) { s.deep = { ...(s.deep || {}), status: "error", ts: Math.floor(Date.now() / 1000), error: err.message }; }
+  const e = deepSlots.get(s.id); if (e) e.s.deep = s.deep;  // the list may have been redrawn meanwhile
+  redrawDeep(s.id);
+  pollDeep(s.id);
+}
+function pollDeep(id) {
+  if (deepPolls.has(id)) return;
+  deepPolls.add(id);
+  const tick = async () => {
+    let d = null;
+    try { d = await api(`/api/signals/${id}/deep`); } catch (e) { /* try again */ }
+    const e = deepSlots.get(id);
+    if (e && d && d.status !== "none") { e.s.deep = d; redrawDeep(id); }
+    if (d && d.status === "running") setTimeout(tick, 5000); else if (!d) setTimeout(tick, 10000); else deepPolls.delete(id);
+  };
+  setTimeout(tick, 4000);
 }
 
 const WHO = { insider_buy: "insider", congress_buy: "member", whale_cluster: "wallet", perp_whale: "trader", exchange_flow: "wallet" };
