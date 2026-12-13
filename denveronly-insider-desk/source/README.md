@@ -173,7 +173,7 @@ the whale (that is how quickly trades show up on Polymarket's public feed).
 * **Sells**: when the whale sells part of a position, the bot sells the same share of what *it*
   bought for you. It never touches positions you opened yourself.
 * **Safety**: off and in dry-run mode by default (dry run simulates fills at the whale's price);
-  per-bet and daily caps; never buys above 95¢; never pays more than the whale's price plus 3¢
+  per-bet and daily caps; never buys above 95¢; skips markets that end more than 30 days away; never pays more than the whale's price plus 3¢
   (unfilled remainder is cancelled); trades older than 2 minutes are not chased; a Telegram
   message for every copied or failed trade; **Stop all copying** on the CopyBot tab; it switches
   itself off after 3 order failures in a row.

@@ -148,6 +148,10 @@ FIELDS: list[Field] = [
     Field("copy_slippage", 0.03, "float", "Worst price vs the whale's (0-1)", "CopyBot",
           "0.03 = you pay at most 3¢ more per share than the whale did (sell at most 3¢ less). Whatever can't fill "
           "inside that is cancelled, never left as an open order.", lo=0.0, hi=0.5),
+    Field("copy_max_days", 30, "int", "Don't buy markets ending more than (days) away", "CopyBot",
+          "Skips the whale's long bets (an election next year, a season winner) so your money isn't locked for months. "
+          "30 = only markets due to end within a month. 0 = no limit. Sells are always copied. If Polymarket gives no "
+          "end date for a market, the buy is copied.", lo=0, hi=3650),
     Field("copy_max_age_s", 120, "int", "Don't copy trades older than (seconds)", "CopyBot",
           "If the app was down or Polymarket's feed lagged, older trades are skipped instead of chased.", lo=20, hi=3600),
     Field("copy_sells", True, "bool", "Copy sells too", "CopyBot",

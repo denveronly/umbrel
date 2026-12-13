@@ -8,6 +8,7 @@ share of the position the bot built for you (whale sold half -> you sell half).
 Safety, because this spends real money:
   * off by default, and in dry-run mode by default (orders are simulated at the whale's price);
   * per-bet and daily caps; a price cap so it never buys near-certain outcomes or chases the price;
+  * no buys in markets that end more than a set number of days away (money locked for months);
   * trades older than a couple of minutes are never copied (no back-filling history on first start);
   * it only ever sells shares it bought itself, never positions you opened by hand;
   * every copied trade, and every failure, goes to Telegram;
@@ -18,6 +19,7 @@ key saved in Settings. The key stays in this app's database on the Umbrel and is
 """
 from __future__ import annotations
 
+import asyncio
 import html
 import math
 import re
@@ -25,7 +27,7 @@ from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from . import config, db, net
-from .bots import brief
+from .bots import brief, whales
 from .bots.whales import _api, _f, _pick, norm_trade
 
 NAME = "copy"
@@ -271,6 +273,17 @@ def merge(trades: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(out, key=lambda t: t["ts"])
 
 
+async def market_end(condition_id: str) -> int | None:
+    """When this market is due to end (Polymarket's Gamma API, remembered in market_times). None = unknown."""
+    cond = str(condition_id).lower()
+    try:
+        await asyncio.wait_for(whales._lookup_times([cond]), 8)
+    except Exception:
+        pass  # unknown end date: the buy is copied rather than held up
+    row = db.one("SELECT end_ts FROM market_times WHERE condition_id=?", (cond,))
+    return row["end_ts"] if row else None
+
+
 # --- the desk ----------------------------------------------------------------------------------
 
 def _record(t: dict[str, Any], status: str, reason: str = "", fill: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -355,6 +368,13 @@ async def handle(t: dict[str, Any], tr: Trader, whale_name: str) -> dict[str, An
             return _record(t, "skipped", f"whale bet {brief.money(t['usd'])} is under the minimum to copy")
         if t["price"] > float(config.get("copy_max_price")):
             return _record(t, "skipped", f"price {t['price'] * 100:.0f}¢ is above the {float(config.get('copy_max_price')) * 100:.0f}¢ cap")
+        max_days = int(config.get("copy_max_days"))
+        if max_days > 0:
+            end = await market_end(t["condition_id"])
+            if end and end - db.now() > max_days * 86400:
+                when = datetime.fromtimestamp(end, timezone.utc).strftime("%-d %b %Y")
+                return _record(t, "skipped", f"market ends in {(end - db.now()) // 86400} days ({when}), over your "
+                                             f"{max_days}-day limit")
         usd = min(size_usd(t["usd"]), float(config.get("copy_max_bet_usd")))
         left = float(config.get("copy_daily_usd")) - spent_today()
         if left < MIN_ORDER_USD:

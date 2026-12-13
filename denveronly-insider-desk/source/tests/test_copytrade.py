@@ -54,6 +54,11 @@ def setup(monkeypatch):
         sent.append(text)
 
     monkeypatch.setattr(copytrade, "trader", trader)
+
+    async def no_lookup(conds):
+        return None
+
+    monkeypatch.setattr(copytrade.whales, "_lookup_times", no_lookup)
     monkeypatch.setattr(copytrade.brief, "send_html", send_html)
     config.set_many({"copy_enabled": True, "copy_wallets": f"Navi=0x{'AB' * 20}", "telegram_bot_token":
                      "123456789:AAEabcdefghijklmnopqrstuvwxyz1234567", "telegram_chat_id": "42"})
@@ -254,3 +259,33 @@ def test_wallet_derivation_runs_offline_and_a_dead_network_blames_nothing(monkey
     assert len({c["wallet"] for c in got}) == 5 and got[-1]["wallet"] == "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
     r = asyncio.run(copytrade.self_test())
     assert r["ok"] is False and "note" not in r and config.get("polymarket_wallet") == EOA
+
+
+def test_far_off_markets_are_not_bought_but_their_sells_still_copy(setup):
+    feed, fake, _ = setup
+    run()
+
+    def ends(cond, days):
+        db.run("INSERT OR REPLACE INTO market_times(condition_id,end_ts,checked_ts) VALUES(?,?,?)",
+               (cond, db.now() + days * 86400 + 3600, db.now()))
+
+    far, near, unknown = trade(1, tok="1"), trade(2, tok="2"), trade(3, tok="3")
+    far["conditionId"], near["conditionId"], unknown["conditionId"] = "0xFAR", "0xnear", "0xunknown"
+    ends("0xfar", 200)
+    ends("0xnear", 3)
+    feed.trades = [far, near, unknown]
+    run()
+    assert [c[1] for c in fake.calls] == ["2", "3"]                      # the 200-day market is skipped, unknown end is copied
+    assert "ends in 200 days" in db.one("SELECT reason FROM copy_trades WHERE token_id='1'")["reason"]
+    config.set_many({"copy_max_days": 0})                                 # 0 = no limit
+    again = trade(4, tok="1")
+    again["conditionId"] = "0xfar"
+    feed.trades.append(again)
+    run()
+    assert fake.calls[-1][:2] == ("BUY", "1")
+    sell = trade(5, side="SELL", tok="1")
+    sell["conditionId"] = "0xfar"
+    config.set_many({"copy_max_days": 30})
+    feed.trades.append(sell)
+    run()
+    assert fake.calls[-1][0] == "SELL"
