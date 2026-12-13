@@ -277,7 +277,7 @@ button.kill { background: var(--critical); color: #fff; border-color: var(--crit
 .ct.moves tr.this td { background: var(--surface-3); }
 .cwho { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .pill.live { margin-left: 6px; font-size: 11px; color: var(--warning); border: 1px solid var(--warning); border-radius: 999px; padding: 0 6px; white-space: nowrap; }
-.cw { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.cw { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 13px; }
 .cw:first-child { border-top: 0; }
 
 /* --- settings: a side sheet, not a modal box --------------------------------------- */
@@ -435,7 +435,10 @@ table.bets a { text-decoration: none; } table.bets a:hover { text-decoration: un
     <div class="grid2">
       <div class="panel"><h2>Copied and skipped trades <small>newest first · ▸ shows who traded what, and when</small></h2><div id="copy-trades"></div></div>
       <div class="panel"><h2>Wallets being copied</h2><div id="copy-wallets"></div><div id="copy-add"></div>
-        <h2 style="margin-top:18px">Positions the bot holds for you</h2><div id="copy-held"></div></div>
+        <h2 style="margin-top:18px;display:flex;align-items:center;gap:8px"><span>Positions the bot holds for you</span><span class="grow"></span>
+          <button type="button" class="ghost" id="copy-refresh" style="font-size:12px;white-space:nowrap" title="Re-read the prices of your open bets from Polymarket now">↻ Refresh</button></h2>
+        <div id="copy-held-sub" class="muted" style="font-size:12px;margin:-4px 0 6px"></div>
+        <div id="copy-held"></div></div>
     </div>
     <p class="hint" id="copy-hint"></p>
   </div></section>
@@ -1033,12 +1036,27 @@ function renderCopy(d) {
     : h("p", { class: "muted", style: "margin:0" }, "No wallet yet. Paste an address below, or open a wallet (Polymarket tab, 🔎 Wallets) and press “Copy this wallet”."));
   if (!d.enabled && d.wallets.length) $("copy-wallets").prepend(h("p", { style: "margin:0 0 8px;font-size:12px;color:var(--warning)" },
     "CopyBot is off, so these wallets are not being copied yet. Turn it on in ", h("a", { href: "#", onclick: (e) => { e.preventDefault(); openSettings("CopyBot"); } }, "CopyBot settings"), "."));
-  $("copy-held").replaceChildren(d.held.length ? h("div", {}, d.held.map((x) => h("div", { class: "cw" },
-    safeUrl(x.url) ? h("a", { href: x.url, target: "_blank", rel: "noopener noreferrer" }, x.title) : x.title,
-    h("span", { class: "muted" }, x.outcome), h("span", { class: "grow" }),
-    h("span", { class: "num", style: "text-align:right;white-space:nowrap", title: `${x.shares.toFixed(2)} shares bought at ${c(x.avg_price)}, now ${c(x.price)}` + (x.priced ? "" : " (no price yet, counted at cost)") },
-      usd2(x.value), " ", h("span", { class: tone(x.pnl) || "muted" }, signed2(x.pnl))))))
-    : h("p", { class: "muted", style: "margin:0" }, "None."));
+  const pt = d.portfolio.checked_ts;
+  if (!$("copy-refresh").disabled) {
+    $("copy-held-sub").textContent = d.refresh_error ? "Polymarket did not answer, prices are from " + ago(pt) : d.held.length ? (pt ? "prices " + ago(pt) : "no prices yet") : "";
+    $("copy-held-sub").className = d.refresh_error ? "down" : "muted";
+  }
+  if (!$("copy-held").querySelector("button[data-sure]")) {   // don't redraw while a Sell is waiting for its second click
+    const wasOpen = $("copy-held").querySelector("details")?.open;
+    $("copy-held").replaceChildren(d.held.length ? h("div", {}, d.held.map((x) => h("div", { class: "cw" },
+      h("div", { style: "min-width:0" }, safeUrl(x.url) ? h("a", { href: x.url, target: "_blank", rel: "noopener noreferrer" }, x.title) : x.title,
+        " ", h("span", { class: "muted" }, x.outcome),
+        !x.priced ? h("span", { class: "muted", style: "font-size:12px" }, " · no price yet, counted at cost")
+          : pt - x.price_ts > 120 ? h("span", { class: "muted", style: "font-size:12px" }, " · price from " + ago(x.price_ts)) : ""), h("span", { class: "grow" }),
+      h("span", { class: "num", style: "text-align:right;white-space:nowrap", title: `${x.shares.toFixed(2)} shares bought at ${c(x.avg_price)}, now ${c(x.price)}` + (x.priced ? "" : " (no price yet, counted at cost)") },
+        usd2(x.value), " ", h("span", { class: tone(x.pnl) || "muted" }, signed2(x.pnl))),
+      sellButton(x, d.mode))))
+      : h("p", { class: "muted", style: "margin:0" }, "None."),
+      d.blocked.length ? h("details", { open: wasOpen || null }, h("summary", {}, `Sold by you: ${d.blocked.length} market${d.blocked.length > 1 ? "s" : ""} CopyBot won't buy again`),
+        d.blocked.map((b) => h("div", { class: "cw" }, h("span", { style: "min-width:0" }, b.title || short(b.condition_id)), h("span", { class: "grow" }),
+          h("button", { type: "button", class: "ghost", style: "font-size:12px;white-space:nowrap", title: "Let CopyBot buy this market again when the whale does",
+            onclick: async () => { await api("/api/copy/blocked/" + b.condition_id, { method: "DELETE" }); loadCopy(); } }, "Allow again")))) : "");
+  }
   $("copy-hint").textContent = "Buys and sells are read from Polymarket's public trade feed every " + d.interval_s + " seconds and copied with a market order "
     + "that never pays more than the whale's price plus your slippage setting; whatever can't fill is cancelled. Sells copy the same share "
     + "the whale sold, and only of what the bot bought. Balance = cash plus open bets at their current Polymarket price, re-read every " + d.price_interval_s + " seconds while CopyBot is on; "
@@ -1108,12 +1126,19 @@ function renderDryRow(d) {
       catch (e) { msg.textContent = e.message; msg.className = "down"; }
     } }, "Save"), reset, msg);
 }
+async function refreshCopy() {   // prices (and the real cash in live mode) right now, not at the next tick
+  const b = $("copy-refresh"), sub = $("copy-held-sub");
+  if (b.disabled) return;
+  b.disabled = true; sub.className = "muted"; sub.textContent = "reading prices…";
+  try { copyState = await api("/api/copy/refresh", { method: "POST" }); b.disabled = false; renderCopy(copyState); }
+  catch (e) { b.disabled = false; sub.textContent = "could not refresh: " + e.message; sub.className = "down"; }
+}
 function renderEquity(d) {
   const pts = d.history, p = d.portfolio, dry = d.mode === "dry", box = $("copy-eq");
   $("copy-eq-title").textContent = dry ? "Dry-run balance over time" : (p.equity === null ? "Value of CopyBot's open bets over time" : "Polymarket balance over time");
   $("copy-eq-sub").textContent = p.prices_ts ? "prices " + ago(p.prices_ts) : "";
   const again = h("button", { type: "button", class: "ghost", style: "font-size:12px;margin-left:8px", title: "Re-read prices" + (dry ? "" : " and your Polymarket cash") + " now",
-    onclick: async (e) => { const b = e.currentTarget; b.disabled = true; try { copyState = await api("/api/copy/refresh", { method: "POST" }); renderCopy(copyState); } catch (err) { b.disabled = false; } } }, "↻");
+    onclick: refreshCopy }, "↻");
   $("copy-eq-sub").append(again);
   if (pts.length < 2) {
     box.replaceChildren(h("p", { class: "muted", style: "margin:0" }, d.enabled
@@ -1168,6 +1193,24 @@ function renderEquity(d) {
     h("details", { open: open || null }, h("summary", {}, "Show as table"), h("table", { class: "plain" },
       h("thead", {}, h("tr", {}, h("th", {}, "When"), h("th", {}, "Balance"), h("th", {}, "Profit so far"))),
       h("tbody", {}, pts.slice(-60).reverse().map((x) => h("tr", {}, h("td", {}, when(x.ts, true)), h("td", {}, usd2(x.equity)), h("td", {}, signed2(x.pnl))))))));
+}
+function sellButton(x, mode) {
+  // Two clicks: the first shows what it will do, the second does it. Live mode sells for real money.
+  const b = h("button", { type: "button", style: "font-size:12px;white-space:nowrap", title: "Sell all of this now. CopyBot will not buy this market again." }, "Sell");
+  let timer = null;
+  b.addEventListener("click", async () => {
+    if (b.dataset.sure !== "1") {
+      b.dataset.sure = "1"; b.classList.add("kill");
+      b.textContent = (mode === "live" ? "Sell for real, about " : "Sell for about ") + usd2(x.value) + "?";
+      timer = setTimeout(() => { delete b.dataset.sure; b.classList.remove("kill"); b.textContent = "Sell"; }, 6000);
+      return;
+    }
+    clearTimeout(timer); b.disabled = true; b.textContent = "Selling…";
+    try { await api("/api/copy/sell", { method: "POST", body: { token_id: x.token_id } }); delete b.dataset.sure; await loadCopy(); }
+    catch (e) { delete b.dataset.sure; b.classList.remove("kill"); b.disabled = false; b.textContent = "Sell"; b.title = "Not sold: " + e.message;
+      b.after(h("div", { class: "down", style: "flex-basis:100%;font-size:12px" }, "Not sold: " + e.message)); }
+  });
+  return b;
 }
 function addWalletForm() {
   const inp = h("input", { type: "text", placeholder: "0x… wallet address", "aria-label": "Wallet address to copy", style: "flex:1;min-width:0;font:12px var(--mono)" });
@@ -1564,6 +1607,7 @@ $("resizer").addEventListener("keydown", (e) => {
 });
 
 const start = location.hash.slice(1);
+$("copy-refresh").onclick = refreshCopy;
 loadOverview().then(loadSignals); loadLiked(); loadCopy();
 $("copy-add").replaceChildren(addWalletForm());
 if (["liked", "poly", "copy", "system"].includes(start)) show(start);

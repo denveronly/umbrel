@@ -392,7 +392,7 @@ def portfolio(m: str | None = None) -> dict[str, Any]:
                   "FROM copy_trades t WHERE t.mode=? AND t." + DONE + " GROUP BY t.token_id ORDER BY last_id DESC", (m,))
     prices = {r["token_id"]: r for r in db.all("SELECT * FROM copy_prices")}
     bought = proceeds = realized = unrealized = value = 0.0
-    held, prices_ts = [], None
+    held, prices_ts, checked_ts = [], None, 0
     for r in rows:
         avg = r["buy_usd"] / r["buy_sh"] if r["buy_sh"] else 0.0
         left = max(0.0, r["buy_sh"] - r["out_sh"])
@@ -404,8 +404,10 @@ def portfolio(m: str | None = None) -> dict[str, Any]:
             px = float(p["price"]) if p and p["price"] is not None else avg   # no price yet: counted at what was paid
             if p:
                 prices_ts = min(prices_ts or p["ts"], p["ts"])
+                checked_ts = max(checked_ts, p["ts"])
             held.append({"token_id": r["token_id"], "title": r["title"], "outcome": r["outcome"], "shares": round(left, 2),
-                         "avg_price": round(avg, 4), "price": round(px, 4), "priced": bool(p), "cost": round(left * avg, 2),
+                         "avg_price": round(avg, 4), "price": round(px, 4), "priced": bool(p), "price_ts": p["ts"] if p else None,
+                         "cost": round(left * avg, 2),
                          "value": round(left * px, 2), "pnl": round(left * (px - avg), 2), "net_usd": round(left * avg, 2),
                          "url": f"https://polymarket.com/event/{r['event_slug']}" if r["event_slug"] else ""})
             value += left * px
@@ -419,7 +421,7 @@ def portfolio(m: str | None = None) -> dict[str, Any]:
             "realized": round(realized, 2), "unrealized": round(unrealized, 2), "pnl": round(pnl, 2),
             "roi": round(100 * pnl / bought, 1) if bought > 0 else None,
             "growth": round(100 * (equity - start) / start, 1) if m == "dry" and start else None,
-            "held": held, "prices_ts": prices_ts, "bets": len(rows)}
+            "held": held, "prices_ts": prices_ts, "checked_ts": checked_ts or None, "bets": len(rows)}
 
 
 def snapshot(m: str | None = None, force: bool = False) -> None:
@@ -442,15 +444,18 @@ def history(m: str, points: int = 400) -> list[dict[str, Any]]:
     return [{"ts": r["ts"], "equity": round(r["equity"], 2), "pnl": round(r["pnl"], 2)} for r in keep]
 
 
-async def upkeep(force: bool = False) -> None:
-    """Prices, ended markets, the real balance and one point for the chart. Never stops the copying."""
+async def upkeep(force: bool = False) -> str | None:
+    """Prices, ended markets, the real balance and one point for the chart. Never stops the copying.
+    Returns why the prices could not be read, if they could not."""
     if not force and db.now() - int(db.kv_get("copy_upkeep_ts", 0)) < int(config.get("copy_price_interval_s")):
-        return
+        return None
     db.kv_set("copy_upkeep_ts", db.now())
+    failed = None
     try:
         await asyncio.wait_for(refresh_prices(), 30)
     except Exception as e:
-        db.log(NAME, f"prices not refreshed: {type(e).__name__}: {e}"[:300], "warn")
+        failed = f"{type(e).__name__}: {e}"[:200]
+        db.log(NAME, f"prices not refreshed: {failed}", "warn")
     settled = settle()
     for row in settled:
         db.log(NAME, f"{row['title'][:60]}: {row['reason']}")
@@ -465,6 +470,77 @@ async def upkeep(force: bool = False) -> None:
         if force or not isinstance(seen, dict) or db.now() - int(seen.get("ts") or 0) >= CASH_EVERY:
             await read_live_cash()
     snapshot(force=force or bool(settled))
+    return failed
+
+
+def is_blocked(condition_id: str) -> bool:
+    return bool(db.one("SELECT 1 AS x FROM copy_blocked WHERE condition_id=?", (str(condition_id).lower(),)))
+
+
+def blocked() -> list[dict[str, Any]]:
+    return [dict(r) for r in db.all("SELECT * FROM copy_blocked ORDER BY ts DESC")]
+
+
+def unblock(condition_id: str) -> None:
+    db.run("DELETE FROM copy_blocked WHERE condition_id=?", (str(condition_id).lower(),))
+
+
+async def manual_sell(token_id: str) -> dict[str, Any]:
+    """Sell button: sell everything the bot holds of one outcome now, and never buy that market again.
+
+    Dry run: sold at the latest Polymarket price. Live: a real market order that takes at most the
+    slippage setting below that price; whatever does not fill stays yours and can be sold again.
+    """
+    m = mode()
+    pos = db.one("SELECT MAX(condition_id) AS condition_id, MAX(title) AS title, MAX(outcome) AS outcome, MAX(slug) AS slug, "
+                 "MAX(event_slug) AS event_slug, MAX(wallet) AS wallet, "
+                 "SUM(CASE WHEN side='BUY' THEN usd ELSE 0 END) AS buy_usd, SUM(CASE WHEN side='BUY' THEN shares ELSE 0 END) AS buy_sh "
+                 "FROM copy_trades WHERE token_id=? AND mode=? AND " + DONE, (token_id, m))
+    qty = held_shares(token_id, m)
+    if pos is None or not pos["condition_id"] or qty <= 0.01:
+        raise LookupError("CopyBot holds none of this")
+    try:
+        await asyncio.wait_for(refresh_prices(), 15)   # sell at the price of this moment, not of the last check
+    except Exception:
+        pass
+    p = db.one("SELECT price, closed FROM copy_prices WHERE token_id=?", (token_id,))
+    avg = pos["buy_usd"] / pos["buy_sh"] if pos["buy_sh"] else 0.0
+    px = float(p["price"]) if p and p["price"] is not None else avg
+    if p and p["closed"]:
+        raise ValueError("this market has already ended: it is paid out by itself")
+    tr = await trader()
+    if m == "live":
+        real = await tr.shares(token_id)
+        if real is not None:
+            qty = min(qty, real)
+        if qty <= 0.01:
+            raise LookupError("your Polymarket account no longer holds these shares")
+    cond = str(pos["condition_id"]).lower()
+    # Block first: even if the order fails, the wish "not this market any more" stands.
+    db.run("INSERT OR REPLACE INTO copy_blocked(condition_id,title,ts) VALUES(?,?,?)", (cond, pos["title"], db.now()))
+    t = {"wallet": pos["wallet"], "uid": f"manual:{token_id}:{db.now()}", "side": "SELL", "token_id": token_id,
+         "condition_id": pos["condition_id"], "outcome": pos["outcome"], "title": pos["title"], "slug": pos["slug"] or "",
+         "event_slug": pos["event_slug"] or "", "usd": 0.0, "price": px, "ts": db.now()}
+    result = await tr.sell(token_id, round(qty, 2) if m == "live" else qty, max(0.01, px - float(config.get("copy_slippage"))), px)
+    if not result.get("ok"):
+        row = _record(t, "failed", "sold by you: " + (result.get("error") or "order refused"))
+    else:
+        got, cost = float(result.get("usd") or 0), float(result.get("shares") or 0) * avg
+        if m == "live" and live_cash() is not None:
+            db.kv_set("copy_live_cash", {"usd": round(live_cash() + got, 2), "ts": db.now()})
+        row = _record(t, "dry" if m == "dry" else "filled",
+                      f"sold by you, {'+' if got >= cost else '−'}${abs(got - cost):,.2f}. CopyBot will not buy this market again", result)
+        snapshot(force=True)
+    db.log(NAME, f"{row['status']}: manual SELL {row['title'][:60]} ({row['reason']})", "error" if row["status"] == "failed" else "info")
+    if config.get("copy_telegram") and brief.configured():
+        try:
+            head = "🔴 CopyBot: your sell FAILED" if row["status"] == "failed" else "🖐 CopyBot" + (" dry run" if m == "dry" else "") + ": sold by you"
+            body = f"You: {brief.money(row['usd'])} · {row['shares']:.2f} shares at {(row['price'] or 0) * 100:.1f}¢\n" if row["status"] != "failed" else ""
+            await brief.send_html(f"<b>{head}</b>\n<b>{html.escape(row['title'] or 'market')}</b>\nOutcome: {html.escape(row['outcome'] or '?')}\n"
+                                  f"{body}<i>{html.escape(row['reason'])}</i>", ("Open market", _url(t)))
+        except Exception as e:
+            db.log(NAME, f"Telegram alert not delivered: {e}", "warn")
+    return row
 
 
 def reset_dry() -> int:
@@ -567,6 +643,8 @@ async def handle(t: dict[str, Any], tr: Trader, whale_name: str) -> dict[str, An
         pass
 
     if t["side"] == "BUY":
+        if is_blocked(t["condition_id"]):
+            return _record(t, "skipped", "you sold this market by hand, so CopyBot does not buy it again")
         if t["usd"] < float(config.get("copy_min_whale_usd")):
             return _record(t, "skipped", f"whale bet {brief.money(t['usd'])} is under the minimum to copy")
         if t["price"] > float(config.get("copy_max_price")):
@@ -765,7 +843,7 @@ def view(limit: int = 50) -> dict[str, Any]:
             "pct": float(config.get("copy_pct")), "fixed_usd": float(config.get("copy_fixed_usd")),
             "fail_streak": _fails(), "trades": rows, "held": held, "portfolio": p, "history": history(m),
             "dry_balance": float(config.get("copy_dry_balance")),
-            "interval_s": int(config.get("copy_interval_s")), "price_interval_s": int(config.get("copy_price_interval_s"))}
+            "blocked": blocked(), "interval_s": int(config.get("copy_interval_s")), "price_interval_s": int(config.get("copy_price_interval_s"))}
 
 
 def add_wallet(wallet: str, name: str = "") -> list[tuple[str, str]]:

@@ -135,6 +135,8 @@ CREATE INDEX IF NOT EXISTS copy_trades_token ON copy_trades(token_id, mode);
 CREATE TABLE IF NOT EXISTS copy_prices (
   token_id TEXT PRIMARY KEY, condition_id TEXT, price REAL, closed INTEGER NOT NULL DEFAULT 0, ts INTEGER NOT NULL
 );
+-- Markets sold by hand on the CopyBot tab: the bot never buys them again.
+CREATE TABLE IF NOT EXISTS copy_blocked (condition_id TEXT PRIMARY KEY, title TEXT, ts INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS copy_equity (
   id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, mode TEXT NOT NULL,
   equity REAL NOT NULL, cash REAL, positions REAL NOT NULL, pnl REAL NOT NULL

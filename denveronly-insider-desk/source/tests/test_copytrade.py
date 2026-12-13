@@ -464,3 +464,74 @@ def test_prices_are_reread_on_their_own_clock_and_the_chart_is_not_flooded(setup
     clock[0] += 60
     run()
     assert db.one("SELECT COUNT(*) AS n FROM copy_equity")["n"] == n + 1
+
+
+def test_manual_sell_sells_everything_and_blocks_the_market(setup):
+    feed, fake, sent = setup
+    config.set_many({"copy_dry_balance": 100})
+    run()
+    feed.trades = [trade(1, usd=200_000, price=0.5)]                    # $20 buys 40 shares at 50¢
+    run()
+    price(TOK, 0.6)
+    row = asyncio.run(copytrade.manual_sell(TOK))
+    assert fake.calls[-1] == ("SELL", TOK, 40.0, pytest.approx(0.57)) and row["status"] == "dry" and row["usd"] == 24
+    assert "sold by you, +$4" in row["reason"] and copytrade.held_shares(TOK) == 0
+    p = copytrade.portfolio()
+    assert p["cash"] == 104 and p["held"] == [] and p["realized"] == 4
+    assert "sold by you" in sent[-1]
+    feed.trades.append(trade(2, usd=500_000, price=0.5))                 # the whale buys more of the same market
+    run()
+    assert fake.calls[-1][0] == "SELL" and "does not buy it again" in db.one("SELECT reason FROM copy_trades ORDER BY id DESC")["reason"]
+    with pytest.raises(LookupError):
+        asyncio.run(copytrade.manual_sell(TOK))
+    v = copytrade.view()
+    assert [b["condition_id"] for b in v["blocked"]] == ["0xc1"]
+    copytrade.unblock("0xC1")
+    feed.trades.append(trade(3, usd=500_000, price=0.5))
+    run()
+    assert fake.calls[-1][0] == "BUY"
+
+
+def test_manual_sell_api(setup, monkeypatch):
+    from app import main
+    feed, fake, _ = setup
+    monkeypatch.setenv("DESK_NO_BOTS", "1")
+    with TestClient(main.app) as c:               # starting the app opens its own empty database
+        h = {"X-Desk": "1"}
+        c.put("/api/settings", json={"copy_enabled": True, "copy_wallets": f"Navi={W}", "copy_dry_balance": 100000}, headers=h)
+        run()
+        feed.trades = [trade(1, usd=200_000, price=0.5)]
+        run()
+        price(TOK, 1.0, closed=1)
+        assert c.post("/api/copy/sell", json={"token_id": "nope"}, headers=h).status_code == 404
+        assert c.post("/api/copy/sell", json={"token_id": TOK}, headers=h).status_code == 409    # already ended
+        price(TOK, 0.4)
+        r = c.post("/api/copy/sell", json={"token_id": TOK}, headers=h)
+        assert r.status_code == 200 and r.json()["trade"]["usd"] == 16
+        assert c.delete("/api/copy/blocked/0xc1", headers=h).json()["ok"] and not copytrade.is_blocked("0xc1")
+
+
+def test_refresh_now_reads_prices_and_says_when_polymarket_is_silent(setup, monkeypatch):
+    from app import main
+    feed, fake, _ = setup
+    monkeypatch.setenv("DESK_NO_BOTS", "1")
+    with TestClient(main.app) as c:
+        h = {"X-Desk": "1"}
+        c.put("/api/settings", json={"copy_enabled": True, "copy_wallets": f"Navi={W}", "copy_dry_balance": 100000}, headers=h)
+        run()
+        feed.trades = [trade(1, usd=200_000, price=0.5)]
+        run()
+
+        async def fresh():
+            price(TOK, 0.6)
+            return 1
+        monkeypatch.setattr(copytrade, "refresh_prices", fresh)
+        d = c.post("/api/copy/refresh", headers=h).json()
+        assert d["refresh_error"] is None and d["held"][0]["price"] == 0.6
+        assert d["portfolio"]["checked_ts"] == d["held"][0]["price_ts"]
+
+        async def dead():
+            raise OSError("no route")
+        monkeypatch.setattr(copytrade, "refresh_prices", dead)
+        d = c.post("/api/copy/refresh", headers=h).json()
+        assert "no route" in d["refresh_error"] and d["held"][0]["price"] == 0.6      # the last known price stays

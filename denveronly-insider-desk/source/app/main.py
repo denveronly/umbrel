@@ -344,6 +344,29 @@ async def copy_trade_detail(trade_id: int) -> dict[str, Any]:
     return d
 
 
+@app.post("/api/copy/sell")
+async def copy_sell(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Sell button: sell all the bot holds of one outcome now; that market is never bought again."""
+    try:
+        row = await copytrade.manual_sell(str(body.get("token_id", "")))
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from None
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from None
+    except Exception as e:
+        raise HTTPException(502, f"{type(e).__name__}: {e}"[:300]) from None
+    if row["status"] == "failed":
+        raise HTTPException(502, row["reason"])
+    return {"ok": True, "trade": row}
+
+
+@app.delete("/api/copy/blocked/{condition_id}")
+async def copy_unblock(condition_id: str) -> dict[str, Any]:
+    """Let CopyBot buy a market again after it was sold by hand."""
+    copytrade.unblock(condition_id)
+    return {"ok": True}
+
+
 @app.post("/api/copy/reset-dry")
 async def copy_reset_dry() -> dict[str, Any]:
     """Start the dry run over with the starting balance from Settings. Live trades are never touched."""
@@ -355,8 +378,8 @@ async def copy_reset_dry() -> dict[str, Any]:
 @app.post("/api/copy/refresh")
 async def copy_refresh() -> dict[str, Any]:
     """Re-read prices (and the real balance in live mode) now."""
-    await copytrade.upkeep(force=True)
-    return copytrade.view()
+    failed = await copytrade.upkeep(force=True)
+    return {**copytrade.view(), "refresh_error": failed}
 
 
 @app.post("/api/copy/wallets")
