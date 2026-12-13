@@ -4,7 +4,7 @@ name: Insider Desk
 tagline: Desks that read insider, Congress, whale and crypto moves and ping Telegram
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.8.0"
+version: "1.9.0"
 port: 60088
 description: >-
   Insider Desk watches public record feeds around the clock and pings Telegram
@@ -44,10 +44,9 @@ repo: https://github.com/denveronly/umbrel/tree/main/denveronly-insider-desk/sou
 support: https://github.com/denveronly/umbrel/issues
 gallery: []
 releaseNotes: >-
-  New Auto-copy: pick a Polymarket wallet (Copy this wallet on its profile) and the bot copies
-  its new buys and mid-game sells with your own account, sized at 0.01% of the whale's bet by
-  default (adjustable). Off and in dry run until you turn it on; per-bet and daily caps, a price
-  cap, a Telegram message per copied trade, and a Stop all copying button on the new Copy tab.
+  New Polymarket tab: every followed, copied and looked-up Polymarket wallet ranked by win rate,
+  ROI, profit, 30-day ROI and "Your copy, 30d" (what copying its last 30 days with your Auto-copy
+  sizing would have made). Click a column to sort, a wallet to open its full record.
 dependencies: []
 path: ""
 defaultUsername: ""
