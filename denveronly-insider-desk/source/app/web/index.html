@@ -294,7 +294,10 @@ button.kill { background: var(--critical); color: #fff; border-color: var(--crit
 
 /* --- settings: a side sheet, not a modal box --------------------------------------- */
 dialog { border: 0; border-left: 1px solid var(--line); background: var(--surface-1); color: var(--text-primary);
-  margin: 0 0 0 auto; height: 100vh; max-height: 100vh; width: min(560px, 100vw); padding: 0; }
+  margin: 0 0 0 auto; top: 0; bottom: 0; height: 100%; max-height: 100%; width: min(560px, 100vw); padding: 0; }
+/* 100% is the same box the page itself fills. 100vh on a phone is the screen with the browser's bars away, so the
+   bottom of the sheet (Save) ended up under them. */
+#save-top, #msg-top { display: none; }
 dialog::backdrop { background: rgba(0,0,0,.55); }
 dialog form { display: flex; flex-direction: column; height: 100%; }
 dialog .top, dialog .bottom { padding: 14px 18px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -368,6 +371,20 @@ table.bets a { text-decoration: none; } table.bets a:hover { text-decoration: un
   .grid2 { grid-template-columns: 1fr; } .desks { grid-template-columns: 1fr; }
   .panel { padding: 14px 12px; }
   .ct td, .ct th { padding: 5px 4px; } .ct td.r .muted { white-space: normal; }
+  /* Phone: a browser inside another app can float its toolbar over the bottom of the page, where no page can see it.
+     So a sheet scrolls as one column with room after its last button, and Save is also in the bar at the top. */
+  dialog { width: 100%; max-width: 100%; border-left: 0; }
+  /* iPhone zooms the page in when a field with text under 16px gets the cursor, and stays zoomed: the bars at the top
+     and bottom of the sheet are then off the screen. At 16px it does not zoom. */
+  input, select, textarea { font-size: 16px !important; }
+  #settings-form, .wsheet { display: block; overflow-y: auto; }
+  #settings .body, .wsheet .body { overflow: visible; }
+  dialog .top { position: sticky; top: 0; z-index: 2; background: var(--surface-1); }
+  #settings .bottom { padding-bottom: 30vh; } .wsheet .body { padding-bottom: 30vh; }
+  #settings-all { order: 5; } #msg-top { order: 6; }
+  #save-top { display: inline-block; } #msg-top:not(:empty) { display: block; flex-basis: 100%; font-size: 12px; overflow-wrap: anywhere; }
+  #msg-top.ok { color: var(--good-glow); font-weight: 600; } #msg-top.err { color: var(--critical); }
+  .pwrap { padding-bottom: 110px; }
   .ct .stc { display: none; } .ct .stm { display: block; }   /* the status moves under the market so the table fits a phone */
   .ct tr.cdetail td { padding-left: 4px; } .ct tr.crow td:nth-child(2) { overflow-wrap: anywhere; }   /* a long wallet name wraps */
   .hero { grid-template-columns: 1fr; gap: 14px; }
@@ -484,7 +501,8 @@ table.bets a { text-decoration: none; } table.bets a:hover { text-decoration: un
 <dialog id="settings">
   <form method="dialog" id="settings-form">
     <div class="top"><strong id="settings-title">Settings</strong>
-      <button type="button" class="ghost" id="settings-all" style="font-size:12px" hidden>Show all settings</button><span class="grow"></span><button value="cancel" formnovalidate class="ghost">Close</button></div>
+      <button type="button" class="ghost" id="settings-all" style="font-size:12px" hidden>Show all settings</button><span class="grow"></span><button type="button" class="primary" id="save-top">Save</button><button value="cancel" formnovalidate class="ghost">Close</button>
+      <span id="msg-top" class="muted" role="status"></span></div>
     <div class="body" id="settings-body"></div>
     <div class="bottom">
       <button type="button" id="test-claude">Test Claude</button>
@@ -1515,7 +1533,7 @@ async function saveSettings() {
   loadOverview(); loadSignals(); loadCopy();
   return true;
 }
-function say(text, kind) { $("msg").textContent = text; $("msg").className = kind || "muted"; }
+function say(text, kind) { for (const id of ["msg", "msg-top"]) { $(id).textContent = text; $(id).className = kind || "muted"; } }   // msg-top: phones, beside the Save at the top
 function action(btn, fn, working) {
   btn.addEventListener("click", async () => {
     btn.disabled = true; say("Working…");
@@ -1768,7 +1786,7 @@ action($("test-copy"), async () => {
   if (copyTest.wallet && $("set-polymarket_wallet")) { $("set-polymarket_wallet").value = copyTest.wallet; settingsMeta = await api("/api/settings"); }
   return copyTestText(copyTest); }, () => "Asking Polymarket and signing in…");
 $("setup-open").addEventListener("click", openSettings);
-$("save").addEventListener("click", async () => { try { await saveSettings(); } catch (e) { say("Not saved: " + e.message, "err"); } });
+for (const id of ["save", "save-top"]) $(id).addEventListener("click", async () => { try { await saveSettings(); } catch (e) { say("Not saved: " + e.message, "err"); } });
 action($("test-claude"), async () => { const r = await api("/api/test/claude", { method: "POST" }); return `Claude answered in ${r.seconds}s (${r.model}).`; });
 action($("test-telegram"), async () => {
   const r = await api("/api/test/telegram", { method: "POST" });

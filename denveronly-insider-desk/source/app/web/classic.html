@@ -194,6 +194,13 @@ legend { font-weight: 600; padding: 0; margin-bottom: 6px; }
   .sig { grid-template-columns: 1fr; gap: 6px; } .sig .left { max-width: 220px; }
   .field { grid-template-columns: 1fr; } .field .help { grid-column: 1; }
 }
+/* Phone: no zoom when a field gets the cursor (iPhone zooms under 16px and stays zoomed), and the settings box
+   scrolls as one column with room after Save, so a browser toolbar floating over the bottom cannot hide it. */
+@media (max-width: 900px) {
+  input, select, textarea { font-size: 16px !important; }
+  dialog form { display: block; overflow-y: auto; max-height: calc(100dvh - 42px); }
+  dialog .body { overflow: visible; } dialog .bottom { padding-bottom: 30vh; }
+}
 </style>
 </head>
 <body>

@@ -21,6 +21,7 @@ input:focus-visible, button:focus-visible { outline: 2px solid var(--focus); out
 button { width: 100%; margin-top: 22px; font: inherit; font-weight: 600; color: #fff; background: var(--accent); border: 0; border-radius: 8px; padding: 10px; cursor: pointer; }
 button:disabled { opacity: .55; cursor: default; }
 #msg { min-height: 20px; margin-top: 12px; font-size: 13px; color: var(--critical); }
+@media (max-width: 900px) { input { font-size: 16px; } }   /* iPhone zooms the page in on a field under 16px */
 </style>
 </head>
 <body>
