@@ -184,7 +184,7 @@ def test_ranker_reads_followed_copied_and_looked_up_wallets(api):
     other, looked = "0x" + "cd" * 20, "0x" + "ef" * 20
     db.run("INSERT INTO whale_wallets(wallet,name,pnl,vol,rank,refreshed_ts) VALUES(?,?,?,?,?,?)", (W, "fantasy7788", 1, 1, 1, db.now()))
     config.set_many({"copy_wallets": f"Pal={other}"})
-    db.kv_set(f"wallet_pos4:{looked}", {"ts": db.now(), "rows": [], "truncated": False})
+    db.kv_set(f"wallet_pos5:{looked}", {"ts": db.now(), "rows": [], "truncated": False})
     assert [w for w, _ in wallets.rank_wallets()] == [W, other, looked]
     note = asyncio.run(wallets.rank_run_once())
     assert note == "ranked 3 wallets"
@@ -193,3 +193,16 @@ def test_ranker_reads_followed_copied_and_looked_up_wallets(api):
     assert by[W]["name"] == "fantasy7788" and by[W]["resolved"]["n"] == 1 and by[other]["name"] == "Pal"
     assert "copy_30d" in by[W] and r["copy"]["sizing"] in ("percent", "fixed")
     assert all(c[1].get("cursor") is None for c in api if c[1].get("status") == "CLOSED")  # light: one page only
+
+
+def test_positions_without_a_purchase_price_stay_out_of_win_rate_and_roi():
+    # Denis's wallet: Exact Score "Yes @ 0c, $0, $0" dust and Harry Kane "No @ 0c, $0, +$219" from a neg-risk conversion
+    real = wallets.norm_position(v2("0x1", "A vs B", 100, 50, "CLOSED", ts=db.now() - 60), "CLOSED")
+    kane = wallets.norm_position({"condition_id": "0xk", "title": "Will Harry Kane win SPOTY?", "outcome": "No", "avg_price": 0,
+                                  "total_size": 300, "realized_pnl": 219, "status": "CLOSED", "last_event_at": db.now()}, "CLOSED")
+    dust = wallets.norm_position({"condition_id": "0xd", "title": "Exact Score: 2-4?", "outcome": "Yes", "avg_price": 0.001,
+                                  "total_size": 5, "realized_pnl": -0.005, "status": "CLOSED", "last_event_at": db.now()}, "CLOSED")
+    a = wallets.analyse(W, [real, kane, dust])
+    assert (a["resolved"]["n"], a["resolved"]["won"], a["resolved"]["pnl"], a["resolved"]["roi"]) == (1, 1, 50, 50.0)
+    assert a["free"] == {"n": 2, "pnl": 218.99, "hidden": 1}
+    assert [(r["title"][:9], r["free"]) for r in a["recent"]] == [("Will Harr", True), ("A vs B", False)]

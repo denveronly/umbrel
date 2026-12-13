@@ -27,6 +27,7 @@ ADDR = re.compile(r"0x[0-9a-fA-F]{40}")
 V2_PAGES = 5        # x 1000 rows per status
 V1_CLOSED_PAGES = 40  # x 50 rows
 V1_OPEN_PAGES = 4   # x 500 rows
+FREE_BELOW = 1.0    # USD: a position bought for less has no real stake (split/convert/dust)
 
 # Kind of market, guessed from its title and slug. First match wins, so esports sits before
 # sports ("A vs B") and crypto before everything ("Bitcoin up or down").
@@ -200,8 +201,15 @@ def analyse(wallet: str, positions: list[dict[str, Any]], *, about: str = "") ->
         if key not in seen:
             seen.add(key)
             uniq.append(p)
-    resolved = sorted((p for p in uniq if p["state"] != "open"), key=lambda p: -p["ts"])
-    opened = sorted((p for p in uniq if p["state"] == "open"), key=lambda p: -p["value"])
+    # Positions with no real purchase price (under $1): shares that came from a split, a merge or a
+    # neg-risk conversion, or dust. Their P&L is real but has no stake behind it, so they would make
+    # win rate and ROI meaningless; they are counted apart. Zero-cost, zero-result ones are hidden.
+    allres = sorted((p for p in uniq if p["state"] != "open"), key=lambda p: -p["ts"])
+    resolved = [p for p in allres if p["cost"] >= FREE_BELOW]
+    free = [p for p in allres if p["cost"] < FREE_BELOW]
+    opened = sorted((p for p in uniq if p["state"] == "open" and (p["cost"] >= FREE_BELOW or p["value"] >= FREE_BELOW)),
+                    key=lambda p: -p["value"])
+    shown = [p for p in allres if p["cost"] >= FREE_BELOW or abs(p["pnl"]) >= FREE_BELOW]
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for p in resolved:
         groups[p["category"]].append(p)
@@ -209,7 +217,8 @@ def analyse(wallet: str, positions: list[dict[str, Any]], *, about: str = "") ->
     recent30 = [p for p in resolved if p["ts"] >= db.now() - 30 * 86400]
     pick = lambda p: {"title": p["title"], "outcome": p["outcome"], "cost": p["cost"], "pnl": p["pnl"], "ts": p["ts"],  # noqa: E731
                       "state": p["state"], "category": p["category"], "avg_price": p["avg_price"], "url": _url(p),
-                      "exit_price": p.get("exit_price"), "how": p.get("how"), "price": p.get("price")}
+                      "exit_price": p.get("exit_price"), "how": p.get("how"), "price": p.get("price"),
+                      "free": p["cost"] < FREE_BELOW}
     best = max(resolved, key=lambda p: p["pnl"], default=None)
     worst = min(resolved, key=lambda p: p["pnl"], default=None)
     lb = db.one("SELECT name, pnl, vol, rank FROM whale_wallets WHERE wallet=?", (wallet,))
@@ -225,7 +234,9 @@ def analyse(wallet: str, positions: list[dict[str, Any]], *, about: str = "") ->
         "form": "".join({"won": "W", "lost": "L"}.get(p["state"], "·") for p in resolved[:20]),
         "best": pick(best) if best and best["pnl"] > 0 else None,
         "worst": pick(worst) if worst and worst["pnl"] < 0 else None,
-        "recent": [pick(p) for p in resolved[:25]],
+        "recent": [pick(p) for p in shown[:25]],
+        "free": {"n": len(free), "pnl": round(sum(p["pnl"] for p in free), 2),
+                 "hidden": sum(1 for p in free if abs(p["pnl"]) < FREE_BELOW)},
         "open_bets": [pick(p) | {"value": p["value"], "price": p["price"]} for p in opened[:15]],
         "desk": desk_record(wallet),
     }
@@ -248,7 +259,7 @@ async def profile(wallet: str, *, refresh: bool = False, about: str = "") -> dic
     wallet = wallet.strip().lower()
     if not is_address(wallet):
         raise ValueError("not a wallet address (0x followed by 40 hex characters)")
-    key = f"wallet_pos4:{wallet}"  # v2 of the cache: 1.6.0/1.6.1 stakes and order were wrong
+    key = f"wallet_pos5:{wallet}"  # v2 of the cache: 1.6.0/1.6.1 stakes and order were wrong
     cached = db.kv_get(key)
     if cached and not refresh and db.now() - cached["ts"] < TTL:
         rows, truncated, ts = cached["rows"], cached["truncated"], cached["ts"]
@@ -264,8 +275,8 @@ async def profile(wallet: str, *, refresh: bool = False, about: str = "") -> dic
 
 def _forget_old() -> None:
     """Keep at most 30 cached wallets."""
-    db.run("DELETE FROM kv WHERE key LIKE 'wallet_positions:%' OR key LIKE 'wallet_pos2:%' OR key LIKE 'wallet_pos3:%'")  # older caches
-    keys = db.all("SELECT key FROM kv WHERE key LIKE 'wallet_pos4:%' ORDER BY key")
+    db.run("DELETE FROM kv WHERE key LIKE 'wallet_positions:%' OR key LIKE 'wallet_pos2:%' OR key LIKE 'wallet_pos3:%' OR key LIKE 'wallet_pos4:%'")  # older caches
+    keys = db.all("SELECT key FROM kv WHERE key LIKE 'wallet_pos5:%' ORDER BY key")
     if len(keys) > 30:
         stamps = sorted(((db.kv_get(k["key"]) or {}).get("ts", 0), k["key"]) for k in keys)
         for _, k in stamps[:len(keys) - 30]:
@@ -334,7 +345,7 @@ def rank_wallets() -> list[tuple[str, str]]:
     out: dict[str, str] = {r["wallet"]: r["name"] for r in db.all("SELECT wallet, name FROM whale_wallets ORDER BY rank")}
     for name, w in copytrade.follow_list():
         out.setdefault(w, name)
-    for k in db.all("SELECT key FROM kv WHERE key LIKE 'wallet_pos4:%'"):
+    for k in db.all("SELECT key FROM kv WHERE key LIKE 'wallet_pos5:%'"):
         out.setdefault(k["key"].split(":", 1)[1], "")
     return list(out.items())
 
