@@ -4,7 +4,7 @@ name: Insider Desk
 tagline: Desks that read insider, Congress, whale and crypto moves and ping Telegram
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.9.0"
+version: "1.9.1"
 port: 60088
 description: >-
   Insider Desk watches public record feeds around the clock and pings Telegram
@@ -47,6 +47,8 @@ releaseNotes: >-
   New Polymarket tab: every followed, copied and looked-up Polymarket wallet ranked by win rate,
   ROI, profit, 30-day ROI and "Your copy, 30d" (what copying its last 30 days with your Auto-copy
   sizing would have made). Click a column to sort, a wallet to open its full record.
+  1.9.1: Auto-copy accepts an optional Polymarket Relayer API key, and says clearly when a relayer
+  key or an address was pasted where the private key belongs.
 dependencies: []
 path: ""
 defaultUsername: ""
