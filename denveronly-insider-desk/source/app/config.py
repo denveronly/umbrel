@@ -126,6 +126,9 @@ FIELDS: list[Field] = [
           "dry_run: nothing is sent to Polymarket; trades are simulated at the whale's price so you can see what "
           "would happen. live: real orders with real money from your Polymarket account.",
           choices=("dry_run", "live")),
+    Field("copy_dry_balance", 100, "float", "Dry-run starting balance (USD)", "CopyBot",
+          "Pretend money for dry run. Simulated buys spend it, sells and won markets pay into it, and the CopyBot tab "
+          "shows how it grows or shrinks. Buys stop when it runs out.", lo=1, hi=100000000),
     Field("copy_wallets", "", "str", "Wallets to copy", "CopyBot",
           "Name=0xaddress pairs, comma separated, or press Copy this wallet on a wallet's profile. Only trades made "
           "after a wallet is added are copied."),

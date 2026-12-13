@@ -131,6 +131,16 @@ CREATE TABLE IF NOT EXISTS copy_trades (
 );
 CREATE INDEX IF NOT EXISTS copy_trades_token ON copy_trades(token_id, mode);
 
+-- CopyBot: latest price of every outcome the bot holds (Gamma), and its balance over time.
+CREATE TABLE IF NOT EXISTS copy_prices (
+  token_id TEXT PRIMARY KEY, condition_id TEXT, price REAL, closed INTEGER NOT NULL DEFAULT 0, ts INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS copy_equity (
+  id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, mode TEXT NOT NULL,
+  equity REAL NOT NULL, cash REAL, positions REAL NOT NULL, pnl REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS copy_equity_mode ON copy_equity(mode, ts);
+
 -- When a Polymarket market's game or event starts and ends (Gamma API), for the WHEN row.
 CREATE TABLE IF NOT EXISTS market_times (
   condition_id TEXT PRIMARY KEY, start_ts INTEGER, start_kind TEXT, end_ts INTEGER, checked_ts INTEGER NOT NULL

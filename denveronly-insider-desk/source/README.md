@@ -170,6 +170,10 @@ the whale (that is how quickly trades show up on Polymarket's public feed).
 * **Size**: by default 0.01% of the whale's bet, rounded up to whole dollars ($1.7M becomes $170,
   $170K becomes $17, $17K becomes $2). Change the percent, or switch to a fixed amount, in
   Settings > CopyBot.
+* **Balance, profit, ROI**: the CopyBot tab shows a balance, the profit so far, ROI on the money bet and a
+  graph of the balance over time. In dry run the balance is pretend money you set (default $100, "Start dry
+  run over" resets it); in live mode it is your real Polymarket cash plus the bot's open bets. Open bets count
+  at the current Polymarket price, re-read every 5 minutes; a market that ends pays $1 a share or nothing.
 * **Sells**: when the whale sells part of a position, the bot sells the same share of what *it*
   bought for you. It never touches positions you opened yourself.
 * **Safety**: off and in dry-run mode by default (dry run simulates fills at the whale's price);

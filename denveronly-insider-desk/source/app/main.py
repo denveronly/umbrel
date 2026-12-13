@@ -335,6 +335,21 @@ async def copy_stop() -> dict[str, Any]:
     return {"ok": True}
 
 
+@app.post("/api/copy/reset-dry")
+async def copy_reset_dry() -> dict[str, Any]:
+    """Start the dry run over with the starting balance from Settings. Live trades are never touched."""
+    n = copytrade.reset_dry()
+    db.log("copy", f"dry run restarted ({n} simulated trades forgotten)")
+    return {"ok": True, "forgotten": n}
+
+
+@app.post("/api/copy/refresh")
+async def copy_refresh() -> dict[str, Any]:
+    """Re-read prices (and the real balance in live mode) now."""
+    await copytrade.upkeep(force=True)
+    return copytrade.view()
+
+
 @app.post("/api/copy/wallets")
 async def copy_follow(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     w = str(body.get("wallet", ""))

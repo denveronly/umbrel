@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -59,6 +60,13 @@ def setup(monkeypatch):
         return None
 
     monkeypatch.setattr(copytrade.whales, "_lookup_times", no_lookup)
+
+    async def no_prices():
+        return 0
+
+    monkeypatch.setitem(copytrade.__dict__, "refresh_prices_real", copytrade.refresh_prices)
+    monkeypatch.setattr(copytrade, "refresh_prices", no_prices)
+    config.set_many({"copy_dry_balance": 100000})
     monkeypatch.setattr(copytrade.brief, "send_html", send_html)
     config.set_many({"copy_enabled": True, "copy_wallets": f"Navi=0x{'AB' * 20}", "telegram_bot_token":
                      "123456789:AAEabcdefghijklmnopqrstuvwxyz1234567", "telegram_chat_id": "42"})
@@ -289,3 +297,101 @@ def test_far_off_markets_are_not_bought_but_their_sells_still_copy(setup):
     feed.trades.append(sell)
     run()
     assert fake.calls[-1][0] == "SELL"
+
+
+def price(tok, px, closed=0):
+    db.run("INSERT OR REPLACE INTO copy_prices(token_id,condition_id,price,closed,ts) VALUES(?,?,?,?,?)", (tok, "0xc1", px, closed, db.now()))
+
+
+def test_dry_balance_profit_and_roi(setup):
+    feed, fake, _ = setup
+    config.set_many({"copy_dry_balance": 100})
+    run()
+    feed.trades = [trade(1, usd=200_000, price=0.5)]                    # $20 buys 40 shares at 50¢
+    run()
+    p = copytrade.portfolio()
+    assert (p["start"], p["cash"], p["positions"], p["equity"], p["pnl"], p["roi"]) == (100, 80, 20, 100, 0, 0)
+    price(TOK, 0.6)                                                      # the market moves to 60¢
+    p = copytrade.portfolio()
+    assert (p["positions"], p["equity"], p["unrealized"], p["pnl"], p["roi"], p["growth"]) == (24, 104, 4, 4, 20.0, 4.0)
+    feed.trades.append(trade(2, side="SELL", usd=100_000, price=0.7))   # whale sells half at 70¢
+    feed.left = 200_000 / 0.5 - 100_000 / 0.7
+    run()
+    p = copytrade.portfolio()
+    sold = fake.calls[-1][2]
+    assert p["realized"] == pytest.approx(sold * 0.2, abs=0.02) and p["cash"] == pytest.approx(80 + sold * 0.7, abs=0.02)
+    assert p["equity"] == pytest.approx(p["cash"] + (40 - sold) * 0.6, abs=0.02)
+    v = copytrade.view()
+    assert v["portfolio"]["equity"] == p["equity"] and v["held"][0]["price"] == 0.6 and len(v["history"]) >= 2
+
+
+def test_dry_buys_stop_when_the_pretend_money_runs_out(setup):
+    feed, fake, _ = setup
+    config.set_many({"copy_dry_balance": 25, "copy_max_bet_usd": 20})
+    run()
+    feed.trades = [trade(1, usd=200_000, tok="1")]
+    run()
+    feed.trades.append(trade(2, usd=200_000, tok="2"))
+    run()
+    assert [c[2] for c in fake.calls] == [20, 5]                         # the second buy only gets what is left
+    feed.trades.append(trade(3, usd=200_000, tok="3"))
+    run()
+    assert len(fake.calls) == 2 and "not enough dry-run balance" in db.one("SELECT reason FROM copy_trades ORDER BY id DESC")["reason"]
+
+
+def test_ended_markets_pay_out_and_close_the_position(setup):
+    feed, fake, sent = setup
+    config.set_many({"copy_dry_balance": 100})
+    run()
+    feed.trades = [trade(1, usd=200_000, price=0.5, tok="win"), trade(2, usd=100_000, price=0.5, tok="lose")]
+    run()
+    price("win", 1.0, closed=1)
+    price("lose", 0.0, closed=1)
+    asyncio.run(copytrade.upkeep(force=True))
+    p = copytrade.portfolio()
+    assert p["held"] == [] and p["cash"] == 110 and p["equity"] == 110 and p["pnl"] == 10 and p["roi"] == pytest.approx(33.3)
+    reasons = [r["reason"] for r in db.all("SELECT reason FROM copy_trades WHERE side='REDEEM' ORDER BY usd DESC")]
+    assert "this side won, +$20" in reasons[0] and "this side lost, −$10" in reasons[1]
+    assert any("🏁" in m for m in sent)
+    asyncio.run(copytrade.upkeep(force=True))                            # settling twice changes nothing
+    assert db.one("SELECT COUNT(*) AS n FROM copy_trades WHERE side='REDEEM'")["n"] == 2
+    assert copytrade.reset_dry() == 4 and copytrade.portfolio()["equity"] == 100
+
+
+def test_gamma_prices_are_read_for_held_outcomes(setup, monkeypatch):
+    feed, fake, _ = setup
+    run()
+    feed.trades = [trade(1, usd=200_000, price=0.5)]
+    run()
+    asked = []
+
+    class Resp:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def json(self):
+            return self.rows
+
+    async def gamma(url, params=None, **kw):
+        asked.append(params)
+        if ("closed", "true") not in params:
+            return Resp([])                                              # ended markets only come when asked for
+        return Resp([{"conditionId": "0xC1", "clobTokenIds": json.dumps([TOK, "other"]), "outcomePrices": '["1", "0"]', "closed": True}])
+
+    monkeypatch.setattr(copytrade.net, "get", gamma)
+    assert asyncio.run(copytrade.__dict__["refresh_prices_real"]()) == 1 and len(asked) == 2
+    row = db.one("SELECT * FROM copy_prices WHERE token_id=?", (TOK,))
+    assert row["price"] == 1.0 and row["closed"] == 1
+
+
+def test_live_balance_uses_polymarket_cash(setup, monkeypatch):
+    config.set_many({"copy_mode": "live"})
+    assert copytrade.portfolio()["cash"] is None and copytrade.portfolio()["equity"] is None
+    db.kv_set("copy_live_cash", {"usd": 13.0, "ts": db.now()})
+    feed, fake, _ = setup
+    run()
+    feed.trades = [trade(1, usd=200_000, price=0.5)]                    # wants $20, the account has $13
+    run()
+    assert fake.calls[-1][2] == 13 and copytrade.live_cash() == 0
+    p = copytrade.portfolio()
+    assert p["cash"] == 0 and p["positions"] == 13 and p["equity"] == 13 and p["start"] is None

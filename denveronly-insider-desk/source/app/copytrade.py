@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import json
 import math
 import re
 from datetime import datetime, timezone
@@ -28,7 +29,7 @@ from typing import Any, Protocol
 
 from . import config, db, net
 from .bots import brief, whales
-from .bots.whales import _api, _f, _pick, norm_trade
+from .bots.whales import _api, _f, _pick, norm_trade, unwrap
 
 NAME = "copy"
 MIN_ORDER_USD = 1.0     # Polymarket's smallest market order
@@ -273,6 +274,202 @@ def merge(trades: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(out, key=lambda t: t["ts"])
 
 
+# --- balance, profit, ROI ----------------------------------------------------------------------
+
+GAMMA = "https://gamma-api.polymarket.com"
+SNAP_EVERY = 300        # prices re-read and the balance noted at most this often
+DONE = "status IN ('filled','dry')"
+
+
+def _json_list(v: Any) -> list[Any]:
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError:
+            return []
+    return v if isinstance(v, list) else []
+
+
+def market_prices(m: dict[str, Any]) -> dict[str, tuple[float, bool]]:
+    """{token id: (price, market closed)} from one Gamma market. A closed market's prices are its payouts."""
+    tokens, prices = _json_list(m.get("clobTokenIds")), _json_list(m.get("outcomePrices"))
+    closed = bool(m.get("closed"))
+    out = {}
+    for tok, px in zip(tokens, prices):
+        try:
+            out[str(tok)] = (float(px), closed)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+async def refresh_prices() -> int:
+    """Current price of every outcome the bot holds, in either mode. Returns how many were found."""
+    held = db.all("SELECT token_id, MAX(condition_id) AS cond FROM copy_trades WHERE " + DONE + " GROUP BY token_id, mode "
+                  "HAVING SUM(CASE WHEN side='BUY' THEN shares ELSE -shares END) > 0.01")
+    conds = sorted({str(r["cond"]).lower() for r in held if r["cond"]})
+    want = {r["token_id"] for r in held}
+    found: dict[str, tuple[float, bool, str]] = {}
+    for i in range(0, len(conds), 20):
+        chunk = conds[i:i + 20]
+        for extra in ([], [("closed", "true")]):   # ended markets are only listed when asked for
+            missing = [c for c in chunk if not any(v[2] == c for v in found.values())]
+            if not missing:
+                break
+            r = await net.get(f"{GAMMA}/markets", params=[("condition_ids", c) for c in missing] + extra, retries=1)
+            rows = r.json()
+            for m in (rows if isinstance(rows, list) else unwrap(rows)):
+                if isinstance(m, dict):
+                    cond = str(m.get("conditionId") or "").lower()
+                    for tok, (px, closed) in market_prices(m).items():
+                        found[tok] = (px, closed, cond)
+    n = 0
+    for tok in want:
+        if tok in found:
+            px, closed, cond = found[tok]
+            db.run("INSERT INTO copy_prices(token_id,condition_id,price,closed,ts) VALUES(?,?,?,?,?) ON CONFLICT(token_id) "
+                   "DO UPDATE SET price=excluded.price, closed=excluded.closed, ts=excluded.ts", (tok, cond, px, int(closed), db.now()))
+            n += 1
+    return n
+
+
+def settle() -> list[dict[str, Any]]:
+    """Markets that ended while the bot held them: the shares pay out $1 or nothing, and the position is closed."""
+    out = []
+    rows = db.all("SELECT t.token_id, t.mode, MAX(t.condition_id) AS condition_id, MAX(t.title) AS title, MAX(t.outcome) AS outcome, "
+                  "MAX(t.slug) AS slug, MAX(t.event_slug) AS event_slug, MAX(t.wallet) AS wallet, "
+                  "SUM(CASE WHEN t.side='BUY' THEN t.shares ELSE -t.shares END) AS net, "
+                  "SUM(CASE WHEN t.side='BUY' THEN t.usd ELSE 0 END) AS bought_usd, "
+                  "SUM(CASE WHEN t.side='BUY' THEN t.shares ELSE 0 END) AS bought_sh, p.price "
+                  "FROM copy_trades t JOIN copy_prices p ON p.token_id = t.token_id AND p.closed = 1 "
+                  "WHERE t." + DONE + " GROUP BY t.token_id, t.mode HAVING net > 0.01")   # not "shares": that is a column
+    for r in rows:
+        px = max(0.0, min(1.0, float(r["price"] or 0)))
+        paid = round(r["net"] * px, 2)
+        cost = r["net"] * (r["bought_usd"] / r["bought_sh"] if r["bought_sh"] else 0)
+        why = ("market ended: this side won, " if px >= 0.99 else "market ended: this side lost, " if px <= 0.01
+               else f"market ended at {px * 100:.0f}¢ a share, ") + f"{'+' if paid >= cost else '−'}{brief.money(abs(paid - cost))}"
+        if r["mode"] == "live" and paid > 0:
+            why += ". Claim the winnings on polymarket.com"
+        row = {"ts": db.now(), "mode": r["mode"], "wallet": r["wallet"], "whale_uid": f"settle:{r['token_id']}:{db.now()}",
+               "side": "REDEEM", "token_id": r["token_id"], "condition_id": r["condition_id"], "outcome": r["outcome"],
+               "title": r["title"], "slug": r["slug"], "event_slug": r["event_slug"], "whale_usd": 0, "whale_price": px,
+               "whale_ts": db.now(), "usd": paid, "shares": r["net"], "price": px,
+               "status": "dry" if r["mode"] == "dry" else "filled", "reason": why, "order_id": ""}
+        db.run(f"INSERT INTO copy_trades({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
+        out.append(row)
+    return out
+
+
+def live_cash() -> float | None:
+    """Real Polymarket cash, as last read (None = not read yet)."""
+    v = db.kv_get("copy_live_cash")
+    return float(v["usd"]) if isinstance(v, dict) and v.get("usd") is not None else None
+
+
+async def read_live_cash() -> float | None:
+    try:
+        c = await live_client()
+        usd = round(int((await c.get_balance_allowance(asset_type="COLLATERAL")).balance) / 1e6, 2)
+    except Exception as e:
+        db.log(NAME, f"could not read the Polymarket balance: {type(e).__name__}: {e}"[:300], "warn")
+        return live_cash()
+    db.kv_set("copy_live_cash", {"usd": usd, "ts": db.now()})
+    return usd
+
+
+def portfolio(m: str | None = None) -> dict[str, Any]:
+    """Balance, profit and ROI of one mode, from the bot's own ledger and the latest prices.
+
+    Dry run: cash = the starting balance you set, minus buys, plus sells and payouts.
+    Live: cash = what Polymarket says the account holds. Open positions count at the current price.
+    """
+    m = m or mode()
+    rows = db.all("SELECT t.token_id, MAX(t.title) AS title, MAX(t.outcome) AS outcome, MAX(t.event_slug) AS event_slug, MAX(t.id) AS last_id, "
+                  "SUM(CASE WHEN t.side='BUY' THEN t.usd ELSE 0 END) AS buy_usd, SUM(CASE WHEN t.side='BUY' THEN t.shares ELSE 0 END) AS buy_sh, "
+                  "SUM(CASE WHEN t.side<>'BUY' THEN t.usd ELSE 0 END) AS out_usd, SUM(CASE WHEN t.side<>'BUY' THEN t.shares ELSE 0 END) AS out_sh "
+                  "FROM copy_trades t WHERE t.mode=? AND t." + DONE + " GROUP BY t.token_id ORDER BY last_id DESC", (m,))
+    prices = {r["token_id"]: r for r in db.all("SELECT * FROM copy_prices")}
+    bought = proceeds = realized = unrealized = value = 0.0
+    held, prices_ts = [], None
+    for r in rows:
+        avg = r["buy_usd"] / r["buy_sh"] if r["buy_sh"] else 0.0
+        left = max(0.0, r["buy_sh"] - r["out_sh"])
+        bought += r["buy_usd"]
+        proceeds += r["out_usd"]
+        realized += r["out_usd"] - avg * min(r["out_sh"], r["buy_sh"])
+        if left > 0.01:
+            p = prices.get(r["token_id"])
+            px = float(p["price"]) if p and p["price"] is not None else avg   # no price yet: counted at what was paid
+            if p:
+                prices_ts = min(prices_ts or p["ts"], p["ts"])
+            held.append({"token_id": r["token_id"], "title": r["title"], "outcome": r["outcome"], "shares": round(left, 2),
+                         "avg_price": round(avg, 4), "price": round(px, 4), "priced": bool(p), "cost": round(left * avg, 2),
+                         "value": round(left * px, 2), "pnl": round(left * (px - avg), 2), "net_usd": round(left * avg, 2),
+                         "url": f"https://polymarket.com/event/{r['event_slug']}" if r["event_slug"] else ""})
+            value += left * px
+            unrealized += left * (px - avg)
+    pnl = realized + unrealized
+    start = float(config.get("copy_dry_balance")) if m == "dry" else None
+    cash = start - bought + proceeds if m == "dry" else live_cash()
+    equity = None if cash is None else cash + value
+    return {"mode": m, "start": start, "cash": None if cash is None else round(cash, 2), "positions": round(value, 2),
+            "equity": None if equity is None else round(equity, 2), "bought": round(bought, 2), "proceeds": round(proceeds, 2),
+            "realized": round(realized, 2), "unrealized": round(unrealized, 2), "pnl": round(pnl, 2),
+            "roi": round(100 * pnl / bought, 1) if bought > 0 else None,
+            "growth": round(100 * (equity - start) / start, 1) if m == "dry" and start else None,
+            "held": held, "prices_ts": prices_ts, "bets": len(rows)}
+
+
+def snapshot(m: str | None = None) -> None:
+    """Note the balance for the chart: when it changed, or once an hour."""
+    p = portfolio(m)
+    equity = p["equity"] if p["equity"] is not None else p["positions"]
+    last = db.one("SELECT ts, equity FROM copy_equity WHERE mode=? ORDER BY id DESC LIMIT 1", (p["mode"],))
+    if last and abs(last["equity"] - equity) < 0.005 and db.now() - last["ts"] < 3600:
+        return
+    db.run("INSERT INTO copy_equity(ts,mode,equity,cash,positions,pnl) VALUES(?,?,?,?,?,?)",
+           (db.now(), p["mode"], equity, p["cash"], p["positions"], p["pnl"]))
+
+
+def history(m: str, points: int = 400) -> list[dict[str, Any]]:
+    rows = db.all("SELECT ts, equity, pnl FROM copy_equity WHERE mode=? ORDER BY id", (m,))
+    step = max(1, len(rows) // points)
+    keep = rows[::step] + ([rows[-1]] if rows and (len(rows) - 1) % step else [])
+    return [{"ts": r["ts"], "equity": round(r["equity"], 2), "pnl": round(r["pnl"], 2)} for r in keep]
+
+
+async def upkeep(force: bool = False) -> None:
+    """Prices, ended markets, the real balance and one point for the chart. Never stops the copying."""
+    if not force and db.now() - int(db.kv_get("copy_upkeep_ts", 0)) < SNAP_EVERY:
+        return
+    db.kv_set("copy_upkeep_ts", db.now())
+    try:
+        await asyncio.wait_for(refresh_prices(), 30)
+    except Exception as e:
+        db.log(NAME, f"prices not refreshed: {type(e).__name__}: {e}"[:300], "warn")
+    for row in settle():
+        db.log(NAME, f"{row['title'][:60]}: {row['reason']}")
+        if config.get("copy_telegram") and brief.configured():
+            try:
+                await brief.send_html(f"🏁 <b>CopyBot{' dry run' if row['mode'] == 'dry' else ''}</b>\n<b>{html.escape(row['title'] or 'market')}</b>\n"
+                                      f"Outcome: {html.escape(row['outcome'] or '?')}\n{html.escape(row['reason'])}")
+            except Exception:
+                pass
+    if mode() == "live" and str(config.get("polymarket_private_key")).strip():
+        await read_live_cash()
+    snapshot()
+
+
+def reset_dry() -> int:
+    """Start the dry run over: forget its simulated trades and its chart. Live trades are never touched."""
+    n = db.one("SELECT COUNT(*) AS n FROM copy_trades WHERE mode='dry'")["n"]
+    db.run("DELETE FROM copy_trades WHERE mode='dry'")
+    db.run("DELETE FROM copy_equity WHERE mode='dry'")
+    snapshot("dry")
+    return n
+
+
 async def market_end(condition_id: str) -> int | None:
     """When this market is due to end (Polymarket's Gamma API, remembered in market_times). None = unknown."""
     cond = str(condition_id).lower()
@@ -380,6 +577,11 @@ async def handle(t: dict[str, Any], tr: Trader, whale_name: str) -> dict[str, An
         if left < MIN_ORDER_USD:
             return _record(t, "skipped", "daily limit reached")
         usd = math.floor(min(usd, left))
+        cash = portfolio()["cash"]   # dry run: the pretend balance; live: Polymarket cash as last read (None = unknown)
+        if cash is not None and cash < usd:
+            if cash < MIN_ORDER_USD:
+                return _record(t, "skipped", f"not enough {'dry-run ' if mode() == 'dry' else ''}balance: {brief.money(cash)} left")
+            usd = math.floor(cash)
         result = await tr.buy(t["token_id"], usd, min(0.99, t["price"] + slip), t["price"])
     else:
         if not config.get("copy_sells"):
@@ -412,10 +614,16 @@ async def handle(t: dict[str, Any], tr: Trader, whale_name: str) -> dict[str, An
                 raise Stopped(row["reason"])
         return row
     _fails(0)
-    return _record(t, "dry" if mode() == "dry" else "filled", result.get("reason", ""), result)
+    if mode() == "live" and live_cash() is not None:
+        moved = float(result.get("usd") or 0)
+        db.kv_set("copy_live_cash", {"usd": round(live_cash() + (moved if t["side"] == "SELL" else -moved), 2), "ts": db.now()})
+    row = _record(t, "dry" if mode() == "dry" else "filled", result.get("reason", ""), result)
+    snapshot()
+    return row
 
 
 async def run_once() -> str | None:
+    await upkeep()
     follow = follow_list()
     if not follow:
         return "waiting: add a wallet to copy in Settings > CopyBot"
@@ -459,18 +667,16 @@ async def run_once() -> str | None:
 def view(limit: int = 50) -> dict[str, Any]:
     m = mode()
     rows = [dict(r) for r in db.all("SELECT * FROM copy_trades ORDER BY id DESC LIMIT ?", (max(1, min(limit, 300)),))]
-    held = db.all("SELECT token_id, MAX(title) AS title, MAX(outcome) AS outcome, MAX(event_slug) AS event_slug, "
-                  "SUM(CASE WHEN side='BUY' THEN shares ELSE -shares END) AS shares, "
-                  "SUM(CASE WHEN side='BUY' THEN usd ELSE -usd END) AS net_usd FROM copy_trades "
-                  "WHERE mode=? AND status IN ('filled','dry') GROUP BY token_id HAVING shares > 0.01 ORDER BY MAX(id) DESC", (m,))
+    p = portfolio(m)
+    held = p.pop("held")
     return {"enabled": bool(config.get("copy_enabled")), "mode": m,
             "wallets": [{"name": n, "wallet": w} for n, w in follow_list()],
             "key_set": bool(str(config.get("polymarket_private_key")).strip()),
             "spent_today": round(spent_today(m), 2), "daily_cap": float(config.get("copy_daily_usd")),
             "max_bet": float(config.get("copy_max_bet_usd")), "sizing": config.get("copy_sizing"),
             "pct": float(config.get("copy_pct")), "fixed_usd": float(config.get("copy_fixed_usd")),
-            "fail_streak": _fails(), "trades": rows,
-            "held": [dict(r) | {"url": f"https://polymarket.com/event/{r['event_slug']}" if r["event_slug"] else ""} for r in held]}
+            "fail_streak": _fails(), "trades": rows, "held": held, "portfolio": p, "history": history(m),
+            "dry_balance": float(config.get("copy_dry_balance"))}
 
 
 def add_wallet(wallet: str, name: str = "") -> list[tuple[str, str]]:
