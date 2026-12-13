@@ -435,12 +435,14 @@ table.bets a { text-decoration: none; } table.bets a:hover { text-decoration: un
 
 <dialog id="settings">
   <form method="dialog" id="settings-form">
-    <div class="top"><strong>Settings</strong><span class="grow"></span><button value="cancel" formnovalidate class="ghost">Close</button></div>
+    <div class="top"><strong id="settings-title">Settings</strong>
+      <button type="button" class="ghost" id="settings-all" style="font-size:12px" hidden>Show all settings</button><span class="grow"></span><button value="cancel" formnovalidate class="ghost">Close</button></div>
     <div class="body" id="settings-body"></div>
     <div class="bottom">
       <button type="button" id="test-claude">Test Claude</button>
       <button type="button" id="test-telegram">Test Telegram</button>
       <button type="button" id="test-digest">Send digest now</button>
+      <button type="button" id="test-copy" hidden>Test connection</button>
       <span id="msg" class="muted"></span>
       <button type="button" class="primary" id="save">Save</button>
     </div>
@@ -953,7 +955,7 @@ function renderCopy(d) {
     h("span", { class: "muted", style: "font-size:12px" }, sizing + ` · at most ${money(d.max_bet)} a buy, ${money(d.daily_cap)} a day`),
     h("span", { class: "grow" }),
     h("button", { type: "button", onclick: testCopy, title: "Asks Polymarket whether this Umbrel may trade, signs in with your key and reads your cash" }, "Test connection"),
-    h("button", { type: "button", onclick: openSettings }, "Settings"),
+    h("button", { type: "button", onclick: () => openSettings("Auto-copy") }, "Copy settings"),
     d.enabled ? h("button", { type: "button", class: "kill", onclick: async (e) => {
       e.currentTarget.disabled = true;
       try { await api("/api/copy/stop", { method: "POST" }); } finally { loadCopy(); }
@@ -1017,10 +1019,16 @@ async function loadCopy() { try { renderCopy(await api("/api/copy")); } catch (e
 // --- settings -----------------------------------------------------------------------------
 let settingsMeta = [];
 const UI_CHOICES = { new: ["Signal desk", "List and the open signal side by side"], classic: ["Classic", "The original one-page dashboard"] };
-async function openSettings() {
+async function openSettings(only) {
+  // only = one group's name (the Copy tab opens just "Auto-copy"); anything else = every setting
+  only = typeof only === "string" ? only : "";
   settingsMeta = await api("/api/settings");
   const groups = {};
-  for (const s of settingsMeta) (groups[s.group] ||= []).push(s);
+  for (const s of settingsMeta) if (!only || s.group === only) (groups[s.group] ||= []).push(s);
+  $("settings-title").textContent = only ? only + " settings" : "Settings";
+  $("settings-all").hidden = !only;
+  for (const id of ["test-claude", "test-digest"]) $(id).hidden = !!only;
+  $("test-copy").hidden = only !== "Auto-copy";
   $("settings-body").replaceChildren(...Object.entries(groups).map(([name, list]) =>
     h("fieldset", {}, h("legend", {}, name), list.map((s) => {
       const id = "set-" + s.key;
@@ -1048,6 +1056,7 @@ async function saveSettings() {
   const body = {};
   for (const s of settingsMeta) {
     const el = $("set-" + s.key);
+    if (!el) continue;  // not shown (the Copy tab opens only its own settings)
     if (s.kind === "bool") { if (el.checked !== s.value) body[s.key] = el.checked; }
     else if (s.kind === "secret") { if (el.value.trim()) body[s.key] = el.value.trim(); }
     else if (String(el.value) !== String(s.value)) body[s.key] = el.value;
@@ -1059,7 +1068,7 @@ async function saveSettings() {
   await api("/api/settings", { method: "PUT", body });
   if ("ui" in body) { location.reload(); return true; }  // the other design is served on the next load
   settingsMeta = await api("/api/settings");
-  for (const s of settingsMeta) if (s.kind === "secret") { const el = $("set-" + s.key); el.value = ""; el.placeholder = s.is_set ? `saved ${s.hint} (leave blank to keep)` : "not set"; }
+  for (const s of settingsMeta) if (s.kind === "secret" && $("set-" + s.key)) { const el = $("set-" + s.key); el.value = ""; el.placeholder = s.is_set ? `saved ${s.hint} (leave blank to keep)` : "not set"; }
   say("Saved.", "ok");
   loadOverview(); loadSignals(); loadCopy();
   return true;
@@ -1294,7 +1303,11 @@ $("kinds").replaceChildren(...KINDS.map(([k, label]) => h("button", { type: "but
 for (const [id, key] of [["f-line", "line"], ["f-liked", "liked"], ["f-noise", "noise"]]) {
   $(id).addEventListener("click", () => { filt[key] = !filt[key]; filt.limit = 60; $(id).setAttribute("aria-pressed", String(filt[key])); loadSignals(); });
 }
-$("open-settings").addEventListener("click", openSettings);
+$("open-settings").addEventListener("click", () => openSettings(view === "copy" ? "Auto-copy" : ""));
+$("settings-all").addEventListener("click", () => openSettings(""));
+action($("test-copy"), async () => {
+  copyTest = await api("/api/copy/test", { method: "POST" }); loadCopy();
+  return copyTestText(copyTest); }, () => "Asking Polymarket and signing in…");
 $("setup-open").addEventListener("click", openSettings);
 $("save").addEventListener("click", async () => { try { await saveSettings(); } catch (e) { say("Not saved: " + e.message, "err"); } });
 action($("test-claude"), async () => { const r = await api("/api/test/claude", { method: "POST" }); return `Claude answered in ${r.seconds}s (${r.model}).`; });
