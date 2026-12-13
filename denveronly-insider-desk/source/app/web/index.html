@@ -1017,7 +1017,9 @@ function copyTestText(r) {
   if (r.geo) bits.push(r.geo.blocked ? `⛔ Polymarket says this connection (${r.geo.country}${r.geo.region ? "-" + r.geo.region : ""}) may not trade.`
     : `✅ Polymarket allows trading from here (${r.geo.country}).`);
   if (r.geo_error) bits.push("⚠️ " + r.geo_error + ".");
-  if (r.ok) bits.push(`✅ Signed in: wallet ${short(r.wallet)} (${r.wallet_type}), cash ${money(r.balance_usd)}.`);
+  if (r.note) bits.push("ℹ️ " + r.note);
+  if (r.ok) bits.push(`✅ Signed in: wallet ${short(r.wallet)}, cash $${(r.balance_usd || 0).toFixed(2)}.`
+    + (r.balance_usd ? "" : " No cash found in any wallet of this key: check that the key is from the account that holds your money."));
   else bits.push("❌ Could not sign in: " + r.error);
   return bits.join(" ");
 }
@@ -1345,6 +1347,7 @@ $("open-settings").addEventListener("click", () => openSettings(view === "copy" 
 $("settings-all").addEventListener("click", () => openSettings(""));
 action($("test-copy"), async () => {
   copyTest = await api("/api/copy/test", { method: "POST" }); loadCopy();
+  if (copyTest.wallet && $("set-polymarket_wallet")) { $("set-polymarket_wallet").value = copyTest.wallet; settingsMeta = await api("/api/settings"); }
   return copyTestText(copyTest); }, () => "Asking Polymarket and signing in…");
 $("setup-open").addEventListener("click", openSettings);
 $("save").addEventListener("click", async () => { try { await saveSettings(); } catch (e) { say("Not saved: " + e.message, "err"); } });

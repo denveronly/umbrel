@@ -468,15 +468,114 @@ def remove_wallet(wallet: str) -> list[tuple[str, str]]:
     return cur
 
 
+WALLET_KIND = {"POLY_PROXY": "Polymarket wallet of an email sign-in", "GNOSIS_SAFE": "Polymarket wallet of a browser-wallet sign-in",
+               "DEPOSIT_WALLET": "Polymarket deposit wallet", "EOA": "the key's own address, not a Polymarket wallet"}
+
+
+async def candidates(key: str) -> list[dict[str, Any]]:
+    """Every wallet this private key can trade from, whether it exists, and the cash in it.
+
+    A Polymarket account keeps its money in a smart wallet derived from the key (which kind depends on
+    how and when the account was made), not at the key's own address. Reading the wrong one shows $0.
+    """
+    from eth_account import Account
+    from polymarket import AsyncSecureClient
+    from polymarket._internal import wallet as w
+    from polymarket._internal.actions.relayer.deployed import fetch_deployed
+    from polymarket._internal.environment import get_environment_config
+    from polymarket.clients._transport import AsyncTransport
+    from polymarket.environments import PRODUCTION
+    from polymarket.models.clob.relayer import RelayerTransactionType as T
+
+    cfg = get_environment_config(PRODUCTION)
+    signer, d = Account.from_key(key).address, get_environment_config(PRODUCTION).wallet_derivation
+    found = [("POLY_PROXY", w.derive_proxy_wallet_address(signer, d), T.PROXY),
+             ("GNOSIS_SAFE", w.derive_safe_wallet_address(signer, d), T.SAFE),
+             ("DEPOSIT_WALLET", w.derive_uups_deposit_wallet_address(signer, d), T.WALLET),
+             ("DEPOSIT_WALLET", w.derive_beacon_deposit_wallet_address(signer, d), T.WALLET),
+             ("EOA", signer, None)]
+    out: list[dict[str, Any]] = []
+    relayer = AsyncTransport(base_url=cfg.relayer_url)
+    creds = None
+    try:
+        for kind, addr, rtype in found:
+            row: dict[str, Any] = {"type": kind, "wallet": addr.lower(), "exists": True, "balance_usd": None}
+            out.append(row)
+            try:
+                if rtype is not None and not await fetch_deployed(relayer, address=addr, type=rtype):
+                    row["exists"] = False   # never ask the SDK for it: it would create an empty deposit wallet
+                    continue
+                c = await AsyncSecureClient.create(private_key=key, wallet=addr, credentials=creds)
+                try:
+                    creds = creds or c.credentials
+                    row["balance_usd"] = round(int((await c.get_balance_allowance(asset_type="COLLATERAL")).balance) / 1e6, 2)
+                finally:
+                    await c.close()
+            except Exception as e:
+                row["error"] = f"{type(e).__name__}: {e}"[:200]
+    finally:
+        await relayer.close()
+    return out
+
+
+def pick_wallet(cands: list[dict[str, Any]], configured: str) -> tuple[dict[str, Any] | None, str]:
+    """Which wallet to trade from, and a sentence for the person when that is not the one in Settings."""
+    configured = configured.lower()
+    mine = next((c for c in cands if c["wallet"] == configured), None)
+    funded = sorted((c for c in cands if (c["balance_usd"] or 0) > 0), key=lambda c: -c["balance_usd"])
+    usable = [c for c in cands if c["exists"] and c["type"] != "EOA" and c["balance_usd"] is not None]
+    best = funded[0] if funded else None
+    if mine and ((mine["balance_usd"] or 0) > 0 or not best) and (mine["type"] != "EOA" or not usable):
+        return mine, ""
+    target = best or (usable[0] if usable else None)
+    if target is None:
+        return mine, ("" if mine else "The wallet address in Settings does not belong to this private key, and the key has no "
+                      "Polymarket wallet yet. Check that the key is from the account that holds your money.")
+    if not configured:
+        return target, f"Found your {WALLET_KIND[target['type']]} and saved its address in Settings."
+    if mine is None:
+        why = "does not belong to this private key"
+    elif mine["type"] == "EOA":
+        why = "is the key's own address (the one shown with the Relayer API key), where Polymarket keeps no money"
+    else:
+        why = "holds no cash"
+    return target, (f"The wallet address in Settings ({configured[:6]}…{configured[-4:]}) {why}. Switched to your "
+                    f"{WALLET_KIND[target['type']]}, {target['wallet'][:6]}…{target['wallet'][-4:]}, and saved it.")
+
+
 async def self_test() -> dict[str, Any]:
-    """Can this Umbrel trade? Polymarket's own geoblock answer, then sign in and read the cash balance."""
+    """Can this Umbrel trade? Polymarket's own geoblock answer, then sign in, find the wallet that holds
+    the cash (saving it in Settings when the field was blank or wrong) and read the balance."""
     out: dict[str, Any] = {"mode": mode()}
     try:
         g = (await net.get(GEOBLOCK_URL, retries=0)).json()
         out["geo"] = {k: g.get(k) for k in ("blocked", "country", "region")}
     except Exception as e:
         out["geo_error"] = f"could not reach polymarket.com ({type(e).__name__}): your internet provider may block it"
+    key = str(config.get("polymarket_private_key")).strip()
+    if not key:
+        out.update(ok=False, error="no Polymarket private key in Settings > CopyBot yet. The Relayer API key alone can't "
+                                   "sign orders or read your cash.")
+        return out
+    configured = str(config.get("polymarket_wallet")).strip().lower()
     try:
+        cands = await candidates(key)
+    except Exception as e:
+        cands = []
+        out["scan_error"] = f"{type(e).__name__}: {e}"[:200]
+    if cands and all("error" in c for c in cands):  # Polymarket did not answer at all: that says nothing about the wallets
+        out["scan_error"], cands = cands[0]["error"], []
+    out["wallets"] = [c for c in cands if c["exists"]]
+    chosen, note = pick_wallet(cands, configured) if cands else (None, "")
+    if chosen and chosen["wallet"] != configured:
+        config.set_many({"polymarket_wallet": chosen["wallet"]})
+        db.log(NAME, f"Polymarket wallet set to {chosen['wallet']} ({chosen['type']})")
+    if note:
+        out["note"] = note
+    if chosen and chosen["balance_usd"] is not None:
+        out.update(ok=True, wallet=chosen["wallet"], wallet_type=chosen["type"], balance_usd=chosen["balance_usd"])
+        return out
+    try:  # the scan could not tell: fall back to whatever Settings says
         c = await live_client()
         b = await c.get_balance_allowance(asset_type="COLLATERAL")
         out["balance_usd"] = round(int(b.balance) / 1e6, 2)

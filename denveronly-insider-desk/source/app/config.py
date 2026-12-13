@@ -164,7 +164,8 @@ FIELDS: list[Field] = [
           "wallet: export that wallet's key. Not the Relayer API key (that one has dashes and goes below). Stored only in this app's database on your Umbrel and used only to "
           "sign orders. Use a separate account holding only what you are willing to let the bot spend."),
     Field("polymarket_wallet", "", "str", "Polymarket wallet address", "CopyBot",
-          "The address shown on your Polymarket profile (where your cash sits). Blank = worked out from the key."),
+          "Leave blank and press Test connection: the app finds the wallet that holds your cash and fills this in. "
+          "It is the address on your Polymarket profile and deposit page, not the address shown with the Relayer API key."),
     Field("polymarket_relayer_key", "", "secret", "Relayer API key (optional)", "CopyBot",
           "From polymarket.com > Settings > API keys > Relayer (looks like 01a2706b-4c80-...). Not a replacement for "
           "the private key: orders are still signed with the key above. It lets the app set up your wallet and token "

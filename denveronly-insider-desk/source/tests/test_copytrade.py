@@ -194,3 +194,63 @@ def test_api_kill_switch_and_follow(setup, monkeypatch):
         assert c.get("/api/copy").json()["enabled"] is False
         r = c.delete("/api/copy/wallets/" + W, headers=h).json()
         assert [w["name"] for w in r["wallets"]] == ["Fan"]
+
+
+EOA, PROXY, SAFE = "0x" + "86" * 20, "0x" + "aa" * 20, "0x" + "bb" * 20
+
+
+def cands(proxy=13.0, safe_exists=False):
+    return [{"type": "POLY_PROXY", "wallet": PROXY, "exists": True, "balance_usd": proxy},
+            {"type": "GNOSIS_SAFE", "wallet": SAFE, "exists": safe_exists, "balance_usd": 0.0 if safe_exists else None},
+            {"type": "DEPOSIT_WALLET", "wallet": "0x" + "dd" * 20, "exists": False, "balance_usd": None},
+            {"type": "EOA", "wallet": EOA, "exists": True, "balance_usd": 0.0}]
+
+
+def test_the_wallet_with_the_cash_is_picked_not_the_keys_own_address():
+    # Denis's case: the Relayer key's address (the signer) was typed as the wallet -> "EOA, cash $0" while $13 sat in the proxy
+    w, note = copytrade.pick_wallet(cands(), EOA)
+    assert w["wallet"] == PROXY and "key's own address" in note and "saved" in note
+    w, note = copytrade.pick_wallet(cands(), "")
+    assert w["wallet"] == PROXY and "Found your" in note
+    w, note = copytrade.pick_wallet(cands(), "0x" + "99" * 20)
+    assert w["wallet"] == PROXY and "does not belong" in note
+    assert copytrade.pick_wallet(cands(), PROXY) == (cands()[0], "")
+    # nothing funded anywhere: still never trade from the bare key address when a Polymarket wallet exists
+    w, note = copytrade.pick_wallet(cands(proxy=0.0), EOA)
+    assert w["wallet"] == PROXY
+    assert copytrade.pick_wallet(cands(proxy=0.0), PROXY)[1] == ""
+
+
+def test_test_connection_saves_the_right_wallet(monkeypatch):
+    async def fake_cands(key):
+        return cands()
+
+    async def no_geo(*a, **k):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(copytrade, "candidates", fake_cands)
+    monkeypatch.setattr(copytrade.net, "get", no_geo)
+    assert asyncio.run(copytrade.self_test())["ok"] is False          # no key yet
+    config.set_many({"polymarket_private_key": "11" * 32, "polymarket_wallet": EOA})
+    r = asyncio.run(copytrade.self_test())
+    assert r["ok"] and r["balance_usd"] == 13.0 and r["wallet"] == PROXY and "Switched" in r["note"]
+    assert config.get("polymarket_wallet") == PROXY
+    assert "note" not in asyncio.run(copytrade.self_test())
+
+
+def test_wallet_derivation_runs_offline_and_a_dead_network_blames_nothing(monkeypatch):
+    async def no_net(*a, **k):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(copytrade.net, "get", no_net)
+    monkeypatch.setattr(copytrade, "live_client", no_net)
+    import polymarket._internal.actions.relayer.deployed as dep
+    monkeypatch.setattr(dep, "fetch_deployed", no_net)
+    import polymarket
+    monkeypatch.setattr(polymarket.AsyncSecureClient, "create", no_net)
+    config.set_many({"polymarket_private_key": "11" * 32, "polymarket_wallet": EOA})
+    got = asyncio.run(copytrade.candidates("0x" + "11" * 32))
+    assert [c["type"] for c in got] == ["POLY_PROXY", "GNOSIS_SAFE", "DEPOSIT_WALLET", "DEPOSIT_WALLET", "EOA"]
+    assert len({c["wallet"] for c in got}) == 5 and got[-1]["wallet"] == "0x19e7e376e7c213b7e7e7e46cc70a5dd086daff2a"
+    r = asyncio.run(copytrade.self_test())
+    assert r["ok"] is False and "note" not in r and config.get("polymarket_wallet") == EOA
