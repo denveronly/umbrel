@@ -4,7 +4,7 @@ name: Insider Desk
 tagline: Desks that read insider, Congress, whale and crypto moves and ping Telegram
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.9.5"
+version: "1.10.0"
 port: 60088
 description: >-
   Insider Desk watches public record feeds around the clock and pings Telegram
@@ -44,18 +44,10 @@ repo: https://github.com/denveronly/umbrel/tree/main/denveronly-insider-desk/sou
 support: https://github.com/denveronly/umbrel/issues
 gallery: []
 releaseNotes: >-
-  New Polymarket tab: every followed, copied and looked-up Polymarket wallet ranked by win rate,
-  ROI, profit, 30-day ROI and "Your copy, 30d" (what copying its last 30 days with your Auto-copy
-  sizing would have made). Click a column to sort, a wallet to open its full record.
-  1.9.1: Auto-copy accepts an optional Polymarket Relayer API key, and says clearly when a relayer
-  key or an address was pasted where the private key belongs.
-  1.9.3: Auto-copy is now called CopyBot. Its tab opens only the CopyBot settings, "Copy this
-  wallet" shows that the wallet was added (and removes it on a second click), and wallets can be
-  added by address on the CopyBot tab.
-  1.9.4: CopyBot's Test connection finds the Polymarket wallet that holds your cash and saves
-  its address, instead of showing $0 for the key's own address.
-  1.9.5: CopyBot skips buys in markets that end more than 30 days away (change the number of
-  days in CopyBot settings, 0 = no limit).
+  CopyBot now shows a balance, the profit so far, ROI and a graph of the balance over time.
+  In dry run the balance is pretend money you set (default $100) and can restart; in live mode
+  it is your real Polymarket cash plus the bot's open bets. Open bets are valued at current
+  Polymarket prices, and a market that ends pays out or expires in the list.
 dependencies: []
 path: ""
 defaultUsername: ""
