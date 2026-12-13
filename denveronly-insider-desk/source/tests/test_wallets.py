@@ -67,6 +67,18 @@ def test_stake_is_lifetime_shares_times_average_price_not_the_leftover_basis():
     assert wallets.norm_position({**row, "avg_price": None, "total_size": None}, "CLOSED")["cost"] == 896  # last resort
 
 
+def test_sold_before_the_end_is_told_apart_from_held():
+    # Denis's case: Natus at 34c, $322K staked, sold mid-match at a profit, Natus then lost
+    row = {"condition_id": "0xn", "title": "Counter-Strike: Natus Vincere vs FURIA (BO5)", "outcome": "Natus Vincere",
+           "avg_price": 0.34, "total_size": 947058.8, "realized_pnl": 142000, "current_price": 0, "status": "CLOSED"}
+    p = wallets.norm_position(row, "CLOSED")
+    assert p["state"] == "won" and p["how"] == "sold" and p["exit_price"] == 0.4899 and p["price"] == 0
+    held = wallets.norm_position({**row, "realized_pnl": 947058.8 * 0.66}, "CLOSED")
+    assert held["how"] == "held" and held["exit_price"] == 1
+    lost = wallets.norm_position({**row, "realized_pnl": -322000}, "CLOSED")
+    assert lost["how"] == "held" and lost["exit_price"] == 0 and lost["state"] == "lost"
+
+
 def test_analysis_numbers():
     rows = [wallets.norm_position(*a) for a in [
         (v2("0x1", "Counter-Strike: NAVI vs FURIA", 1000, 600, "CLOSED", ts=db.now() - 86400), "CLOSED"),

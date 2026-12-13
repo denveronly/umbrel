@@ -1009,12 +1009,22 @@ async function loadWallet(wallet, refresh) {
       h("button", { type: "button", onclick: () => loadWallet(wallet, true) }, "Try again"));
   }
 }
+function betHow(b) {
+  // "Natus Vincere @ 34¢ → sold at 49¢ before the end (this side lost)"
+  const c = (v) => Math.round((v || 0) * 100) + "¢";
+  let t = `${b.outcome} @ ${c(b.avg_price)}`;
+  if (b.how === "sold") t += ` → sold at ~${c(b.exit_price)} before the end`;
+  else if (b.how === "held") t += b.exit_price >= 0.97 ? " → held, paid out $1" : " → held to the end, expired worthless";
+  if (b.how === "sold" && b.price !== null && b.price !== undefined && (b.price <= 0.01 || b.price >= 0.99))
+    t += b.price >= 0.99 ? " (this side went on to win)" : " (this side went on to lose)";
+  return t;
+}
 function betRow(b, open) {
   const url = safeUrl(b.url);
   return h("tr", {},
     h("td", { class: "r muted" }, b.ts ? new Date(b.ts * 1000).toLocaleDateString([], { day: "numeric", month: "short" }) : ""),
     h("td", {}, url ? h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, b.title) : b.title,
-      h("div", { class: "muted" }, `${b.outcome} @ ${Math.round((b.avg_price || 0) * 100)}¢`)),
+      h("div", { class: "muted" }, betHow(b))),
     h("td", { class: "r" }, money(b.cost)),
     open ? h("td", { class: "r" }, money(b.value)) : null,
     h("td", { class: "r " + (tone(b.pnl) || "") }, signed(b.pnl)));
@@ -1068,7 +1078,7 @@ function renderWallet(p) {
     p.open_bets.length ? [h("h3", {}, `Open bets · ${fmt(p.open.n)} worth ${money(p.open.value)} (${signed(p.open.unrealized)} so far)`), h("table", { class: "bets" },
       h("thead", {}, h("tr", {}, h("th", {}), h("th", {}, "Market"), h("th", { class: "r" }, "Staked"), h("th", { class: "r" }, "Now"), h("th", { class: "r" }, "P&L"))),
       h("tbody", {}, p.open_bets.map((b) => betRow(b, true))))] : null,
-    h("p", { class: "hint" }, "Resolved = sold, redeemed, or the market settled (unredeemed losers count as losses). Won = the bet made money. ",
+    h("p", { class: "hint" }, "Resolved = sold, redeemed, or the market settled (unredeemed losers count as losses). Won = the bet made money, also when it was sold at a profit before the end (shown as “sold at ~N¢”). ",
       "Kinds of market are guessed from the titles. Data: Polymarket Data API, fetched " + ago(p.fetched_ts) + ".",
       p.truncated ? " This wallet has more bets than the desk reads, so the numbers cover only its latest few thousand bets." : "")].flat().filter(Boolean));
 }

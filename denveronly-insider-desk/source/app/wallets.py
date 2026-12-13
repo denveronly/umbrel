@@ -103,9 +103,16 @@ def norm_position(row: dict[str, Any], status: str | None = None) -> dict[str, A
     slug = str(_pick(row, "slug", default=""))
     ev = str(_pick(row, "event_slug", "eventSlug", default=""))
     state = "open" if not resolved else ("won" if pnl > 0.005 else "lost" if pnl < -0.005 else "flat")
+    # Average exit price per share: what they got back, sold or redeemed. Near 0 or 1 = held to the end;
+    # anything in between = sold (at least partly) before the market settled.
+    exit_price = how = None
+    if resolved and bought > 0:
+        exit_price = round(max(0.0, min(1.0, avg + pnl / bought)), 4)
+        how = "held" if exit_price <= 0.03 or exit_price >= 0.97 else "sold"
     return {"condition_id": cond, "outcome": str(_pick(row, "outcome", default="")), "title": title, "slug": slug,
             "event_slug": ev, "cost": round(cost, 2), "pnl": round(pnl, 2), "value": round(value, 2),
             "price": round(cur, 4), "avg_price": round(avg, 4), "ts": ts, "state": state,
+            "exit_price": exit_price, "how": how,
             "category": category(title, slug or ev), "name": str(_pick(row, "name", "pseudonym", default=""))[:60]}
 
 
@@ -200,7 +207,8 @@ def analyse(wallet: str, positions: list[dict[str, Any]], *, about: str = "") ->
     by_cat = sorted(({"category": k, "label": CAT_LABEL[k], **_tally(v)} for k, v in groups.items()), key=lambda c: -c["n"])
     recent30 = [p for p in resolved if p["ts"] >= db.now() - 30 * 86400]
     pick = lambda p: {"title": p["title"], "outcome": p["outcome"], "cost": p["cost"], "pnl": p["pnl"], "ts": p["ts"],  # noqa: E731
-                      "state": p["state"], "category": p["category"], "avg_price": p["avg_price"], "url": _url(p)}
+                      "state": p["state"], "category": p["category"], "avg_price": p["avg_price"], "url": _url(p),
+                      "exit_price": p.get("exit_price"), "how": p.get("how"), "price": p.get("price")}
     best = max(resolved, key=lambda p: p["pnl"], default=None)
     worst = min(resolved, key=lambda p: p["pnl"], default=None)
     lb = db.one("SELECT name, pnl, vol, rank FROM whale_wallets WHERE wallet=?", (wallet,))
@@ -239,7 +247,7 @@ async def profile(wallet: str, *, refresh: bool = False, about: str = "") -> dic
     wallet = wallet.strip().lower()
     if not is_address(wallet):
         raise ValueError("not a wallet address (0x followed by 40 hex characters)")
-    key = f"wallet_pos3:{wallet}"  # v2 of the cache: 1.6.0/1.6.1 stakes and order were wrong
+    key = f"wallet_pos4:{wallet}"  # v2 of the cache: 1.6.0/1.6.1 stakes and order were wrong
     cached = db.kv_get(key)
     if cached and not refresh and db.now() - cached["ts"] < TTL:
         rows, truncated, ts = cached["rows"], cached["truncated"], cached["ts"]
@@ -255,8 +263,8 @@ async def profile(wallet: str, *, refresh: bool = False, about: str = "") -> dic
 
 def _forget_old() -> None:
     """Keep at most 30 cached wallets."""
-    db.run("DELETE FROM kv WHERE key LIKE 'wallet_positions:%' OR key LIKE 'wallet_pos2:%'")  # older caches
-    keys = db.all("SELECT key FROM kv WHERE key LIKE 'wallet_pos3:%' ORDER BY key")
+    db.run("DELETE FROM kv WHERE key LIKE 'wallet_positions:%' OR key LIKE 'wallet_pos2:%' OR key LIKE 'wallet_pos3:%'")  # older caches
+    keys = db.all("SELECT key FROM kv WHERE key LIKE 'wallet_pos4:%' ORDER BY key")
     if len(keys) > 30:
         stamps = sorted(((db.kv_get(k["key"]) or {}).get("ts", 0), k["key"]) for k in keys)
         for _, k in stamps[:len(keys) - 30]:
