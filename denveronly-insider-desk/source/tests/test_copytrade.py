@@ -11,7 +11,8 @@ TOK = "1234567890"
 
 
 def trade(i, side="BUY", usd=170000.0, price=0.5, ts=None, tok=TOK, title="Counter-Strike: NAVI vs FURIA"):
-    return {"proxyWallet": W, "side": side, "asset": tok, "conditionId": "0xc1", "outcome": "NAVI",
+    # every outcome is its own market here, unless a test says otherwise (two outcomes of one market are opposite sides)
+    return {"proxyWallet": W, "side": side, "asset": tok, "conditionId": "0xc1" if tok == TOK else f"0xc{tok}", "outcome": "NAVI",
             "size": usd / price, "price": price, "usdcSize": usd, "timestamp": ts or db.now() - 5,
             "transactionHash": f"0xtx{i}", "title": title, "slug": "navi", "eventSlug": "navi-furia"}
 
@@ -56,6 +57,11 @@ def setup(monkeypatch):
         sent.append(text)
 
     monkeypatch.setattr(copytrade, "trader", trader)
+
+    async def no_extra(path, params):
+        return []
+
+    monkeypatch.setattr(copytrade, "_v2_rows", no_extra)
 
     async def no_lookup(conds):
         return None
@@ -660,6 +666,7 @@ def test_a_sell_seen_late_is_still_copied_at_the_current_price(setup):
     feed.trades = [trade(1, usd=200_000, price=0.5)]                     # $20 buys 40 shares
     run()
     price(TOK, 0.4)
+    db.run("UPDATE copy_trades SET whale_ts=?", (db.now() - 3600,))      # the position is an hour old
     feed.trades += [trade(2, side="SELL", usd=100_000, price=0.6, ts=db.now() - 900),       # the feed delivered it 15 minutes late
                     trade(3, usd=300_000, price=0.5, ts=db.now() - 900, tok="222")]          # a late buy is still not chased
     run()
@@ -708,3 +715,243 @@ def test_market_filter_is_named_for_each_api_generation(setup, monkeypatch):
     assert pos == {} and complete
     v2, p2, p1 = asked[-1]
     assert v2 == "/v2/positions" and p2["condition"] == "0xc1" and "market" not in p2 and p1["market"] == "0xc1" and "condition" not in p1
+
+
+# --- the audit: every way a stake could stay after the whale got out ------------------------------
+
+def bought(feed, usd=200_000, price=0.5, **kw):
+    """Start copying and copy one buy: $20 = 40 shares at the defaults."""
+    run()
+    feed.trades = [trade(1, usd=usd, price=price, **kw)]
+    run()
+
+
+def last_row():
+    return db.one("SELECT * FROM copy_trades ORDER BY id DESC")
+
+
+def test_a_sell_that_breaks_is_tried_again_and_a_buy_is_never_bought_twice(setup, monkeypatch):
+    feed, fake, _ = setup
+    bought(feed)
+    feed.left = 0
+    real_sell, real_buy, broken = fake.sell, fake.buy, [True]
+
+    async def flaky_sell(*a):
+        if broken[0]:
+            raise TimeoutError("Polymarket did not answer")
+        return await real_sell(*a)
+
+    async def flaky_buy(*a):
+        if broken[0]:
+            raise TimeoutError("Polymarket did not answer")
+        return await real_buy(*a)
+    monkeypatch.setattr(fake, "sell", flaky_sell)
+    monkeypatch.setattr(fake, "buy", flaky_buy)
+    feed.trades += [trade(2, side="SELL", usd=240_000, price=0.6), trade(3, usd=200_000, tok="777")]
+    run()
+    assert copytrade.held_shares(TOK) == 40                              # the sell broke: nothing sold yet, and not forgotten
+    rows = db.all("SELECT side, token_id, status FROM copy_trades ORDER BY id")
+    assert [(r["side"], r["token_id"], r["status"]) for r in rows] == [("BUY", TOK, "dry"), ("BUY", "777", "failed")]
+    broken[0] = False
+    run()
+    assert copytrade.held_shares(TOK) == 0 and last_row()["side"] == "SELL"            # the sell went through at the next look
+    assert copytrade.held_shares("777") == 0 and len([c for c in fake.calls if c[0] == "BUY"]) == 1   # the broken buy was not repeated
+    run()
+    assert len([c for c in fake.calls if c[0] == "SELL"]) == 1                          # and the sell is not made twice
+
+
+def test_one_wallets_feed_failing_does_not_stop_the_others(setup, monkeypatch):
+    feed, fake, _ = setup
+    other = "0x" + "cd" * 20
+    config.set_many({"copy_wallets": f"Broken={other}, Navi={W}"})
+    run()
+    real = feed.__call__
+
+    async def half_dead(v2, v1, params, v1_params=None):
+        if "trades" in v2 and params.get("user") == other:
+            raise OSError("no answer")
+        return await real(v2, v1, params, v1_params)
+    monkeypatch.setattr(copytrade, "_api", half_dead)
+    feed.trades = [trade(1, usd=200_000)]
+    assert "1 wallet feed(s) not read" in run()
+    assert fake.calls and fake.calls[-1][0] == "BUY"                     # the second wallet was still copied
+    config.set_many({"copy_wallets": f"Broken={other}"})
+    db.run("DELETE FROM copy_trades")
+    with pytest.raises(RuntimeError, match="trade feed could not be read"):
+        run()                                                            # nothing could be read at all: the desk shows it
+
+
+def test_small_partial_sells_add_up_instead_of_being_dropped(setup):
+    feed, fake, _ = setup
+    bought(feed, usd=20_000, price=0.5)                                  # $2 = 4 shares; the whale has 40,000
+    steps = []
+    for i, left in enumerate([36_000, 32_000, 28_000, 24_000, 20_000], 2):      # the whale sells 10% of its stake five times
+        feed.trades.append(trade(i, side="SELL", usd=2_000, price=0.5))
+        feed.left = left
+        run()
+        steps.append((last_row()["status"], round(copytrade.held_shares(TOK), 2)))
+    # 10% of $2 is too small to sell ($0.20), and so are 20%, 30% and 40%; at 50% the sale is worth $1 and goes out as one.
+    # Before, every step was judged alone (10-17% each), so none was ever sold.
+    assert steps[:4] == [("skipped", 4.0)] * 4 and "next sale" in db.one("SELECT reason FROM copy_trades WHERE status='skipped'")["reason"]
+    assert steps[4] == ("dry", 2.0) and fake.calls[-1] == ("SELL", TOK, 2.0, pytest.approx(0.47))
+
+
+def test_a_failed_sell_is_made_up_for_by_the_whales_next_sell(setup):
+    feed, fake, _ = setup
+    bought(feed)                                                         # 40 shares; the whale has 400,000
+    fake.ok, fake.error = False, "fak_not_filled: nothing at that price"
+    real_buy = fake.buy
+    feed.trades.append(trade(2, side="SELL", usd=100_000, price=0.5))    # whale sells half
+    feed.left = 200_000
+    ok_sell = copytrade.DryTrader().sell
+
+    async def refused(*a):
+        fake.calls.append(("SELL",) + a[:3])
+        return {"ok": False, "error": fake.error}
+    fake.sell = refused
+    run()
+    assert last_row()["status"] == "failed" and copytrade.held_shares(TOK) == 40
+    fake.sell = ok_sell
+    feed.trades.append(trade(3, side="SELL", usd=50_000, price=0.5))     # then another quarter of what it had
+    feed.left = 100_000
+    run()
+    assert copytrade.held_shares(TOK) == 10                              # down to the whale's 25%, not just the last step
+
+
+def test_old_sells_and_sells_of_other_wallets_do_not_touch_the_position(setup):
+    feed, fake, _ = setup
+    other = "0x" + "cd" * 20
+    config.set_many({"copy_wallets": f"Navi={W}, Other={other}"})
+    bought(feed)
+    feed.trades.append(dict(trade(2, side="SELL", usd=100_000, price=0.5), proxyWallet=other))   # another copied wallet sells the same outcome
+    run()
+    assert copytrade.held_shares(TOK) == 40 and "copied from another wallet" in last_row()["reason"]
+    db.run("DELETE FROM seen WHERE source='copy' AND id LIKE '0xtx7%'")
+    feed.trades.append(trade(7, side="SELL", usd=100_000, price=0.5, ts=db.now() - 86400))       # a sale from before the position
+    run()
+    assert copytrade.held_shares(TOK) == 40 and "before your position was opened" in last_row()["reason"]
+
+
+def test_whale_buying_the_other_side_sells_yours_instead_of_holding_both(setup):
+    feed, fake, _ = setup
+    bought(feed)                                                         # 40 shares of NAVI; the whale has 400,000
+    price(TOK, 0.08)
+    feed.left = 400_000
+    cover = dict(trade(2, usd=188_000, price=0.94, tok="OTHER"), conditionId="0xc1", outcome="FURIA")   # 200,000 shares of the other side
+    feed.trades.append(cover)
+    config.set_many({"copy_max_price": 0.9})                             # as a buy it would be refused as too expensive
+    run()
+    row = last_row()
+    assert (row["side"], row["token_id"], row["status"]) == ("SELL", TOK, "dry") and "bought the other side" in row["reason"]
+    assert copytrade.held_shares(TOK) == 20 and copytrade.held_shares("OTHER") == 0                # half covered, half sold; nothing bought
+    assert fake.calls[-1] == ("SELL", TOK, 20.0, pytest.approx(0.03))                               # at 6¢: the two sides add up to $1
+    feed.left = None                                                     # Polymarket silent about the whale's position
+    feed.trades.append(dict(trade(3, usd=50_000, price=0.5, tok="OTHER"), conditionId="0xc1", outcome="FURIA"))
+    run()
+    assert copytrade.held_shares(TOK) == 0                               # the whale holds none of your side any more: all of it goes
+
+
+def test_position_is_sold_when_the_whale_left_without_a_sale_being_seen(setup, monkeypatch):
+    feed, fake, sent = setup
+    clock = [db.now()]
+    monkeypatch.setattr(db, "now", lambda: clock[0])
+    bought(feed)
+    price(TOK, 0.4)
+    feed.trades.append(trade(2, usd=200_000, price=0.5, tok="222"))      # a second position copied from the same wallet
+    run()
+    holds = {"222": 400_000.0, TOK: 400_000.0}
+    now_px = [0.4]
+
+    async def api(v2, v1, params, v1_params=None):
+        if "trades" in v2:
+            return [t for t in feed.trades if t["proxyWallet"].lower() == params["user"]]
+        cond = params.get("condition")
+        conds = {TOK: "0xc1", "222": "0xc222"}
+        return [{"token_id": k, "current_size": v, "condition_id": conds[k]} for k, v in holds.items() if not cond or conds[k] == cond]
+    monkeypatch.setattr(copytrade, "_api", api)
+
+    def look(minutes=0):
+        clock[0] += minutes * 60
+        price(TOK, now_px[0]), price("222", 0.5)                         # prices stay fresh
+        asyncio.run(copytrade.upkeep(force=True))
+        return copytrade.held_shares(TOK)
+
+    assert look(10) == 40                                                # the whale holds it: nothing happens
+    del holds[TOK]                                                       # merged, moved or sold without the feed showing it
+    assert look(1) == 40                                                 # first sighting only
+    assert look(1) == 0 and "no longer holds this" in last_row()["reason"] and last_row()["usd"] == 16
+    assert "no longer holds this" in sent[-1]
+
+    feed.trades.append(trade(5, usd=200_000, price=0.5, ts=clock[0] - 5))      # bought again a moment ago: the list may lag
+    run()
+    assert look(1) == 40 and look(1) == 40                               # inside the 5 minutes after a buy: left alone
+    del holds["222"]                                                     # an empty list proves nothing
+    copytrade._proven.clear()
+    assert look(10) == 40 and look(1) == 40
+    holds["222"] = 400_000.0
+    now_px[0] = 0.995                                                    # a decided market settles by itself
+    assert look(1) == 40 and look(1) == 40
+    now_px[0] = 0.4
+    config.set_many({"copy_follow_exit": False})
+    assert look(1) == 40 and look(1) == 40
+    config.set_many({"copy_follow_exit": True})
+    assert look(1) == 40 and look(1) == 0
+
+
+def test_sells_of_a_removed_wallet_are_still_followed(setup):
+    feed, fake, _ = setup
+    bought(feed)
+    assert asyncio.run(copytrade._copy([], copytrade.unwinding())) is not None
+    copytrade.remove_wallet(W)
+    assert copytrade.follow_list() == [] and copytrade.unwinding() == [("Navi", W)]
+    assert copytrade.view()["unwinding"] == [{"name": "Navi", "wallet": W, "open": 1}]
+    feed.left = 0
+    feed.trades += [trade(2, usd=300_000, tok="555"), trade(3, side="SELL", usd=240_000, price=0.6)]
+    run()
+    assert copytrade.held_shares(TOK) == 0 and copytrade.held_shares("555") == 0        # its sell is followed, its new buy is not
+    assert copytrade.unwinding() == [] and "waiting" in run()
+
+
+def test_the_ignore_pattern_stops_buys_but_never_a_sell(setup):
+    feed, fake, _ = setup
+    bought(feed)
+    config.set_many({"copy_exclude_regex": "Counter-Strike"})
+    feed.left = 0
+    feed.trades += [trade(2, usd=300_000, tok="555"), trade(3, side="SELL", usd=240_000, price=0.6)]
+    run()
+    assert copytrade.held_shares(TOK) == 0 and copytrade.held_shares("555") == 0
+    assert "ignore pattern" in db.one("SELECT reason FROM copy_trades WHERE token_id='555'")["reason"]
+
+
+def test_when_polymarket_is_silent_about_the_whale_the_sell_follows_what_the_bot_saw(setup, monkeypatch):
+    feed, fake, _ = setup
+    bought(feed)                                                         # the bot saw the whale buy 400,000 shares
+    real = feed.__call__
+
+    async def no_positions(v2, v1, params, v1_params=None):
+        if "positions" in v2:
+            raise OSError("no answer")
+        return await real(v2, v1, params, v1_params)
+    monkeypatch.setattr(copytrade, "_api", no_positions)
+    feed.trades.append(trade(2, side="SELL", usd=50_000, price=0.5))     # it sells 100,000 = a quarter
+    run()
+    assert copytrade.held_shares(TOK) == 30                              # a quarter of yours, not everything
+    feed.trades.append(trade(3, side="SELL", usd=150_000, price=0.5))    # and the rest
+    run()
+    assert copytrade.held_shares(TOK) == 0
+
+
+def test_live_sell_never_asks_for_more_shares_than_held():
+    asked = []
+
+    class Client:
+        async def place_market_order(self, **kw):
+            asked.append(kw)
+
+            class R:
+                ok, making_amount, taking_amount, order_id = True, kw["shares"], "1.5", "o"
+            return R()
+    t = copytrade.LiveTrader(Client())
+    r = asyncio.run(t.sell("tok", 2.857142, 0.5, 0.55))
+    assert asked[0]["shares"] == "2.85" and r["ok"]                      # 2.86 would be more than the account holds
+    assert asyncio.run(t.sell("tok", 0.004, 0.5, 0.55))["ok"] is False and len(asked) == 1

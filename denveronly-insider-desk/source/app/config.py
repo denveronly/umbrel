@@ -160,7 +160,11 @@ FIELDS: list[Field] = [
     Field("copy_sells", True, "bool", "Copy sells too", "CopyBot",
           "When the whale sells part of a position mid-game, sell the same share of what the bot bought for you. "
           "It never sells positions you opened yourself."),
-    Field("copy_exclude_regex", "", "str", "Don't copy markets matching (regex)", "CopyBot",
+    Field("copy_follow_exit", True, "bool", "Sell when the copied wallet no longer holds the position", "CopyBot",
+          "Once a minute the bot reads what each copied wallet holds. If a wallet is out of a position you still hold "
+          "and no sale of it was copied (a missed or failed sale, shares merged with the other side, moved or paid out), "
+          "the bot sells yours at the current price. Checked twice, never within 5 minutes of a buy, never in a decided market."),
+    Field("copy_exclude_regex", "", "str", "Don't buy in markets matching (regex)", "CopyBot",
           "For example (?i)up or down to skip 15-minute coin-flip markets."),
     Field("copy_telegram", True, "bool", "Telegram message for every copied trade", "CopyBot"),
     Field("copy_tell_skips", False, "bool", "Also tell me about skipped trades", "CopyBot"),

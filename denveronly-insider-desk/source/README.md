@@ -190,8 +190,18 @@ the whale (that is how quickly trades show up on Polymarket's public feed).
 * **Who is behind a position**: every open position opens (▸) to the copied wallet that entered it: its average
   entry price, size and time, what it has sold, and what the bet has made or lost for it at the current price.
 * **Is the whale still in**: once a minute CopyBot reads what each copied wallet holds. A position the wallet no
-  longer holds is marked "whale is out"; the opened position says how many shares the wallet has now. A whale's sell
-  that reaches the bot late (feed lag, or the bot was off) is still copied, at the current price.
+  longer holds is marked "whale is out"; the opened position says how many shares the wallet has now.
+* **Getting out with the whale**, whatever way it leaves:
+  * a sell is followed however late it shows up, and is tried again if handling it broke (a buy is tried once only);
+  * you are sold down to the share of its stake the whale still has, so a sale that was too small, failed or missed
+    is made up for by the next one;
+  * the whale buying the other side of a market you hold from it counts as the whale selling: yours is sold by the
+    same share instead of both sides being held;
+  * if the wallet no longer holds a position and no sale of it was copied (missed or failed sale, shares merged, moved
+    or paid out), yours is sold at the current price. This needs Polymarket to say so twice, a fresh price, 5 minutes
+    since your last buy there, and an undecided market; switch it off with "Sell when the copied wallet no longer
+    holds the position";
+  * a wallet you remove is still watched for sells until the positions copied from it are closed.
 * **Sells**: when the whale sells part of a position, the bot sells the same share of what *it*
   bought for you. It never touches positions you opened yourself.
 * **Sell by hand**: every open position has a **Sell** button. The first click reads the price again and shows what

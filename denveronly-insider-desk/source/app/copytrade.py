@@ -178,6 +178,9 @@ class LiveTrader:
         return self._result(r, "BUY")
 
     async def sell(self, token_id: str, shares: float, min_price: float, ref_price: float) -> dict[str, Any]:
+        shares = math.floor(shares * 100 + 1e-6) / 100   # rounded down: 2.857 held must not become an order for 2.86
+        if shares < 0.01:
+            return {"ok": False, "error": "not_filled: less than 0.01 shares to sell"}
         r = await self.c.place_market_order(token_id=token_id, side="SELL", shares=f"{shares:.2f}",
                                             min_price=f"{min_price:.3f}", order_type="FAK")
         return self._result(r, "SELL")
@@ -248,21 +251,36 @@ def _market(cond: str, **more: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     return {"condition": cond, **more}, {"market": cond, **more}
 
 
-async def open_positions(wallet: str, cond: str | None = None) -> tuple[dict[str, tuple[float, float | None]], bool]:
+async def _v2_rows(path: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """One extra question to the v2 Data API only (never switches the API generation the app uses)."""
+    return unwrap((await net.get(str(config.get("polymarket_api")).rstrip("/") + path, params=params, retries=1)).json())
+
+
+async def open_positions(wallet: str, cond: str | None = None, check: bool = False) -> tuple[dict[str, tuple[float, float | None]], bool]:
     """What a wallet holds now: {token id: (shares, average entry price)}, and whether that list is complete.
-    Only a complete list can say that the wallet holds none of something."""
+    Only a complete list can say that the wallet holds none of something.
+    check: for a decision that sells. Raises if the answer may not be the whole truth about this market."""
     v2: dict[str, Any] = {"user": wallet, "status": "OPEN", "limit": 1000}
     v1: dict[str, Any] = {"user": wallet, "limit": 500, "sizeThreshold": 0.1}
     if cond:
         v2["condition"], v1["market"] = cond, cond
     rows = await _api("/v2/positions", "/positions", v2, v1_params=v1)
-    page = 1000 if db.kv_get("polymarket_gen", "v2") == "v2" else 500
+    # A full page, or a round number the server may have cut the list to, can be hiding more.
+    complete = len(rows) < 500 and len(rows) not in (50, 100, 200)
+    if cond and db.kv_get("polymarket_gen", "v2") == "v2":
+        try:   # shares that can be merged with the other side may be listed under their own status
+            rows = rows + await _v2_rows("/v2/positions", {**v2, "status": "MERGEABLE"})
+        except Exception:
+            if check:
+                raise
+    if cond and check and any(str(_pick(r, "condition_id", "conditionId", default=cond)).lower() != cond.lower() for r in rows):
+        raise ValueError("the market filter was not applied")   # then a missing row proves nothing
     out: dict[str, tuple[float, float | None]] = {}
     for r in rows:
         tok = str(_pick(r, "token_id", "asset", "asset_id", default=""))
         if tok:
             out[tok] = (_f(_pick(r, "current_size", "size")), _f(_pick(r, "avg_price", "avgPrice")) or None)
-    return out, len(rows) < page
+    return out, complete
 
 
 async def whale_left(wallet: str, t: dict[str, Any]) -> float | None:
@@ -289,7 +307,7 @@ def merge(trades: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         size = sum(t["size"] for t in g)
         usd = sum(t["usd"] for t in g)
-        out.append({**g[-1], "uid": g[0]["uid"] + f"+{len(g) - 1}", "size": size, "usd": usd,
+        out.append({**g[-1], "uid": g[0]["uid"] + f"+{len(g) - 1}", "uids": [t["uid"] for t in g], "size": size, "usd": usd,
                     "price": round(usd / size, 4) if size else g[-1]["price"], "fills": len(g)})
     return sorted(out, key=lambda t: t["ts"])
 
@@ -561,7 +579,7 @@ async def refresh_whale_positions(force: bool = False) -> None:
             pos, complete = await asyncio.wait_for(open_positions(wallet), 15)
         except Exception:
             continue   # keep what was known; it goes stale by itself
-        db.kv_set(f"copy_whale_pos:{wallet}", {"ts": db.now(), "complete": complete,
+        db.kv_set(f"copy_whale_pos:{wallet}", {"ts": db.now(), "complete": complete, "n": len(pos),
                                                "pos": {t: [round(pos[t][0], 2), pos[t][1]] for t in toks if t in pos}})
 
 
@@ -593,8 +611,12 @@ async def upkeep(force: bool = False) -> str | None:
         db.log(NAME, f"prices not refreshed: {failed}", "warn")
     try:
         await refresh_whale_positions(force)
+        if config.get("copy_enabled"):
+            await follow_exits(force)
+    except Stopped:
+        raise
     except Exception as e:
-        db.log(NAME, f"whale positions not refreshed: {type(e).__name__}: {e}"[:300], "warn")
+        db.log(NAME, f"whale positions not followed: {type(e).__name__}: {e}"[:300], "warn")
     settled = settle()
     for row in settled:
         db.log(NAME, f"{row['title'][:60]}: {row['reason']}")
@@ -676,7 +698,7 @@ async def _manual_sell(token_id: str, seen_price: float | None) -> dict[str, Any
     t = {"wallet": pos["wallet"], "uid": f"manual:{token_id}:{db.now()}", "side": "SELL", "token_id": token_id,
          "condition_id": pos["condition_id"], "outcome": pos["outcome"], "title": pos["title"], "slug": pos["slug"] or "",
          "event_slug": pos["event_slug"] or "", "usd": 0.0, "price": px, "ts": db.now()}
-    result = await tr.sell(token_id, round(qty, 2) if m == "live" else qty, floor, px)
+    result = await tr.sell(token_id, qty, floor, px)
     if not result.get("ok"):
         row = _record(t, "failed", "sold by you: " + (result.get("error") or "order refused"))
     else:
@@ -785,73 +807,79 @@ async def stop(why: str) -> None:
             pass
 
 
-async def handle(t: dict[str, Any], tr: Trader, whale_name: str) -> dict[str, Any]:
+OWN = ("manual:", "exit:", "settle:")   # ledger rows the bot or you made, not a copied whale trade
+
+
+def _own(uid: Any) -> bool:
+    return str(uid or "").startswith(OWN)
+
+
+def lot(token_id: str, m: str | None = None) -> dict[str, Any]:
+    """The bot's position in one outcome since it was last flat: where it began in the ledger, when the whale's
+    first copied buy was made, how much is held, and what was bought from and sold after which wallet."""
+    m = m or mode()
+    start_id, first_ts, running = 0, None, 0.0
+    bought: dict[str, float] = {}
+    sold: dict[str, float] = {}
+    for r in db.all("SELECT id, side, wallet, shares, whale_uid, whale_ts, ts FROM copy_trades WHERE token_id=? AND mode=? AND "
+                    + DONE + " ORDER BY id", (token_id, m)):
+        w = r["wallet"].lower()
+        if r["side"] == "BUY":
+            if running <= 0.01:
+                start_id, first_ts, running, bought, sold = r["id"], r["whale_ts"] or r["ts"], 0.0, {}, {}
+            running += r["shares"]
+            bought[w] = bought.get(w, 0.0) + r["shares"]
+        else:
+            running -= r["shares"]
+            if not _own(r["whale_uid"]):
+                sold[w] = sold.get(w, 0.0) + r["shares"]
+    return {"start_id": start_id, "first_ts": first_ts, "held": max(0.0, round(running, 6)), "bought": bought, "sold": sold}
+
+
+def _mine(l: dict[str, Any], wallet: str) -> float:
+    """How much of the position belongs to the copy of one wallet."""
+    part = {w: max(0.0, b - l["sold"].get(w, 0.0)) for w, b in l["bought"].items()}
+    total = sum(part.values())
+    return l["held"] * part.get(wallet.lower(), 0.0) / total if total > 0 else 0.0
+
+
+def _whale_moved(token_id: str, wallet: str, side: str, l: dict[str, Any]) -> float:
+    """Shares the whale bought or sold in this outcome since your position began, as far as the bot saw
+    (copied, skipped and failed rows alike)."""
+    total = 0.0
+    for r in db.all("SELECT whale_usd, whale_price, whale_uid, whale_ts FROM copy_trades WHERE token_id=? AND mode=? AND wallet=? AND side=? "
+                    "AND id>=? AND whale_price>0", (token_id, mode(), wallet, side, l["start_id"])):
+        if not _own(r["whale_uid"]) and (r["whale_ts"] or 0) >= (l["first_ts"] or 0):
+            total += (r["whale_usd"] or 0) / r["whale_price"]
+    return total
+
+
+def other_side(t: dict[str, Any]) -> dict[str, Any] | None:
+    """The opposite outcome of the same market, if the bot holds it from this wallet."""
+    for r in db.all("SELECT token_id, MAX(outcome) AS outcome FROM copy_trades WHERE mode=? AND lower(condition_id)=? AND token_id<>? AND "
+                    + DONE + " GROUP BY token_id", (mode(), str(t["condition_id"]).lower(), t["token_id"])):
+        l = lot(r["token_id"])
+        if l["held"] > 0.01 and _mine(l, t["wallet"]) > 0.01:
+            return {"token_id": r["token_id"], "outcome": r["outcome"], "lot": l}
+    return None
+
+
+def _now_price(token_id: str) -> float | None:
+    p = db.one("SELECT price FROM copy_prices WHERE token_id=? AND closed=0", (token_id,))
+    return float(p["price"]) if p and p["price"] is not None else None
+
+
+async def handle(t: dict[str, Any], tr: Trader, whale_name: str, sell_only: bool = False) -> dict[str, Any]:
     """Decide on one new whale trade and act. Returns the row written to copy_trades."""
     age = db.now() - t["ts"]
     late = age > int(config.get("copy_max_age_s"))
-    if late and t["side"] == "BUY":   # a late buy is never chased; a late sell still gets you out (below)
-        return _record(t, "skipped", f"too late: the whale traded {age // 60} min {age % 60} s ago")
-    slip = float(config.get("copy_slippage"))
-    pattern = str(config.get("copy_exclude_regex")).strip()
-    try:
-        if pattern and re.search(pattern, t["title"] or ""):
-            return _record(t, "skipped", "market matches the ignore pattern")
-    except re.error:
-        pass
-
     if t["side"] == "BUY":
-        if is_blocked(t["condition_id"]):
-            return _record(t, "skipped", "you sold this market by hand, so CopyBot does not buy it again")
-        if t["usd"] < float(config.get("copy_min_whale_usd")):
-            return _record(t, "skipped", f"whale bet {brief.money(t['usd'])} is under the minimum to copy")
-        if t["price"] > float(config.get("copy_max_price")):
-            return _record(t, "skipped", f"price {t['price'] * 100:.0f}¢ is above the {float(config.get('copy_max_price')) * 100:.0f}¢ cap")
-        max_days = int(config.get("copy_max_days"))
-        if max_days > 0:
-            end = await market_end(t["condition_id"])
-            if end and end - db.now() > max_days * 86400:
-                when = datetime.fromtimestamp(end, timezone.utc).strftime("%-d %b %Y")
-                return _record(t, "skipped", f"market ends in {(end - db.now()) // 86400} days ({when}), over your "
-                                             f"{max_days}-day limit")
-        usd = min(size_usd(t["usd"]), float(config.get("copy_max_bet_usd")))
-        left = float(config.get("copy_daily_usd")) - spent_today()
-        if left < MIN_ORDER_USD:
-            return _record(t, "skipped", "daily limit reached")
-        usd = math.floor(min(usd, left))
-        cash = portfolio()["cash"]   # dry run: the pretend balance; live: Polymarket cash as last read (None = unknown)
-        if cash is not None and cash < usd:
-            if cash < MIN_ORDER_USD:
-                return _record(t, "skipped", f"not enough {'dry-run ' if mode() == 'dry' else ''}balance: {brief.money(cash)} left")
-            usd = math.floor(cash)
-        result = await tr.buy(t["token_id"], usd, min(0.99, t["price"] + slip), t["price"])
+        result = await _buy(t, tr, age, late, sell_only)
     else:
-        if not config.get("copy_sells"):
-            return _record(t, "skipped", "copying sells is off")
-        mine = held_shares(t["token_id"])
-        if mode() == "live":
-            real = await tr.shares(t["token_id"])
-            if real is not None:
-                mine = min(mine, real)
-        if mine <= 0:
-            return _record(t, "skipped", "you hold none of this from the bot")
-        left_after = await whale_left(t["wallet"], t)
-        frac = 1.0 if left_after is None else t["size"] / max(t["size"] + left_after, 1e-9)
-        qty = mine if frac >= 0.95 else round(mine * frac, 2)
-        if qty * t["price"] < MIN_ORDER_USD:
-            if frac >= 0.5 or mine * t["price"] < MIN_ORDER_USD:
-                qty = mine  # too small to split: follow the whale's direction with all of it
-            else:
-                return _record(t, "skipped", f"whale sold {frac:.0%}; your share of that is under $1")
-        ref = t["price"]
-        if late:   # the whale's price is old news: sell at what the market pays now
-            now_px = db.one("SELECT price FROM copy_prices WHERE token_id=? AND closed=0", (t["token_id"],))
-            if now_px and now_px["price"] is not None:
-                ref = float(now_px["price"])
-        result = await tr.sell(t["token_id"], qty, max(0.01, min(t["price"], ref) - slip), ref)
-        if result.get("ok"):
-            result["reason"] = f"whale sold {frac:.0%} of their position" + (
-                f"; seen {age // 60} min late, sold at the current price" if late else "")
-
+        result = await _sell(t, tr, age, late)
+    if "skip" in result:
+        return _record(result.get("as", t), "skipped", result["skip"])
+    t = result.pop("as", t)   # a buy of the other side is booked as a sale of yours
     if not result.get("ok"):
         row = _record(t, "failed", result.get("error") or "order refused")
         if "not_filled" not in row["reason"] and "unmatched" not in row["reason"]:
@@ -869,15 +897,283 @@ async def handle(t: dict[str, Any], tr: Trader, whale_name: str) -> dict[str, An
     return row
 
 
+async def _buy(t: dict[str, Any], tr: Trader, age: int, late: bool, sell_only: bool) -> dict[str, Any]:
+    slip = float(config.get("copy_slippage"))
+    # The whale buying the other side of a market you hold from it is the whale getting out: the two sides
+    # cancel. Sell yours by the same share instead of holding both (which also could be refused as too expensive).
+    opp = other_side(t) if config.get("copy_sells") else None
+    if opp:
+        hedge = await _hedge(t, tr, opp, age, late, slip)
+        if hedge is not None:
+            return hedge
+    if sell_only:
+        return {"skip": "this wallet was removed from CopyBot: only its sells are still followed"}
+    if late:   # a late buy is never chased
+        return {"skip": f"too late: the whale traded {age // 60} min {age % 60} s ago"}
+    pattern = str(config.get("copy_exclude_regex")).strip()
+    try:
+        if pattern and re.search(pattern, t["title"] or ""):
+            return {"skip": "market matches the ignore pattern"}
+    except re.error:
+        pass
+    if is_blocked(t["condition_id"]):
+        return {"skip": "you sold this market by hand, so CopyBot does not buy it again"}
+    if t["usd"] < float(config.get("copy_min_whale_usd")):
+        return {"skip": f"whale bet {brief.money(t['usd'])} is under the minimum to copy"}
+    if t["price"] > float(config.get("copy_max_price")):
+        return {"skip": f"price {t['price'] * 100:.0f}¢ is above the {float(config.get('copy_max_price')) * 100:.0f}¢ cap"}
+    max_days = int(config.get("copy_max_days"))
+    if max_days > 0:
+        end = await market_end(t["condition_id"])
+        if end and end - db.now() > max_days * 86400:
+            when = datetime.fromtimestamp(end, timezone.utc).strftime("%-d %b %Y")
+            return {"skip": f"market ends in {(end - db.now()) // 86400} days ({when}), over your {max_days}-day limit"}
+    usd = min(size_usd(t["usd"]), float(config.get("copy_max_bet_usd")))
+    left = float(config.get("copy_daily_usd")) - spent_today()
+    if left < MIN_ORDER_USD:
+        return {"skip": "daily limit reached"}
+    usd = math.floor(min(usd, left))
+    cash = portfolio()["cash"]   # dry run: the pretend balance; live: Polymarket cash as last read (None = unknown)
+    if cash is not None and cash < usd:
+        if cash < MIN_ORDER_USD:
+            return {"skip": f"not enough {'dry-run ' if mode() == 'dry' else ''}balance: {brief.money(cash)} left"}
+        usd = math.floor(cash)
+    return await tr.buy(t["token_id"], usd, min(0.99, t["price"] + slip), t["price"])
+
+
+async def _hedge(t: dict[str, Any], tr: Trader, opp: dict[str, Any], age: int, late: bool, slip: float) -> dict[str, Any] | None:
+    """The whale bought the other side of a market you hold: sell the matching share of your side.
+    None = could not tell how much of its position that covers, so the buy is treated like any other."""
+    try:
+        pos, complete = await open_positions(t["wallet"], str(t["condition_id"]))
+    except Exception:
+        return None
+    theirs = pos.get(opp["token_id"], (0.0, None))[0] if opp["token_id"] in pos or complete else None
+    if theirs is None:
+        return None
+    frac = 1.0 if theirs <= 0 else min(1.0, t["size"] / theirs)
+    mine = min(opp["lot"]["held"], _mine(opp["lot"], t["wallet"]))
+    if mode() == "live":
+        real = await tr.shares(opp["token_id"])
+        if real is not None:
+            mine = min(mine, real)
+    if mine <= 0.01:
+        return None
+    ref = _now_price(opp["token_id"]) if late or t["price"] >= 1 else None
+    ref = ref if ref is not None else max(0.01, round(1 - t["price"], 4))   # the two sides of a market add up to $1
+    qty = mine if frac >= 0.95 else round(mine * frac, 2)
+    if qty * ref < MIN_ORDER_USD:
+        if frac >= 0.5 or mine * ref < MIN_ORDER_USD:
+            qty = mine
+        else:
+            return None   # too small a cover to act on
+    sale = {**t, "uid": t["uid"] + ":cover", "side": "SELL", "token_id": opp["token_id"], "outcome": opp["outcome"],
+            "price": ref, "usd": t["size"] * ref}
+    result = await tr.sell(opp["token_id"], qty, max(0.01, ref - slip), ref)
+    result["as"] = sale
+    if result.get("ok"):
+        result["reason"] = (f"whale bought the other side ({t['outcome']}), covering {frac:.0%} of its position: "
+                            "sold your side by the same share instead of holding both")
+    return result
+
+
+async def _sell(t: dict[str, Any], tr: Trader, age: int, late: bool) -> dict[str, Any]:
+    slip = float(config.get("copy_slippage"))
+    if not config.get("copy_sells"):
+        return {"skip": "copying sells is off"}
+    l = lot(t["token_id"])
+    held = l["held"]
+    if mode() == "live":
+        real = await tr.shares(t["token_id"])
+        if real is not None:
+            held = min(held, real)
+    if held <= 0.01:
+        return {"skip": "you hold none of this from the bot"}
+    if l["first_ts"] and t["ts"] < l["first_ts"]:
+        return {"skip": "the whale made this sale before your position was opened"}
+    mine = min(held, _mine(l, t["wallet"]))
+    if mine <= 0.01:
+        return {"skip": "your position here was copied from another wallet, not this one"}
+    left_after = await whale_left(t["wallet"], t)
+    # Sell down to the share of its stake the whale still has, counting every sale of it seen since your
+    # position began. A sale that was too small, failed or came late is made up for by the next one.
+    sold = _whale_moved(t["token_id"], t["wallet"], "SELL", l) + t["size"]
+    if left_after is None:   # Polymarket did not say what the whale still holds: go by the buys the bot saw
+        seen = _whale_moved(t["token_id"], t["wallet"], "BUY", l)
+        left_after_est = max(0.0, seen - sold)
+        remain = left_after_est / (left_after_est + sold) if seen > 0 else 0.0
+        frac = 1.0 if seen <= 0 else min(1.0, t["size"] / max(left_after_est + t["size"], 1e-9))
+    else:
+        remain = left_after / max(left_after + sold, 1e-9)
+        frac = t["size"] / max(t["size"] + left_after, 1e-9)
+    target = l["bought"].get(t["wallet"].lower(), 0.0) * remain
+    qty = mine if frac >= 0.95 or remain <= 0.05 else min(mine, round(max(0.0, mine - target), 2))
+    if qty <= 0.01:
+        return {"skip": f"whale sold {frac:.0%}; your share of that was already sold"}
+    ref = t["price"]
+    if late:   # the whale's price is old news: sell at what the market pays now
+        ref = _now_price(t["token_id"]) or ref
+    if qty * ref < MIN_ORDER_USD:
+        if remain <= 0.5 or mine * ref < MIN_ORDER_USD or (mine - qty) * ref < MIN_ORDER_USD:
+            qty = mine  # too small to split: follow the whale's direction with all of it
+        else:
+            return {"skip": f"whale sold {frac:.0%}; your share of that is under $1, so it goes with the whale's next sale"}
+    result = await tr.sell(t["token_id"], qty, max(0.01, min(t["price"], ref) - slip), ref)
+    if result.get("ok"):
+        result["reason"] = f"whale sold {frac:.0%} of their position" + (
+            f"; seen {age // 60} min late, sold at the current price" if late else "")
+    return result
+
+
+# --- following a whale out when no sale was seen ------------------------------------------------
+
+EXIT_GRACE = 300     # after a copied buy, Polymarket's list of the whale's positions may not show it yet
+EXIT_CONFIRM = 45    # the whale must be seen out twice, at least this far apart
+EXIT_TRIES = 5       # sell attempts per position before it is left to you
+EXIT_EVERY = 30      # how often positions are checked for a whale that left
+
+
+_proven: dict[str, int] = {}   # wallet -> when the one-market question was last shown to work for it
+
+
+async def _question_works(wallet: str, seen: dict[str, Any]) -> bool:
+    """Ask about a market where the wallet is known to hold an outcome you hold too. Only if that comes back
+    right can an empty answer about another market be believed. Remembered for ten minutes."""
+    if db.now() - _proven.get(wallet, 0) < 600:
+        return True
+    for tok, row in (seen.get("pos") or {}).items():
+        if not row or row[0] < 0.1:
+            continue
+        c = db.one("SELECT MAX(condition_id) AS cond FROM copy_trades WHERE token_id=?", (tok,))
+        if not c or not c["cond"]:
+            continue
+        here, _ = await asyncio.wait_for(open_positions(wallet, str(c["cond"]), check=True), 15)
+        if here.get(tok, (0.0, None))[0] >= 0.1:
+            _proven[wallet] = db.now()
+            return True
+        return False
+    return False   # nothing to test it with
+
+
+async def _whale_gone(wallet: str, cond: str, token_id: str) -> bool | None:
+    """True = Polymarket shows that the wallet holds none of this outcome. None = cannot be told for sure.
+    Needs three things: the last regular look at everything the wallet holds listed other positions but not
+    this one (an empty list may be a hiccup); the question about one market is shown to work for this wallet;
+    and a fresh question about this market agrees."""
+    seen = db.kv_get(f"copy_whale_pos:{wallet}")
+    if not isinstance(seen, dict) or db.now() - int(seen.get("ts") or 0) > 2 * WHALE_POS_EVERY or not seen.get("n"):
+        return None
+    row = (seen.get("pos") or {}).get(token_id)
+    if row and row[0] >= 0.1:
+        return False
+    try:
+        if not await _question_works(wallet, seen):
+            return None
+        here, _ = await asyncio.wait_for(open_positions(wallet, cond, check=True), 15)
+    except Exception:
+        return None
+    return here.get(token_id, (0.0, None))[0] < 0.1
+
+
+async def follow_exits(force: bool = False) -> list[dict[str, Any]]:
+    """Positions the copied wallet no longer holds, though no sale of it was copied (a sale the feed never
+    showed or that failed, shares merged with the other side, moved or paid out): sell them at the current price."""
+    if not config.get("copy_sells") or not config.get("copy_follow_exit"):
+        return []
+    if not force and db.now() - int(db.kv_get("copy_exit_ts", 0)) < EXIT_EVERY:
+        return []
+    db.kv_set("copy_exit_ts", db.now())
+    m, out, tr, asked = mode(), [], None, 0
+    for x in portfolio(m)["held"]:
+        tok, key = x["token_id"], f"copy_exit:{x['token_id']}"
+        seen = db.kv_get(key) or {}
+        tries = int(seen.get("tries") or 0)
+        row = db.one("SELECT MAX(ts) AS ts, MAX(condition_id) AS cond FROM copy_trades WHERE token_id=? AND mode=? AND side='BUY' AND " + DONE, (tok, m))
+        closed = db.one("SELECT closed FROM copy_prices WHERE token_id=?", (tok,))
+        if (not x["whales"] or not x["priced"] or db.now() - int(x["price_ts"] or 0) > 120   # no fresh price: nothing to sell at
+                or not 0.02 < x["price"] < 0.98 or (closed and closed["closed"])   # decided markets settle by themselves
+                or any(w["state"] == "in" for w in x["whales"]) or db.now() - int(row["ts"] or 0) < EXIT_GRACE or tries >= EXIT_TRIES or asked >= 10):
+            if seen.get("ts") and any(w["state"] == "in" for w in x["whales"]):
+                db.kv_set(key, {})   # the whale is in after all: forget the sighting
+            continue
+        asked += 1
+        gone = [await _whale_gone(w["wallet"], str(row["cond"]), tok) for w in x["whales"]]
+        if not all(g is True for g in gone):
+            if seen.get("ts") and any(g is False for g in gone):
+                db.kv_set(key, {})
+            continue
+        if not seen.get("ts"):
+            db.kv_set(key, {"ts": db.now(), "tries": 0})   # first sighting: look once more before acting
+            continue
+        if db.now() - int(seen["ts"]) < EXIT_CONFIRM:
+            continue
+        tr = tr or await trader()
+        qty = lot(tok, m)["held"]
+        if m == "live":
+            real = await tr.shares(tok)
+            if real is not None:
+                qty = min(qty, real)
+        if qty <= 0.01:
+            continue
+        px = x["price"]
+        t = {"wallet": x["whales"][0]["wallet"], "uid": f"exit:{tok}:{db.now()}", "side": "SELL", "token_id": tok, "condition_id": row["cond"],
+             "outcome": x["outcome"], "title": x["title"], "slug": "", "event_slug": x["url"].rsplit("/", 1)[-1] if x["url"] else "",
+             "usd": 0.0, "price": px, "ts": db.now()}
+        who = ", ".join(w["name"] for w in x["whales"])
+        result = await tr.sell(tok, qty, max(0.01, px - float(config.get("copy_slippage"))), px)
+        if result.get("ok"):
+            if m == "live" and live_cash() is not None:
+                db.kv_set("copy_live_cash", {"usd": round(live_cash() + float(result.get("usd") or 0), 2), "ts": db.now()})
+            sold = _record(t, "dry" if m == "dry" else "filled", f"{who} no longer holds this and no sale of it was copied "
+                           "(a missed or failed sale, or the shares were merged, moved or paid out): sold at the current price", result)
+            db.kv_set(key, {})
+            snapshot(force=True)
+        else:
+            sold = _record(t, "failed", f"{who} no longer holds this; selling yours failed: " + (result.get("error") or "order refused"))
+            db.kv_set(key, {"ts": seen["ts"], "tries": tries + 1})
+        out.append(sold)
+        db.log(NAME, f"{sold['status']}: SELL {sold['title'][:60]} ({sold['reason']})", "error" if sold["status"] == "failed" else "info")
+        if config.get("copy_telegram") and brief.configured():
+            try:
+                await brief.send_html(card(sold, who), ("Open market", _url(t)))
+            except Exception as e:
+                db.log(NAME, f"Telegram alert not delivered: {e}", "warn")
+    return out
+
+
+_retries: dict[str, int] = {}   # sells whose handling broke, by trade id: tried again at the next look, a few times
+
+
+def unwinding() -> list[tuple[str, str]]:
+    """Wallets you removed from CopyBot while the bot still holds positions copied from them: their sells are
+    still followed (their buys are not), or those positions would be held until the market ends."""
+    follow, who = {w for _, w in follow_list()}, names()
+    return [(db.kv_get(f"copy_name:{w}") or who.get(w, w[:8]), w) for w in _open_by_wallet(mode()) if w not in follow]
+
+
 async def run_once() -> str | None:
-    await upkeep()
     follow = follow_list()
-    if not follow:
-        return "waiting: add a wallet to copy in Settings > CopyBot"
+    gone = unwinding()
+    try:
+        if not follow and not gone:
+            return "waiting: add a wallet to copy in Settings > CopyBot"
+        return await _copy(follow, gone)
+    finally:
+        await upkeep()   # after the trades: reading prices must never make a copy late
+
+
+async def _copy(follow: list[tuple[str, str]], gone: list[tuple[str, str]]) -> str:
     tr: Trader | None = None
-    done = 0
-    for name, wallet in follow:
-        trades = await whale_trades(wallet)
+    done, down = 0, []
+    max_age = int(config.get("copy_max_age_s"))
+    for name, wallet, sell_only in [(n, w, False) for n, w in follow] + [(n, w, True) for n, w in gone]:
+        try:
+            trades = await whale_trades(wallet)
+        except net.Blocked:
+            raise
+        except Exception as e:   # one wallet's feed failing must not stop the others
+            down.append(f"{name}: {type(e).__name__}: {e}"[:200])
+            continue
         base_key = f"copy_baseline:{wallet}"
         if not db.kv_get(base_key):
             # First look at this wallet: everything it did before now is history, not something to copy.
@@ -888,33 +1184,62 @@ async def run_once() -> str | None:
             continue
         late, fresh = 0, []
         for t in trades:
-            if not db.mark_seen("copy", t["uid"]):
+            if db.is_seen("copy", t["uid"]):
                 continue
-            if db.now() - t["ts"] > int(config.get("copy_max_age_s")):
-                if t["side"] == "SELL" and config.get("copy_sells") and held_shares(t["token_id"]) > 0.01:
-                    fresh.append(t)   # the whale got out while the feed lagged or the bot was off: still follow it out
-                else:
+            old = db.now() - t["ts"] > max_age
+            if t["side"] == "BUY":
+                db.mark_seen("copy", t["uid"])   # a buy is tried once and never again, whatever happens next
+                if config.get("copy_sells") and other_side(t):
+                    fresh.append(t)   # buying the other side of what you hold is the whale getting out, however late
+                elif sell_only:
+                    continue
+                elif old:
                     late += 1  # made while copying was off or the feed lagged: never chase it
-                continue
-            fresh.append(t)
+                else:
+                    fresh.append(t)
+            elif config.get("copy_sells") and held_shares(t["token_id"]) > 0.01:
+                fresh.append(t)   # a sell of what you hold is followed however late, and until it has been dealt with
+            elif old:
+                db.mark_seen("copy", t["uid"])
+            else:
+                fresh.append(t)   # nothing to sell: written down as skipped, so the list says why
         if fresh:   # game start times, for the "mid-game" mark and the end-date limit (one request, remembered)
             try:
                 await asyncio.wait_for(whales._lookup_times(sorted({str(t["condition_id"]).lower() for t in fresh})), 8)
             except Exception:
                 pass
         for t in merge(fresh):
-            if tr is None:
-                tr = await trader()
-            row = await handle(t, tr, name)
+            uids = t.get("uids") or [t["uid"]]
+            try:
+                if tr is None:
+                    tr = await trader()
+                row = await handle(t, tr, name, sell_only)
+            except Stopped:
+                raise
+            except Exception as e:
+                why = f"{type(e).__name__}: {e}"[:200]
+                tries = _retries[uids[0]] = _retries.get(uids[0], 0) + 1
+                if t["side"] == "SELL" and tries < 5 and not all(db.is_seen("copy", u) for u in uids):
+                    db.log(NAME, f"SELL {t['title'][:60]} could not be handled ({why}): trying again at the next look", "warn")
+                    continue
+                row = _record(t, "failed", why)
+            for u in uids:
+                db.mark_seen("copy", u)
+            _retries.pop(uids[0], None)
             done += 1
             if row["status"] != "skipped" or config.get("copy_tell_skips"):
                 await _tell(row, t, name)
             db.log(NAME, f"{row['status']}: {row['side']} {row['title'][:60]} ({row['reason'] or brief.money(row['usd'])})",
                    "error" if row["status"] == "failed" else "info")
         if late:
-            db.log(NAME, f"{name}: {late} trade(s) older than {config.get('copy_max_age_s')} s not copied", "warn")
+            db.log(NAME, f"{name}: {late} trade(s) older than {max_age} s not copied", "warn")
+    for line in down:
+        db.log(NAME, f"trade feed not read for {line}", "warn")
+    if down and len(down) == len(follow) + len(gone):
+        raise RuntimeError("Polymarket's trade feed could not be read: " + down[0])
     spent = spent_today()
-    return f"{mode()} · {len(follow)} wallet(s) · {done} new trade(s) · spent {brief.money(spent)} today"
+    return (f"{mode()} · {len(follow)} wallet(s) · {done} new trade(s) · spent {brief.money(spent)} today"
+            + (f" · {len(down)} wallet feed(s) not read" if down else ""))
 
 
 # --- dashboard --------------------------------------------------------------------------------
@@ -1099,6 +1424,7 @@ def view(limit: int = 50) -> dict[str, Any]:
             "pct": float(config.get("copy_pct")), "fixed_usd": float(config.get("copy_fixed_usd")),
             "fail_streak": _fails(), "trades": rows, "held": held, "portfolio": p, "history": history(m),
             "dry_balance": float(config.get("copy_dry_balance")),
+            "unwinding": [{"name": n, "wallet": w, "open": len(_open_by_wallet(m).get(w, ()))} for n, w in unwinding()],
             "blocked": blocked(), "interval_s": int(config.get("copy_interval_s")), "price_interval_s": int(config.get("copy_price_interval_s"))}
 
 
@@ -1112,6 +1438,9 @@ def add_wallet(wallet: str, name: str = "") -> list[tuple[str, str]]:
 
 
 def remove_wallet(wallet: str) -> list[tuple[str, str]]:
+    for n, w in follow_list():
+        if w == wallet.lower():
+            db.kv_set(f"copy_name:{w}", n)   # its sells are still followed while positions copied from it are open
     cur = [(n, w) for n, w in follow_list() if w != wallet.lower()]
     config.set_many({"copy_wallets": ", ".join(f"{n}={w}" for n, w in cur)})
     return cur

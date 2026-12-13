@@ -1056,6 +1056,9 @@ function renderCopy(d) {
       open ? walletResults(w, d.mode) : "");
   }))
     : h("p", { class: "muted", style: "margin:0" }, "No wallet yet. Paste an address below, or open a wallet (Polymarket tab, 🔎 Wallets) and press “Copy this wallet”."));
+  if (d.unwinding && d.unwinding.length) $("copy-wallets").append(h("p", { class: "muted", style: "margin:8px 0 0;font-size:12px" },
+    "Removed, but still watched for sells until the positions copied from them are closed: "
+    + d.unwinding.map((w) => `${w.name} (${w.open} position${w.open === 1 ? "" : "s"})`).join(", ") + "."));
   if (!d.enabled && d.wallets.length) $("copy-wallets").prepend(h("p", { style: "margin:0 0 8px;font-size:12px;color:var(--warning)" },
     "CopyBot is off, so these wallets are not being copied yet. Turn it on in ", h("a", { href: "#", onclick: (e) => { e.preventDefault(); openSettings("CopyBot"); } }, "CopyBot settings"), "."));
   const pt = d.portfolio.checked_ts;
@@ -1091,7 +1094,7 @@ function renderCopy(d) {
   }
   $("copy-hint").textContent = "Buys and sells are read from Polymarket's public trade feed every " + d.interval_s + " seconds and copied with a market order "
     + "that never pays more than the whale's price plus your slippage setting; whatever can't fill is cancelled. Sells copy the same share "
-    + "the whale sold, and only of what the bot bought. Balance = cash plus open bets at their current Polymarket price, re-read every " + d.price_interval_s + " seconds while CopyBot is on or this tab is open; "
+    + "the whale sold, and only of what the bot bought; a sell is followed even when it shows up late. If a wallet no longer holds a position and no sale was copied, the bot sells yours too (Settings > CopyBot). Balance = cash plus open bets at their current Polymarket price, re-read every " + d.price_interval_s + " seconds while CopyBot is on or this tab is open; "
     + "a market that ends pays $1 a share or nothing. Dry run fills at the whale's price, so real results will be a little worse. Polymarket is blocked by Ukrainian internet providers since January 2026: press Test connection before going live.";
 }
 const heldOpen = new Set(), heldDetails = new Map();   // positions the person opened, and the whales read for them

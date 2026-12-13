@@ -52,7 +52,7 @@ DESKS = [
     Desk("rank", "Wallet Ranker", "Win rate, ROI and copy profit of every followed Polymarket wallet (Polymarket tab)",
          wallets.rank_run_once, lambda: config.get("rank_interval_s"), lambda: config.get("rank_enabled"), timeout=1800),
     Desk("copy", "CopyBot", "Copies the buys and sells of the wallets you chose (Settings > CopyBot)",
-         copytrade.run_once, lambda: config.get("copy_interval_s"), lambda: config.get("copy_enabled"), timeout=120),
+         copytrade.run_once, lambda: config.get("copy_interval_s"), lambda: config.get("copy_enabled"), timeout=300),
     Desk("convergence", "Convergence", "Scores every survivor out of 100; Claude makes the judgement calls",
          convergence.run_once, lambda: 20, timeout=1800),
     Desk("brief", "Brief", "Five-line Telegram alerts and the daily digest", brief.run_once, lambda: 60),
