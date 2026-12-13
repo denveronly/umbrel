@@ -244,6 +244,38 @@ legend { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; colo
 #msg.err { color: var(--critical); font-weight: 600; font-size: 13px; }
 #msg.ok { color: var(--good-glow); font-weight: 600; }
 
+/* --- wallet profile: a side sheet like settings ------------------------------------- */
+#wallet { width: min(700px, 100vw); }
+.wsheet { display: flex; flex-direction: column; height: 100%; }
+#w-form { flex-direction: row; height: auto; flex: none; }
+.wsheet .top input { flex: 1; min-width: 180px; background: var(--page); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; }
+.wsheet .body { padding: 6px 18px 28px; overflow: auto; flex: 1; }
+.chip { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); background: var(--surface-2); border-radius: 999px;
+  padding: 1px 10px; font-size: 13px; margin: 2px 4px 2px 0; cursor: pointer; color: var(--text-primary); }
+.chip:hover { border-color: var(--accent); background: rgba(51,140,237,.12); }
+.chip small { color: var(--text-secondary); font-size: 11px; }
+.wlist { display: grid; gap: 4px; }
+.wrow { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; text-align: left; align-items: center; }
+.wrow .wn { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.whead { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 14px 0 12px; }
+.whead .nm { font-size: 22px; font-weight: 650; letter-spacing: -0.015em; overflow-wrap: anywhere; }
+.whead .addr { font: 12px var(--mono); color: var(--text-secondary); }
+#wallet .strip .value { font-size: 24px; }
+.cats { display: grid; grid-template-columns: minmax(110px, 1.2fr) 44px 1.6fr 52px 80px; gap: 6px 10px; align-items: center; font-size: 13px; }
+.cats .hd { font-size: 11px; color: var(--text-faint); text-transform: uppercase; letter-spacing: .05em; }
+.cats .focus { color: var(--warning); font-weight: 600; }
+.cats .wb { height: 8px; border-radius: 4px; background: rgba(235,98,99,.35); overflow: hidden; }
+.cats .wb div { height: 100%; background: var(--good); }
+.cats .r { text-align: right; font-variant-numeric: tabular-nums; }
+.form { display: flex; gap: 3px; flex-wrap: wrap; }
+.form span { width: 16px; height: 16px; border-radius: 3px; font-size: 10px; font-weight: 700; display: grid; place-items: center; color: #0c0e11; }
+.form .W { background: var(--good-glow); } .form .L { background: var(--critical); } .form .x { background: #4d5562; }
+table.bets { width: 100%; border-collapse: collapse; font-size: 12px; }
+table.bets td, table.bets th { padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.bets th { font-weight: 500; color: var(--text-faint); text-align: left; }
+table.bets td.r, table.bets th.r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+table.bets a { text-decoration: none; } table.bets a:hover { text-decoration: underline; }
+
 @media (max-width: 900px) {
   .pulse { display: none; }
   .split { grid-template-columns: 1fr; } .resizer { display: none; }
@@ -275,6 +307,7 @@ legend { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; colo
   </nav>
   <span class="grow"></span>
   <div class="pulse" id="pulse"></div>
+  <button class="ghost" id="open-wallet" title="Look up a Polymarket wallet: win rate, profit, by kind of market" style="font-size:13px">🔎 Wallets</button>
   <button class="gear ghost" id="open-settings" title="Settings" aria-label="Settings">
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
   </button>
@@ -338,6 +371,18 @@ legend { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; colo
       <button type="button" class="primary" id="save">Save</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="wallet" aria-label="Wallet track record">
+  <div class="wsheet">
+    <form class="top" id="w-form">
+      <input id="w-q" type="search" placeholder="Polymarket wallet: 0x… address or name" aria-label="Wallet address or name" autocomplete="off">
+      <button type="submit">Find</button>
+      <button type="button" class="ghost" id="w-list" title="The top wallets the whale desk follows">Followed</button>
+      <button type="button" class="ghost" id="w-close" aria-label="Close">✕</button>
+    </form>
+    <div class="body" id="w-body"></div>
+  </div>
 </dialog>
 
 <script>
@@ -698,6 +743,8 @@ function renderDetail() {
     h("dl", { class: "facts" }, (() => {
       const rows = briefParts(s), when = whenLine(s);
       if (when) rows.splice(rows.findIndex(([k]) => k === "Who") + 1, 0, ["When", when]);
+      const who = s.kind === "whale_cluster" ? whoWallets(s) : null;
+      if (who) { const i = rows.findIndex(([k]) => k === "Who"); if (i >= 0) rows[i] = ["Who", who]; }
       return rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", { class: k === "Why" ? "why" : null }, v)]);
     })()),
     s.liked_before.length ? h("div", { class: "callout lb" }, h("span", { class: "star" }, "★"),
@@ -825,6 +872,125 @@ async function loadSignals() {
 async function loadLiked() { try { renderLiked(await api("/api/liked")); } catch (e) { /* retried */ } }
 async function loadLog() { try { renderLog(await api("/api/events?limit=80")); } catch (e) { /* retried */ } }
 
+// --- wallet profile: who are these whales, and are they actually any good? ----------------------
+const ADDR = /^0x[0-9a-fA-F]{40}$/;
+function money(v) {
+  const a = Math.abs(v || 0);
+  const t = a >= 1e6 ? (a / 1e6).toFixed(2) + "M" : a >= 1e3 ? (a / 1e3).toFixed(a >= 1e5 ? 0 : 1) + "K" : a.toFixed(0);
+  return (v < 0 ? "−$" : "$") + t;
+}
+const signed = (v) => (v > 0 ? "+" : "") + money(v);
+const short = (w) => w.slice(0, 6) + "…" + w.slice(-4);
+const winRate = (t) => (t.win_rate === null || t.win_rate === undefined ? "–" : t.win_rate + "%");
+const tone = (v) => (v > 0 ? "up" : v < 0 ? "down" : null);
+function whoWallets(s) {
+  const f = s.facts || {}, ws = Object.entries(f.wallet_usd || {}), names = f.wallet_names || [];
+  if (!ws.length) return null;
+  return [`${f.wallets} of the followed top wallets within ${f.span_min ?? 0} min: `,
+    ...ws.map(([w, usd], i) => h("button", { type: "button", class: "chip", title: `Track record of ${w} on Polymarket`,
+      onclick: () => openWallet(w, s.title) }, "🔎 " + (names[i] || short(w)), h("small", {}, money(usd))))];
+}
+let walletAbout = "";
+function openWallet(wallet, about) {
+  walletAbout = about || "";
+  if (!$("wallet").open) $("wallet").showModal();
+  if (wallet) loadWallet(wallet); else walletList("");
+}
+async function walletList(q) {
+  $("w-body").replaceChildren(h("p", { class: "muted" }, q ? "Searching…" : "Loading…"));
+  try {
+    const rows = await api("/api/wallets?q=" + encodeURIComponent(q));
+    if (ADDR.test(q.trim())) return loadWallet(q.trim());
+    $("w-body").replaceChildren(h("h3", {}, q ? `Wallets matching “${q}”` : "Top wallets the whale desk follows"),
+      rows.length ? h("div", { class: "wlist" }, rows.map((r) => h("button", { type: "button", class: "wrow", onclick: () => loadWallet(r.wallet) },
+        h("span", { class: "wn" }, (r.followed ? "🐋 " : "") + (r.name || short(r.wallet))), h("span", { class: "muted", style: "font:12px var(--mono)" }, short(r.wallet)),
+        h("span", { class: "muted num", style: "font-size:12px" }, r.followed ? `#${r.rank} · ${signed(r.pnl)}` : ""))))
+        : h("p", { class: "muted" }, q ? "No wallet found by that name. Paste the full 0x… address from Polymarket." : "The whale desk has not loaded the leaderboard yet."));
+  } catch (e) { $("w-body").replaceChildren(h("p", { class: "down" }, "Search failed: " + e.message)); }
+}
+async function loadWallet(wallet, refresh) {
+  $("w-q").value = wallet;
+  $("w-body").replaceChildren(h("p", { class: "muted" }, "Reading this wallet's bets from Polymarket… big wallets take a few seconds."));
+  try { renderWallet(await api(`/api/wallets/${wallet}?about=${encodeURIComponent(walletAbout)}${refresh ? "&refresh=1" : ""}`)); }
+  catch (e) {
+    $("w-body").replaceChildren(h("p", { class: "down" }, "Could not load the wallet: " + e.message),
+      h("button", { type: "button", onclick: () => loadWallet(wallet, true) }, "Try again"));
+  }
+}
+function betRow(b, open) {
+  const url = safeUrl(b.url);
+  return h("tr", {},
+    h("td", { class: "r muted" }, b.ts ? new Date(b.ts * 1000).toLocaleDateString([], { day: "numeric", month: "short" }) : ""),
+    h("td", {}, url ? h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, b.title) : b.title,
+      h("div", { class: "muted" }, `${b.outcome} @ ${Math.round((b.avg_price || 0) * 100)}¢`)),
+    h("td", { class: "r" }, money(b.cost)),
+    open ? h("td", { class: "r" }, money(b.value)) : null,
+    h("td", { class: "r " + (tone(b.pnl) || "") }, signed(b.pnl)));
+}
+function renderWallet(p) {
+  const r = p.resolved, d = p.desk, l30 = p.last_30d;
+  const focus = p.focus ? p.by_category.find((c) => c.category === p.focus) : null;
+  const tiles = [
+    ["Win rate", winRate(r), `${fmt(r.won)} won · ${fmt(r.lost)} lost`, null],
+    ["Profit", signed(r.pnl), r.roi === null ? "" : `ROI ${pct(r.roi)} on ${money(r.cost)} staked`, tone(r.pnl)],
+    ["Resolved bets", fmt(r.n), `average bet ${money(r.avg_bet)}`, null],
+    ["Last 30 days", winRate(l30), `${fmt(l30.n)} bets · ${signed(l30.pnl)}`, null],
+  ];
+  const prof = safeUrl(p.profile_url);
+  $("w-body").replaceChildren(...[
+    h("div", { class: "whead" },
+      h("span", { class: "nm" }, p.name || short(p.wallet)),
+      h("span", { class: "addr" }, p.wallet),
+      p.followed ? h("span", { class: "pill" }, `🐋 followed #${p.followed.rank}`) : null,
+      h("span", { class: "grow" }),
+      prof ? h("a", { class: "btn", href: prof, target: "_blank", rel: "noopener noreferrer", style: "font-size:13px" }, "Polymarket ↗") : null,
+      h("button", { type: "button", style: "font-size:13px", title: "Fetch again from Polymarket", onclick: () => loadWallet(p.wallet, true) }, "↻")),
+    h("div", { class: "strip" }, tiles.map(([label, value, sub, cls]) =>
+      h("div", {}, h("div", { class: "label" }, label), h("div", { class: "value " + (cls || "") }, value), h("div", { class: "sub" }, sub)))),
+    p.focus ? h("div", { class: "callout lb" }, h("span", { class: "star" }, "★"), h("div", {},
+      focus ? [h("strong", {}, `${p.focus_label}: `), `${fmt(focus.n)} resolved bets, ${winRate(focus)} won (${focus.won}–${focus.lost}), `,
+        h("span", { class: tone(focus.pnl) }, signed(focus.pnl)), focus.roi === null ? "" : `, ROI ${pct(focus.roi)}.`,
+        h("div", { class: "muted", style: "font-size:12px" }, "The same kind of market as this signal.")]
+        : [h("strong", {}, `No resolved ${p.focus_label.toLowerCase()} bets. `), "This wallet's record is from other kinds of markets, so it says little about this one."])) : null,
+    h("h3", {}, "By kind of market"),
+    p.by_category.length ? h("div", { class: "cats" },
+      h("span", { class: "hd" }, "Kind"), h("span", { class: "hd r" }, "Bets"), h("span", { class: "hd" }, "Won / lost"), h("span", { class: "hd r" }, "Win"), h("span", { class: "hd r" }, "Profit"),
+      p.by_category.flatMap((c) => {
+        const decided = c.won + c.lost;
+        const bar = h("div", { class: "wb", tabindex: "0" }, h("div", { style: `width:${decided ? (100 * c.won) / decided : 0}%` }));
+        tipFor(bar, c.label, [["Won", fmt(c.won)], ["Lost", fmt(c.lost)], ["Staked", money(c.cost)], ["ROI", c.roi === null ? "–" : pct(c.roi)]]);
+        return [h("span", { class: c.category === p.focus ? "focus" : null }, (c.category === p.focus ? "★ " : "") + c.label),
+          h("span", { class: "r" }, fmt(c.n)), bar, h("span", { class: "r" }, winRate(c)), h("span", { class: "r " + (tone(c.pnl) || "") }, signed(c.pnl))];
+      })) : h("p", { class: "muted" }, "No resolved bets yet."),
+    p.form ? [h("h3", {}, "Form, newest first"), h("div", { class: "form", role: "img", "aria-label": p.form },
+      [...p.form].map((x) => h("span", { class: x === "W" ? "W" : x === "L" ? "L" : "x" }, x === "·" ? "" : x)))] : null,
+    d.signals ? [h("h3", {}, "This desk's signals with this wallet"), h("p", { style: "margin:0 0 6px" },
+      `${fmt(d.signals)} whale clusters · ${d.right} right · ${d.wrong} wrong` + (d.hit_rate === null ? "" : ` · ${d.hit_rate}% hit rate`)),
+      h("ul", { style: "margin:0;padding-left:18px;font-size:12px" }, d.items.map((i) => h("li", {},
+        h("span", { class: "light " + (["right", "wrong", "na"].includes(i.result) ? i.result : "open"), style: "width:8px;height:8px;margin-right:6px" }),
+        `${i.title} · score ${i.score} · ${ago(i.ts)}`)))] : null,
+    p.best || p.worst ? [h("h3", {}, "Biggest win and loss"), h("table", { class: "bets" }, h("tbody", {}, [p.best, p.worst].filter(Boolean).map((b) => betRow(b))))] : null,
+    p.recent.length ? [h("h3", {}, "Latest resolved bets"), h("table", { class: "bets" },
+      h("thead", {}, h("tr", {}, h("th", {}), h("th", {}, "Market"), h("th", { class: "r" }, "Staked"), h("th", { class: "r" }, "Result"))),
+      h("tbody", {}, p.recent.map((b) => betRow(b))))] : null,
+    p.open_bets.length ? [h("h3", {}, `Open bets · ${fmt(p.open.n)} worth ${money(p.open.value)} (${signed(p.open.unrealized)} so far)`), h("table", { class: "bets" },
+      h("thead", {}, h("tr", {}, h("th", {}), h("th", {}, "Market"), h("th", { class: "r" }, "Staked"), h("th", { class: "r" }, "Now"), h("th", { class: "r" }, "P&L"))),
+      h("tbody", {}, p.open_bets.map((b) => betRow(b, true))))] : null,
+    h("p", { class: "hint" }, "Resolved = sold, redeemed, or the market settled (unredeemed losers count as losses). Won = the bet made money. ",
+      "Kinds of market are guessed from the titles. Data: Polymarket Data API, fetched " + ago(p.fetched_ts) + ".",
+      p.truncated ? " This wallet has more bets than the desk reads, so only the latest are counted." : "")].flat().filter(Boolean));
+}
+$("open-wallet").addEventListener("click", () => openWallet(null));
+$("w-close").addEventListener("click", () => $("wallet").close());
+$("w-list").addEventListener("click", () => { walletAbout = ""; $("w-q").value = ""; walletList(""); });
+$("w-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const q = $("w-q").value.trim();
+  walletAbout = "";
+  if (ADDR.test(q)) loadWallet(q); else walletList(q);
+});
+$("wallet").addEventListener("click", (e) => { if (e.target === $("wallet")) $("wallet").close(); });  // click on the backdrop
+
 $("kinds").replaceChildren(...KINDS.map(([k, label]) => h("button", { type: "button", "aria-pressed": String(k === filt.kind), onclick: (e) => {
   filt.kind = k; filt.limit = 60; for (const b of $("kinds").children) b.setAttribute("aria-pressed", String(b === e.currentTarget)); loadSignals(); } }, label)));
 for (const [id, key] of [["f-line", "line"], ["f-liked", "liked"], ["f-noise", "noise"]]) {
@@ -881,6 +1047,10 @@ $("resizer").addEventListener("keydown", (e) => {
 const start = location.hash.slice(1);
 loadOverview().then(loadSignals); loadLiked();
 if (start === "liked" || start === "system") show(start);
+{ // links from the classic page: /wallet#0x…?about=…
+  const m = location.hash.match(/^#(0x[0-9a-fA-F]{40})(?:\?about=(.*))?$/);
+  if (m) openWallet(m[1], m[2] ? decodeURIComponent(m[2]) : "");
+}
 setInterval(() => { if (!document.hidden) loadOverview(); }, 10000);
 setInterval(() => { if (!document.hidden && view === "signals") loadSignals(); }, 20000);
 setInterval(() => { if (!document.hidden) loadLiked(); }, 60000);

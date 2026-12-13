@@ -146,6 +146,21 @@ committee oversees the company. That is the point of the threshold. Lower
 If Claude judges a "purchase" to be noise (for example shares taken in an
 offering) the signal is kept on the dashboard, marked, and never alerted.
 
+## Wallet track record
+
+Every wallet in a whale cluster's **Who** row is a button: it opens that wallet's
+Polymarket track record. **🔎 Wallets** in the top bar looks up any wallet by its
+0x address or Polymarket name, or lists the wallets the Whale Tracker follows.
+
+The record is built from the wallet's public positions (Polymarket Data API) and
+cached for 15 minutes: resolved bets, win rate, profit and ROI, the last 30 days,
+the same split by kind of market (esports, sports, politics, economy, crypto,
+culture; guessed from market titles), the last 20 results, biggest win and loss,
+open bets, and how this desk's own whale signals with the wallet turned out. When
+opened from a signal, the kind of market of that signal is highlighted, so a
+politics whale betting on Counter-Strike stands out. A bet counts as resolved when
+it was sold or redeemed or its market settled; unredeemed losers count as losses.
+
 ## Liked signals
 
 Press **👍 Like** on any signal to mark it positive. Every signal is indexed by who

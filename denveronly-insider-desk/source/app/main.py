@@ -16,7 +16,7 @@ from typing import Any, Awaitable, Callable
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
-from . import __version__, config, db, llm, marks, net, scoring
+from . import __version__, config, db, llm, marks, net, scoring, wallets
 from .bots import brief, chain, congress, convergence, form4, hyper, results, whales
 
 WEB = os.path.join(os.path.dirname(__file__), "web")
@@ -155,6 +155,12 @@ async def index() -> FileResponse:
     return FileResponse(os.path.join(WEB, page), media_type="text/html")
 
 
+@app.get("/wallet")
+async def wallet_page() -> FileResponse:
+    """The signal desk page whatever the UI setting, so the classic page can link to wallet profiles."""
+    return FileResponse(os.path.join(WEB, "index.html"), media_type="text/html")
+
+
 def _desk_view(d: Desk) -> dict[str, Any]:
     row = db.one("SELECT * FROM bot_state WHERE bot=?", (d.name,))
     s = dict(row) if row else {}
@@ -267,6 +273,23 @@ async def like(signal_id: int) -> dict[str, Any]:
 async def unlike(signal_id: int) -> dict[str, Any]:
     marks.unmark(signal_id)
     return {"ok": True, "liked": False}
+
+
+@app.get("/api/wallets")
+async def wallet_search(q: str = "") -> list[dict[str, Any]]:
+    """Followed whale wallets (no query), or wallets matching a name or address."""
+    return await wallets.search(q[:100])
+
+
+@app.get("/api/wallets/{wallet}")
+async def wallet_profile(wallet: str, refresh: bool = False, about: str = "") -> dict[str, Any]:
+    """Track record of one Polymarket wallet: win rate, profit, by kind of market."""
+    if not wallets.is_address(wallet):
+        raise HTTPException(400, "not a wallet address (0x followed by 40 hex characters)")
+    try:
+        return await wallets.profile(wallet, refresh=refresh, about=about[:300])
+    except (net.HttpError, RuntimeError) as e:
+        raise HTTPException(502, f"Polymarket did not answer: {e}") from None
 
 
 @app.get("/api/events")
