@@ -322,9 +322,17 @@ async def wallet_profile(wallet: str, refresh: bool = False, about: str = "") ->
         raise HTTPException(502, f"Polymarket did not answer: {e}") from None
 
 
+_copy_bg: set[asyncio.Task[Any]] = set()
+
+
 @app.get("/api/copy")
 async def copy_view(limit: int = 50) -> dict[str, Any]:
     """Auto-copy: on/off, mode, followed wallets, today's spend, positions it holds, latest copied trades."""
+    if not config.get("copy_enabled") and not os.environ.get("DESK_NO_BOTS"):
+        # CopyBot is off, so its desk is not re-reading prices: do it while somebody is looking, or the list shows old profits.
+        t = asyncio.create_task(copytrade.upkeep())
+        _copy_bg.add(t)
+        t.add_done_callback(lambda done: (_copy_bg.discard(done), done.cancelled() or done.exception()))
     return copytrade.view(limit)
 
 
@@ -348,7 +356,8 @@ async def copy_trade_detail(trade_id: int) -> dict[str, Any]:
 async def copy_sell(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     """Sell button: sell all the bot holds of one outcome now; that market is never bought again."""
     try:
-        row = await copytrade.manual_sell(str(body.get("token_id", "")))
+        seen = body.get("price")
+        row = await copytrade.manual_sell(str(body.get("token_id", "")), float(seen) if isinstance(seen, (int, float)) else None)
     except LookupError as e:
         raise HTTPException(404, str(e)) from None
     except ValueError as e:

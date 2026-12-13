@@ -438,6 +438,7 @@ table.bets a { text-decoration: none; } table.bets a:hover { text-decoration: un
         <h2 style="margin-top:18px;display:flex;align-items:center;gap:8px"><span>Positions the bot holds for you</span><span class="grow"></span>
           <button type="button" class="ghost" id="copy-refresh" style="font-size:12px;white-space:nowrap" title="Re-read the prices of your open bets from Polymarket now">↻ Refresh</button></h2>
         <div id="copy-held-sub" class="muted" style="font-size:12px;margin:-4px 0 6px"></div>
+        <div id="copy-sold" style="font-size:12px;margin:0 0 6px"></div>
         <div id="copy-held"></div></div>
     </div>
     <p class="hint" id="copy-hint"></p>
@@ -1059,7 +1060,7 @@ function renderCopy(d) {
   }
   $("copy-hint").textContent = "Buys and sells are read from Polymarket's public trade feed every " + d.interval_s + " seconds and copied with a market order "
     + "that never pays more than the whale's price plus your slippage setting; whatever can't fill is cancelled. Sells copy the same share "
-    + "the whale sold, and only of what the bot bought. Balance = cash plus open bets at their current Polymarket price, re-read every " + d.price_interval_s + " seconds while CopyBot is on; "
+    + "the whale sold, and only of what the bot bought. Balance = cash plus open bets at their current Polymarket price, re-read every " + d.price_interval_s + " seconds while CopyBot is on or this tab is open; "
     + "a market that ends pays $1 a share or nothing. Dry run fills at the whale's price, so real results will be a little worse. Polymarket is blocked by Ukrainian internet providers since January 2026: press Test connection before going live.";
 }
 const whenLocal = (ts) => new Date(ts * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -1194,21 +1195,35 @@ function renderEquity(d) {
       h("thead", {}, h("tr", {}, h("th", {}, "When"), h("th", {}, "Balance"), h("th", {}, "Profit so far"))),
       h("tbody", {}, pts.slice(-60).reverse().map((x) => h("tr", {}, h("td", {}, when(x.ts, true)), h("td", {}, usd2(x.equity)), h("td", {}, signed2(x.pnl))))))));
 }
+function soldNote(text, bad) {   // what the last Sell did, kept above the list until the next one
+  const n = $("copy-sold"); n.textContent = text; n.className = bad ? "down" : "up";
+}
 function sellButton(x, mode) {
-  // Two clicks: the first shows what it will do, the second does it. Live mode sells for real money.
+  // Two clicks: the first reads the price again and shows what the sale brings, the second sells. Live mode sells for real money.
   const b = h("button", { type: "button", style: "font-size:12px;white-space:nowrap", title: "Sell all of this now. CopyBot will not buy this market again." }, "Sell");
-  let timer = null;
+  let timer = null, cur = x;
+  const reset = () => { clearTimeout(timer); delete b.dataset.sure; b.classList.remove("kill"); b.disabled = false; b.textContent = "Sell"; };
   b.addEventListener("click", async () => {
     if (b.dataset.sure !== "1") {
-      b.dataset.sure = "1"; b.classList.add("kill");
-      b.textContent = (mode === "live" ? "Sell for real, about " : "Sell for about ") + usd2(x.value) + "?";
-      timer = setTimeout(() => { delete b.dataset.sure; b.classList.remove("kill"); b.textContent = "Sell"; }, 6000);
+      b.dataset.sure = "0"; b.disabled = true; b.textContent = "Reading the price…";
+      try {
+        copyState = await api("/api/copy/refresh", { method: "POST" });
+        const fresh = copyState.held.find((y) => y.token_id === x.token_id);
+        if (!fresh) { reset(); renderCopy(copyState); return; }   // sold or ended meanwhile
+        cur = fresh;
+      } catch (e) { /* no fresh price: the server checks it again before it sells */ }
+      b.dataset.sure = "1"; b.disabled = false; b.classList.add("kill");
+      b.textContent = (mode === "live" ? "Sell for real: about " : "Sell for about ") + usd2(cur.value) + (cur.pnl < 0 ? ", loss " : ", profit ") + signed2(cur.pnl) + "?";
+      timer = setTimeout(() => { reset(); if (copyState) renderCopy(copyState); }, 8000);
       return;
     }
     clearTimeout(timer); b.disabled = true; b.textContent = "Selling…";
-    try { await api("/api/copy/sell", { method: "POST", body: { token_id: x.token_id } }); delete b.dataset.sure; await loadCopy(); }
-    catch (e) { delete b.dataset.sure; b.classList.remove("kill"); b.disabled = false; b.textContent = "Sell"; b.title = "Not sold: " + e.message;
-      b.after(h("div", { class: "down", style: "flex-basis:100%;font-size:12px" }, "Not sold: " + e.message)); }
+    try {
+      const r = await api("/api/copy/sell", { method: "POST", body: { token_id: cur.token_id, price: cur.price } });
+      soldNote((mode === "live" ? "Sold " : "Dry run, sold ") + cur.title + " (" + cur.outcome + ") for " + usd2(r.trade.usd)
+        + (r.trade.profit < 0 ? ", loss " : ", profit ") + signed2(r.trade.profit) + ". CopyBot will not buy this market again.", r.trade.profit < 0);
+    } catch (e) { soldNote("Not sold: " + cur.title + " (" + cur.outcome + "): " + e.message + ".", true); }
+    reset(); await loadCopy();
   });
   return b;
 }

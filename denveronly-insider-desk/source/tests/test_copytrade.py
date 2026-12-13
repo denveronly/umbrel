@@ -535,3 +535,41 @@ def test_refresh_now_reads_prices_and_says_when_polymarket_is_silent(setup, monk
         monkeypatch.setattr(copytrade, "refresh_prices", dead)
         d = c.post("/api/copy/refresh", headers=h).json()
         assert "no route" in d["refresh_error"] and d["held"][0]["price"] == 0.6      # the last known price stays
+
+
+def test_selling_a_winner_moves_profit_from_open_to_closed_and_keeps_the_total(setup):
+    feed, fake, _ = setup
+    config.set_many({"copy_dry_balance": 100})
+    run()
+    feed.trades = [trade(1, usd=20_000, price=0.5), trade(2, usd=20_000, price=0.5, tok="222"), trade(3, usd=10_000, price=0.4, tok="333")]
+    run()
+    price(TOK, 0.675), price("222", 0.3), price("333", 0.56)             # two winners and a loser
+    before = copytrade.portfolio()
+    assert (before["realized"], before["unrealized"], before["pnl"]) == (0, 0.3, 0.3)
+    for tok in (TOK, "333"):
+        seen = next(x for x in before["held"] if x["token_id"] == tok)
+        row = asyncio.run(copytrade.manual_sell(tok, seen["price"]))
+        assert row["usd"] == seen["value"] and row["profit"] == seen["pnl"]    # sold for exactly what the list showed
+    after = copytrade.portfolio()
+    assert (after["realized"], after["unrealized"], after["pnl"]) == (1.1, -0.8, 0.3)
+    assert after["equity"] == before["equity"] == 100.3
+
+
+def test_manual_sell_refuses_when_the_price_fell_since_it_was_shown(setup, monkeypatch):
+    feed, fake, _ = setup
+    config.set_many({"copy_dry_balance": 100})
+    run()
+    feed.trades = [trade(1, usd=200_000, price=0.5)]
+    run()
+    price(TOK, 0.7)
+
+    async def fell():                                                    # the fresh read just before the sale
+        price(TOK, 0.55)
+        return 1
+    monkeypatch.setattr(copytrade, "refresh_prices", fell)
+    n = len(fake.calls)
+    with pytest.raises(ValueError, match="price moved. It was 70.0¢ .* is 55.0¢ now"):
+        asyncio.run(copytrade.manual_sell(TOK, 0.7))
+    assert len(fake.calls) == n and copytrade.held_shares(TOK) == 40 and not copytrade.is_blocked("0xc1")   # nothing sold, nothing blocked
+    row = asyncio.run(copytrade.manual_sell(TOK, 0.57))                  # within the 3¢ slippage of what was confirmed
+    assert row["usd"] == 22 and row["profit"] == 2 and fake.calls[-1] == ("SELL", TOK, 40.0, pytest.approx(0.54))

@@ -485,19 +485,29 @@ def unblock(condition_id: str) -> None:
     db.run("DELETE FROM copy_blocked WHERE condition_id=?", (str(condition_id).lower(),))
 
 
-async def manual_sell(token_id: str) -> dict[str, Any]:
+_selling = asyncio.Lock()   # one Sell at a time: two clicks must not sell the same shares twice
+
+
+async def manual_sell(token_id: str, seen_price: float | None = None) -> dict[str, Any]:
     """Sell button: sell everything the bot holds of one outcome now, and never buy that market again.
 
+    The price is read again first. seen_price is the price on the screen when the button was pressed:
+    if the market is now more than the slippage setting below it, nothing is sold and the person is told,
+    so a sale never brings clearly less than what was confirmed.
     Dry run: sold at the latest Polymarket price. Live: a real market order that takes at most the
-    slippage setting below that price; whatever does not fill stays yours and can be sold again.
+    slippage setting below the confirmed price; whatever does not fill stays yours and can be sold again.
     """
+    async with _selling:
+        return await _manual_sell(token_id, seen_price)
+
+
+async def _manual_sell(token_id: str, seen_price: float | None) -> dict[str, Any]:
     m = mode()
     pos = db.one("SELECT MAX(condition_id) AS condition_id, MAX(title) AS title, MAX(outcome) AS outcome, MAX(slug) AS slug, "
                  "MAX(event_slug) AS event_slug, MAX(wallet) AS wallet, "
                  "SUM(CASE WHEN side='BUY' THEN usd ELSE 0 END) AS buy_usd, SUM(CASE WHEN side='BUY' THEN shares ELSE 0 END) AS buy_sh "
                  "FROM copy_trades WHERE token_id=? AND mode=? AND " + DONE, (token_id, m))
-    qty = held_shares(token_id, m)
-    if pos is None or not pos["condition_id"] or qty <= 0.01:
+    if pos is None or not pos["condition_id"] or held_shares(token_id, m) <= 0.01:
         raise LookupError("CopyBot holds none of this")
     try:
         await asyncio.wait_for(refresh_prices(), 15)   # sell at the price of this moment, not of the last check
@@ -508,20 +518,26 @@ async def manual_sell(token_id: str) -> dict[str, Any]:
     px = float(p["price"]) if p and p["price"] is not None else avg
     if p and p["closed"]:
         raise ValueError("this market has already ended: it is paid out by itself")
+    slip = float(config.get("copy_slippage"))
+    qty = held_shares(token_id, m)   # counted after the wait: a copied sell may have gone through meanwhile
+    if seen_price is not None and seen_price > 0 and px < seen_price - slip - 1e-9:
+        raise ValueError(f"the price moved. It was {seen_price * 100:.1f}¢ when you pressed Sell and is {px * 100:.1f}¢ now, so this would "
+                         f"bring about ${qty * px:,.2f}, not ${qty * seen_price:,.2f}. Nothing was sold. Press Sell again if you still want to")
+    floor = max(0.01, (seen_price if seen_price and seen_price > 0 else px) - slip)
     tr = await trader()
     if m == "live":
         real = await tr.shares(token_id)
         if real is not None:
             qty = min(qty, real)
-        if qty <= 0.01:
-            raise LookupError("your Polymarket account no longer holds these shares")
+    if qty <= 0.01:
+        raise LookupError("CopyBot no longer holds these shares" if m == "dry" else "your Polymarket account no longer holds these shares")
     cond = str(pos["condition_id"]).lower()
     # Block first: even if the order fails, the wish "not this market any more" stands.
     db.run("INSERT OR REPLACE INTO copy_blocked(condition_id,title,ts) VALUES(?,?,?)", (cond, pos["title"], db.now()))
     t = {"wallet": pos["wallet"], "uid": f"manual:{token_id}:{db.now()}", "side": "SELL", "token_id": token_id,
          "condition_id": pos["condition_id"], "outcome": pos["outcome"], "title": pos["title"], "slug": pos["slug"] or "",
          "event_slug": pos["event_slug"] or "", "usd": 0.0, "price": px, "ts": db.now()}
-    result = await tr.sell(token_id, round(qty, 2) if m == "live" else qty, max(0.01, px - float(config.get("copy_slippage"))), px)
+    result = await tr.sell(token_id, round(qty, 2) if m == "live" else qty, floor, px)
     if not result.get("ok"):
         row = _record(t, "failed", "sold by you: " + (result.get("error") or "order refused"))
     else:
@@ -530,6 +546,7 @@ async def manual_sell(token_id: str) -> dict[str, Any]:
             db.kv_set("copy_live_cash", {"usd": round(live_cash() + got, 2), "ts": db.now()})
         row = _record(t, "dry" if m == "dry" else "filled",
                       f"sold by you, {'+' if got >= cost else '−'}${abs(got - cost):,.2f}. CopyBot will not buy this market again", result)
+        row["profit"] = round(got - cost, 2)
         snapshot(force=True)
     db.log(NAME, f"{row['status']}: manual SELL {row['title'][:60]} ({row['reason']})", "error" if row["status"] == "failed" else "info")
     if config.get("copy_telegram") and brief.configured():
