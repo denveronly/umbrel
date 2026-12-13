@@ -424,6 +424,74 @@ def portfolio(m: str | None = None) -> dict[str, Any]:
             "held": held, "prices_ts": prices_ts, "checked_ts": checked_ts or None, "bets": len(rows)}
 
 
+def by_wallet(m: str | None = None) -> dict[str, dict[str, Any]]:
+    """What copying each wallet has brought so far in one mode: bets, money, profit, ROI and wins.
+
+    A bet belongs to the wallet whose buy was copied. If two copied wallets bought the same outcome, its sales,
+    payout and open value are shared by how many of the shares each one brought, so the wallets add up to the total.
+    """
+    m = m or mode()
+    rows = db.all("SELECT token_id, wallet, MAX(title) AS title, MAX(outcome) AS outcome, MAX(event_slug) AS event_slug, MAX(ts) AS ts, "
+                  "SUM(CASE WHEN side='BUY' THEN usd ELSE 0 END) AS buy_usd, SUM(CASE WHEN side='BUY' THEN shares ELSE 0 END) AS buy_sh, "
+                  "SUM(CASE WHEN side<>'BUY' THEN usd ELSE 0 END) AS out_usd, SUM(CASE WHEN side<>'BUY' THEN shares ELSE 0 END) AS out_sh "
+                  "FROM copy_trades WHERE mode=? AND " + DONE + " GROUP BY token_id, wallet", (m,))
+    prices = {r["token_id"]: r for r in db.all("SELECT token_id, price FROM copy_prices")}
+    tokens: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        t = tokens.setdefault(r["token_id"], {"buy_sh": 0.0, "out_usd": 0.0, "out_sh": 0.0, "ts": 0, "rows": []})
+        t["buy_sh"] += r["buy_sh"]
+        t["out_usd"] += r["out_usd"]
+        t["out_sh"] += r["out_sh"]
+        t["ts"] = max(t["ts"], r["ts"])
+        t["rows"].append(r)
+    out: dict[str, dict[str, Any]] = {}
+
+    def blank() -> dict[str, Any]:
+        return {"bets": 0, "open": 0, "closed": 0, "wins": 0, "bought": 0.0, "proceeds": 0.0, "value": 0.0, "realized": 0.0,
+                "unrealized": 0.0, "buys": 0, "sells": 0, "skipped": 0, "failed": 0, "since": None, "positions": []}
+
+    for tok, t in tokens.items():
+        left = max(0.0, t["buy_sh"] - t["out_sh"])
+        for r in t["rows"]:
+            if r["buy_sh"] <= 0:
+                continue   # this wallet only sold: the bet belongs to the wallet whose buy was copied
+            f = r["buy_sh"] / t["buy_sh"]
+            avg = r["buy_usd"] / r["buy_sh"]
+            p = prices.get(tok)
+            px = float(p["price"]) if p and p["price"] is not None else avg
+            mine = f * left
+            realized = f * t["out_usd"] - avg * f * min(t["out_sh"], t["buy_sh"])
+            unrealized = mine * (px - avg)
+            is_open = left > 0.01
+            w = out.setdefault(r["wallet"].lower(), blank())
+            w["bets"] += 1
+            w["open" if is_open else "closed"] += 1
+            w["wins"] += int(not is_open and realized > 0.005)
+            w["bought"] += r["buy_usd"]
+            w["proceeds"] += f * t["out_usd"]
+            w["value"] += mine * px if is_open else 0.0
+            w["realized"] += realized
+            w["unrealized"] += unrealized if is_open else 0.0
+            w["positions"].append({"title": r["title"], "outcome": r["outcome"], "cost": round(r["buy_usd"], 2), "open": is_open,
+                                   "pnl": round(realized + (unrealized if is_open else 0.0), 2), "ts": t["ts"],
+                                   "url": f"https://polymarket.com/event/{r['event_slug']}" if r["event_slug"] else ""})
+    for r in db.all("SELECT wallet, status, side, COUNT(*) AS n, MIN(ts) AS first FROM copy_trades WHERE mode=? AND side<>'REDEEM' "
+                    "AND whale_uid NOT LIKE 'manual:%' GROUP BY wallet, status, side", (m,)):
+        w = out.setdefault(r["wallet"].lower(), blank())
+        key = "skipped" if r["status"] == "skipped" else "failed" if r["status"] == "failed" else "buys" if r["side"] == "BUY" else "sells"
+        w[key] += r["n"]
+        w["since"] = min(w["since"] or r["first"], r["first"])
+    for w in out.values():
+        pnl = w["realized"] + w["unrealized"]
+        w["pnl"] = round(pnl, 2)
+        w["roi"] = round(100 * pnl / w["bought"], 1) if w["bought"] > 0 else None
+        w["win_rate"] = round(100 * w["wins"] / w["closed"]) if w["closed"] else None
+        for k in ("bought", "proceeds", "value", "realized", "unrealized"):
+            w[k] = round(w[k], 2)
+        w["positions"] = sorted(w["positions"], key=lambda x: -x["ts"])[:8]
+    return out
+
+
 def snapshot(m: str | None = None, force: bool = False) -> None:
     """Note the balance for the chart: after a trade, when prices moved it (at most once a minute), or once an hour."""
     p = portfolio(m)
@@ -852,8 +920,9 @@ def view(limit: int = 50) -> dict[str, Any]:
         r["phase"] = "" if r["side"] == "REDEEM" else phase(r["whale_ts"] or r["ts"], r.pop("start_ts"), r.pop("start_kind"))
     p = portfolio(m)
     held = p.pop("held")
+    made = by_wallet(m)
     return {"enabled": bool(config.get("copy_enabled")), "mode": m,
-            "wallets": [{"name": n, "wallet": w} for n, w in follow_list()],
+            "wallets": [{"name": n, "wallet": w, "stats": made.get(w)} for n, w in follow_list()],
             "key_set": bool(str(config.get("polymarket_private_key")).strip()),
             "spent_today": round(spent_today(m), 2), "daily_cap": float(config.get("copy_daily_usd")),
             "max_bet": float(config.get("copy_max_bet_usd")), "sizing": config.get("copy_sizing"),

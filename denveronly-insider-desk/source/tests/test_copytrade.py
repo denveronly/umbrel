@@ -22,7 +22,8 @@ class Feed:
 
     async def __call__(self, v2, v1, params):
         if "trades" in v2:
-            return list(self.trades)
+            who = str(params.get("user", "")).lower()
+            return [t for t in self.trades if not who or t["proxyWallet"].lower() == who]
         return [] if self.left is None else [{"asset": TOK, "size": self.left, "outcome": "NAVI"}]
 
 
@@ -573,3 +574,30 @@ def test_manual_sell_refuses_when_the_price_fell_since_it_was_shown(setup, monke
     assert len(fake.calls) == n and copytrade.held_shares(TOK) == 40 and not copytrade.is_blocked("0xc1")   # nothing sold, nothing blocked
     row = asyncio.run(copytrade.manual_sell(TOK, 0.57))                  # within the 3¢ slippage of what was confirmed
     assert row["usd"] == 22 and row["profit"] == 2 and fake.calls[-1] == ("SELL", TOK, 40.0, pytest.approx(0.54))
+
+
+def test_results_per_wallet_add_up_to_the_total(setup):
+    feed, fake, _ = setup
+    other = "0x" + "cd" * 20
+    config.set_many({"copy_dry_balance": 100, "copy_wallets": f"Navi={W}, Other={other}"})
+    run()
+    mine = [trade(1, usd=20_000, price=0.5), trade(2, usd=20_000, price=0.5, tok="222"), trade(3, usd=10_000, price=0.4, tok="333"),
+            trade(4, usd=50, price=0.5, tok="444")]                      # the last one is under the minimum: skipped
+    theirs = [dict(trade(5, usd=30_000, price=0.6, tok="555"), proxyWallet=other), dict(trade(6, usd=10_000, price=0.25, tok=TOK), proxyWallet=other)]
+    feed.trades = mine + theirs
+    run()
+    price(TOK, 0.675), price("222", 0.3), price("333", 0.56), price("555", 0.9)
+    asyncio.run(copytrade.manual_sell("333"))                            # a win closed by hand
+    asyncio.run(copytrade.manual_sell("222"))                            # a loss closed by hand
+    made, total = copytrade.by_wallet(), copytrade.portfolio()
+    a, b = made[W], made[other]
+    assert (a["bets"], a["open"], a["closed"], a["wins"], a["win_rate"]) == (3, 1, 2, 1, 50)
+    assert (a["buys"], a["sells"], a["skipped"], a["failed"]) == (3, 0, 1, 0)
+    assert (a["bought"], a["realized"], a["unrealized"], a["pnl"], a["roi"]) == (5, -0.4, 0.7, 0.3, 6.0)
+    assert (b["bets"], b["open"], b["closed"], b["bought"], b["pnl"], b["roi"]) == (2, 2, 0, 4, 3.2, 80.0)
+    assert round(a["pnl"] + b["pnl"], 2) == total["pnl"] and round(a["value"] + b["value"], 2) == total["positions"]
+    assert [x["title"] for x in a["positions"]] and all(k in a["positions"][0] for k in ("outcome", "cost", "pnl", "open"))
+    v = copytrade.view()
+    assert [w["name"] for w in v["wallets"]] == ["Navi", "Other"] and v["wallets"][1]["stats"]["roi"] == 80.0
+    config.set_many({"copy_wallets": f"Navi={W}, New=0x{'ef' * 20}"})
+    assert copytrade.view()["wallets"][1]["stats"] is None               # nothing copied from it yet

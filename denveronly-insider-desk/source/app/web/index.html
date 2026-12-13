@@ -279,6 +279,13 @@ button.kill { background: var(--critical); color: #fff; border-color: var(--crit
 .pill.live { margin-left: 6px; font-size: 11px; color: var(--warning); border: 1px solid var(--warning); border-radius: 999px; padding: 0 6px; white-space: nowrap; }
 .cw { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 13px; }
 .cw:first-child { border-top: 0; }
+.cwal { border-top: 1px solid var(--line); } .cwal:first-child { border-top: 0; }
+.cwal > .cw { border-top: 0; flex-wrap: nowrap; }
+.cwal .caret { background: transparent; border: 0; padding: 0 2px; color: var(--text-secondary); font-size: 12px; flex: none; }
+.cwal .wname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cwres { background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 0 0 10px; font-size: 12px; }
+.cwgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 14px; margin-top: 8px; }
+.cwgrid .label { color: var(--text-secondary); font-size: 11px; } .cwgrid .v { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* --- settings: a side sheet, not a modal box --------------------------------------- */
 dialog { border: 0; border-left: 1px solid var(--line); background: var(--surface-1); color: var(--text-primary);
@@ -1029,11 +1036,19 @@ function renderCopy(d) {
       return open ? [row, h("tr", { class: "cdetail" }, h("td", { colspan: "5" }, copyDetailView(t, c)))] : [row];
     }))) : h("p", { class: "muted", style: "margin:0" }, d.wallets.length
       ? "Nothing copied yet. Only trades made after a wallet was added are copied." : "No wallet chosen yet."));
-  $("copy-wallets").replaceChildren(d.wallets.length ? h("div", {}, d.wallets.map((w) => h("div", { class: "cw" },
-    h("button", { type: "button", class: "ghost", onclick: () => openWallet(w.wallet) }, "🔎 " + w.name),
-    h("span", { class: "muted", style: "font:12px var(--mono)" }, short(w.wallet)), h("span", { class: "grow" }),
-    h("button", { type: "button", class: "ghost", style: "font-size:12px", onclick: async () => {
-      await removeCopy(w.wallet); } }, "Remove"))))
+  $("copy-wallets").replaceChildren(d.wallets.length ? h("div", {}, d.wallets.map((w) => {
+    const st = w.stats, open = walletOpen.has(w.wallet);
+    return h("div", { class: "cwal" },
+      h("div", { class: "cw" },
+        h("button", { type: "button", class: "caret", "aria-expanded": String(open), "aria-label": (open ? "Hide" : "Show") + " what copying " + w.name + " has made",
+          title: "What copying this wallet has made", onclick: () => { open ? walletOpen.delete(w.wallet) : walletOpen.add(w.wallet); renderCopy(copyState); } }, open ? "▾" : "▸"),
+        h("button", { type: "button", class: "ghost wname", title: "Track record of " + w.name, onclick: () => openWallet(w.wallet) }, "🔎 " + w.name),
+        h("span", { class: "grow" }),
+        st && st.bought ? h("span", { class: "num " + (tone(st.pnl) || "muted"), style: "white-space:nowrap", title: "Profit of the bets copied from this wallet, and ROI on the money bet" },
+          signed2(st.pnl) + (st.roi === null ? "" : " · " + pct(st.roi))) : h("span", { class: "muted", style: "white-space:nowrap;font-size:12px" }, "no bets yet"),
+        h("button", { type: "button", class: "ghost", style: "font-size:12px;flex:none", onclick: async () => { await removeCopy(w.wallet); } }, "Remove")),
+      open ? walletResults(w, d.mode) : "");
+  }))
     : h("p", { class: "muted", style: "margin:0" }, "No wallet yet. Paste an address below, or open a wallet (Polymarket tab, 🔎 Wallets) and press “Copy this wallet”."));
   if (!d.enabled && d.wallets.length) $("copy-wallets").prepend(h("p", { style: "margin:0 0 8px;font-size:12px;color:var(--warning)" },
     "CopyBot is off, so these wallets are not being copied yet. Turn it on in ", h("a", { href: "#", onclick: (e) => { e.preventDefault(); openSettings("CopyBot"); } }, "CopyBot settings"), "."));
@@ -1062,6 +1077,31 @@ function renderCopy(d) {
     + "that never pays more than the whale's price plus your slippage setting; whatever can't fill is cancelled. Sells copy the same share "
     + "the whale sold, and only of what the bot bought. Balance = cash plus open bets at their current Polymarket price, re-read every " + d.price_interval_s + " seconds while CopyBot is on or this tab is open; "
     + "a market that ends pays $1 a share or nothing. Dry run fills at the whale's price, so real results will be a little worse. Polymarket is blocked by Ukrainian internet providers since January 2026: press Test connection before going live.";
+}
+const walletOpen = new Set();   // wallets whose copy results are open
+function walletResults(w, mode) {
+  const st = w.stats, dry = mode === "dry";
+  const head = h("div", { class: "muted", style: "font:12px var(--mono);overflow-wrap:anywhere" }, w.wallet);
+  if (!st) return h("div", { class: "cwres" }, head, h("p", { class: "muted", style: "margin:6px 0 0" },
+    "Nothing from this wallet yet. Only trades it makes after it was added are copied."));
+  const cell = (label, value, sub, cls) => h("div", {}, h("div", { class: "label" }, label), h("div", { class: "v " + (cls || "") }, value), sub ? h("div", { class: "muted" }, sub) : "");
+  return h("div", { class: "cwres" }, head,
+    h("div", { class: "cwgrid" },
+      cell(dry ? "Profit (simulated)" : "Profit", signed2(st.pnl), `closed ${signed2(st.realized)} · open ${signed2(st.unrealized)}`, tone(st.pnl)),
+      cell("ROI", st.roi === null ? "–" : pct(st.roi), `on ${usd2(st.bought)} bet`, tone(st.roi)),
+      cell("Bets won", st.closed ? `${st.wins} of ${st.closed}` : "–", st.closed ? `${st.win_rate}% of finished bets` : "none finished yet", null),
+      cell("Bets", fmt(st.bets), `${st.open} open · ${st.closed} finished`, null),
+      cell("Open bets now", usd2(st.value), `got back so far ${usd2(st.proceeds)}`, null),
+      cell("Trades", `${fmt(st.buys + st.sells)} copied`, `${st.buys} buy${st.buys === 1 ? "" : "s"} · ${st.sells} sell${st.sells === 1 ? "" : "s"} · ${st.skipped} skipped` + (st.failed ? ` · ${st.failed} failed` : ""), null)),
+    st.positions.length ? h("table", { class: "ct moves", style: "margin-top:8px" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Latest bets"), h("th", { class: "r" }, "Bet"), h("th", { class: "r" }, "Result"))),
+      h("tbody", {}, st.positions.map((x) => h("tr", {},
+        h("td", {}, safeUrl(x.url) ? h("a", { href: x.url, target: "_blank", rel: "noopener noreferrer" }, x.title) : x.title, " ", h("span", { class: "muted" }, x.outcome)),
+        h("td", { class: "r" }, usd2(x.cost)),
+        h("td", { class: "r", style: "white-space:nowrap" }, h("span", { class: tone(x.pnl) || "muted" }, signed2(x.pnl)), x.open ? h("span", { class: "muted" }, " open") : ""))))) : "",
+    h("div", { class: "why" }, (dry ? "Dry run. " : "") + "Counts the bets CopyBot made for you by copying this wallet" + (st.since ? " since " + whenLocal(st.since) : "")
+      + ", not the wallet's own results. Open bets are valued at the current Polymarket price."
+      + (st.bets > st.positions.length ? ` The table lists the latest ${st.positions.length} of ${st.bets} bets.` : "")));
 }
 const whenLocal = (ts) => new Date(ts * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const copyOpen = new Set(), copyDetails = new Map();   // rows the person opened, and what was read for them

@@ -174,6 +174,9 @@ the whale (that is how quickly trades show up on Polymarket's public feed).
   graph of the balance over time. In dry run the balance is pretend money you set (default $100, "Start dry
   run over" resets it); in live mode it is your real Polymarket cash plus the bot's open bets. Open bets count
   at the current Polymarket price, re-read every 10 seconds; a market that ends pays $1 a share or nothing.
+* **Results per wallet**: every wallet under "Wallets being copied" shows the profit and ROI of the bets copied from
+  it, and opens (▸) to bets won, money bet, trades copied and skipped, and its latest bets. These are your results
+  from copying it, not the wallet's own.
 * **Sells**: when the whale sells part of a position, the bot sells the same share of what *it*
   bought for you. It never touches positions you opened yourself.
 * **Sell by hand**: every open position has a **Sell** button. The first click reads the price again and shows what
