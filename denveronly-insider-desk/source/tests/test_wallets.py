@@ -57,6 +57,16 @@ def test_both_generations_normalise_and_unredeemed_losers_count():
     assert rl["state"] == "lost" and rl["pnl"] == -50
 
 
+def test_stake_is_lifetime_shares_times_average_price_not_the_leftover_basis():
+    # Denis's case: 72.7K shares of G2 at 56c, sold or redeemed except a small leftover worth $896 of basis
+    row = {"condition_id": "0xg2", "title": "Valorant: Sentinels vs G2 Esports (BO3)", "outcome": "G2 Esports",
+           "avg_price": 0.56, "total_size": 72700, "current_size": 1600, "entry_cost_usdc": 880, "total_cost_usdc": 896,
+           "realized_pnl": 32000, "status": "CLOSED"}
+    p = wallets.norm_position(row, "CLOSED")
+    assert p["cost"] == 40712 and p["pnl"] == 32000 and p["state"] == "won" and p["category"] == "esports"
+    assert wallets.norm_position({**row, "avg_price": None, "total_size": None}, "CLOSED")["cost"] == 896  # last resort
+
+
 def test_analysis_numbers():
     rows = [wallets.norm_position(*a) for a in [
         (v2("0x1", "Counter-Strike: NAVI vs FURIA", 1000, 600, "CLOSED", ts=db.now() - 86400), "CLOSED"),

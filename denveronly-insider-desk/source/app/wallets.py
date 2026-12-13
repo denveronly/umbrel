@@ -80,7 +80,9 @@ def norm_position(row: dict[str, Any], status: str | None = None) -> dict[str, A
     avg = _f(_pick(row, "avg_price", "avgPrice"))
     bought = _f(_pick(row, "total_size", "totalBought"))
     size = _f(_pick(row, "current_size", "size"))
-    cost = _f(_pick(row, "total_cost_usdc", "entry_cost_usdc")) or avg * bought or _f(_pick(row, "initialValue"))
+    # The stake is every share ever bought x the average entry price. total_cost_usdc / entry_cost_usdc
+    # (v2) and initialValue (v1) are the basis of what is still held: ~0 or a small leftover once closed.
+    cost = avg * bought or _f(_pick(row, "total_cost_usdc", "entry_cost_usdc", "initialValue"))
     cur = _f(_pick(row, "current_price", "curPrice"))
     value = _f(_pick(row, "current_value", "currentValue"))
     realized = _f(_pick(row, "realized_pnl", "realizedPnl"))
@@ -234,7 +236,7 @@ async def profile(wallet: str, *, refresh: bool = False, about: str = "") -> dic
     wallet = wallet.strip().lower()
     if not is_address(wallet):
         raise ValueError("not a wallet address (0x followed by 40 hex characters)")
-    key = f"wallet_positions:{wallet}"
+    key = f"wallet_pos2:{wallet}"  # v2 of the cache: stakes were wrong in 1.6.0
     cached = db.kv_get(key)
     if cached and not refresh and db.now() - cached["ts"] < TTL:
         rows, truncated, ts = cached["rows"], cached["truncated"], cached["ts"]
@@ -250,7 +252,8 @@ async def profile(wallet: str, *, refresh: bool = False, about: str = "") -> dic
 
 def _forget_old() -> None:
     """Keep at most 30 cached wallets."""
-    keys = db.all("SELECT key FROM kv WHERE key LIKE 'wallet_positions:%' ORDER BY key")
+    db.run("DELETE FROM kv WHERE key LIKE 'wallet_positions:%'")  # 1.6.0 cache
+    keys = db.all("SELECT key FROM kv WHERE key LIKE 'wallet_pos2:%' ORDER BY key")
     if len(keys) > 30:
         stamps = sorted(((db.kv_get(k["key"]) or {}).get("ts", 0), k["key"]) for k in keys)
         for _, k in stamps[:len(keys) - 30]:
