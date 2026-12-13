@@ -4,7 +4,7 @@ name: Insider Desk
 tagline: Desks that read insider, Congress, whale and crypto moves and ping Telegram
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.9.4"
+version: "1.9.5"
 port: 60088
 description: >-
   Insider Desk watches public record feeds around the clock and pings Telegram
@@ -54,6 +54,8 @@ releaseNotes: >-
   added by address on the CopyBot tab.
   1.9.4: CopyBot's Test connection finds the Polymarket wallet that holds your cash and saves
   its address, instead of showing $0 for the key's own address.
+  1.9.5: CopyBot skips buys in markets that end more than 30 days away (change the number of
+  days in CopyBot settings, 0 = no limit).
 dependencies: []
 path: ""
 defaultUsername: ""
