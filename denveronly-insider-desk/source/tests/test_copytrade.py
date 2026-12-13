@@ -1100,3 +1100,50 @@ def test_a_position_list_one_fill_behind_does_not_shrink_the_bet(setup):
     feed.trades.append(trade(3, usd=1_000))
     run()
     assert spent() == 6 and "the whale's $6,000 in this outcome" in last_row()["reason"]   # the list wins, plus at most this fill
+
+
+# --- 1.11.6: Denis's "double dollar rule" -------------------------------------------------------------------
+
+def test_double_dollar_rule_adds_a_dollar_past_4_6_and_8_in_game_buys(setup):
+    feed, fake, _ = setup
+    start = db.now() - 3600
+    db.run("INSERT INTO market_times(condition_id,start_ts,start_kind,end_ts,checked_ts) VALUES('0xc1',?,?,?,?)",
+           (start, "game", db.now() + 7200, db.now()))
+    config.set_many({"copy_ingame_bonus": True})
+    run()
+    feed.pos = {TOK: (100_000, 0.5)}                                     # the whale has $50K in it all along: $5 at 0.01%
+    feed.trades = [trade(0, usd=20_000, ts=start - 600)]                 # bought before the game: does not count
+    feed.trades += [trade(i, usd=300, ts=start + 60 * i) for i in (1, 2, 3)]   # three in-game buys before the wallet was added
+    for t in feed.trades:
+        db.mark_seen("copy", copytrade.norm(t, W)["uid"])
+    expect = {4: 5, 5: 6, 6: 6, 7: 7, 8: 7, 9: 8, 10: 8}                 # in-game buys so far -> dollars in the bet
+    for n in range(4, 11):
+        feed.trades.append(trade(n, usd=300, ts=db.now() - 5 + n))
+        feed.trades.append(trade(100 + n, usd=200, ts=db.now() - 5 + n)) # a second fill of the same order is not another buy
+        for t in feed.trades[:-2]:                                       # keep the earlier buys in different minutes
+            if t["timestamp"] > start + 600:
+                t["timestamp"] -= 60
+        run()
+        assert spent() == expect[n], (n, spent(), last_row()["reason"])
+    assert "plus $3 for its 9 in-game buys" in db.one("SELECT reason FROM copy_trades WHERE status='dry' ORDER BY id DESC")["reason"]
+
+
+def test_double_dollar_rule_is_off_unless_ticked_and_needs_a_game(setup):
+    feed, fake, _ = setup
+    assert config.get("copy_ingame_bonus") is False
+    run()
+    feed.pos = {TOK: (100_000, 0.5)}
+    feed.trades = [trade(i, usd=300, ts=db.now() - 5 - 60 * (10 - i)) for i in range(1, 10)]
+    for t in feed.trades[:-1]:
+        db.mark_seen("copy", copytrade.norm(t, W)["uid"])
+    run()
+    assert spent() == 5                                                  # nine buys, rule not ticked
+    config.set_many({"copy_ingame_bonus": True, "copy_max_bet_usd": 6})
+    feed.trades.append(trade(10, usd=300))
+    run()
+    assert spent() == 5 and last_row()["reason"].startswith("nothing to add")   # no game start known: no extra dollars
+    db.run("INSERT INTO market_times(condition_id,start_ts,start_kind,end_ts,checked_ts) VALUES('0xc1',?,?,?,?)",
+           (db.now() - 3600, "game", db.now() + 7200, db.now()))
+    feed.trades.append(trade(11, usd=300, ts=db.now() - 2))
+    run()
+    assert spent() == 6 and "plus $3 for its 1" in last_row()["reason"] and "in-game buys, capped at $6 a bet" in last_row()["reason"]   # the per-bet cap holds

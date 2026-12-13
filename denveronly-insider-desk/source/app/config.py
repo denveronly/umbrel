@@ -145,6 +145,11 @@ FIELDS: list[Field] = [
           lo=0.0001, hi=100),
     Field("copy_fixed_usd", 5, "float", "Fixed amount per buy (USD)", "CopyBot", "Used when sizing is fixed.",
           lo=1, hi=100000),
+    Field("copy_ingame_bonus", False, "bool", "Double dollar rule: extra dollars when the whale keeps buying in-game", "CopyBot",
+          "When the whale has bought the same outcome more than 4 times after the game started, your bet gets $1 on top "
+          "of the percent; more than 6 times, $2; more than 8 times, $3. Buys within the same minute count as one, as "
+          "in the list under a position. Percent sizing only, inside your per-bet and daily limits, and only in markets "
+          "that have a game start time."),
     Field("copy_max_bet_usd", 200, "float", "Most to put into one bet (USD)", "CopyBot",
           "The most you can have in one outcome, top-ups included (with fixed sizing: the most for one buy).", lo=1, hi=1000000),
     Field("copy_daily_usd", 500, "float", "Most to spend per day (USD)", "CopyBot",

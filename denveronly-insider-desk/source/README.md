@@ -184,6 +184,10 @@ the whale (that is how quickly trades show up on Polymarket's public feed).
   once it buys again; if that list does not answer, the pieces the bot saw are added up. Change the percent, or
   switch to a fixed amount per buy, in Settings > CopyBot. Every buy in the list says how its size was worked
   out, and every buy that was not copied (too late, too small, sold by you) says why.
+* **Double dollar rule** (a tick in Settings > CopyBot, off by default): when the whale has bought the same outcome
+  more than 4 times after the game started, your bet gets $1 on top of the percent; more than 6 times, $2; more
+  than 8 times, $3. Buys within the same minute count as one. Percent sizing only, inside the per-bet and daily
+  limits, and only in markets that have a game start time.
 * **Balance, profit, ROI**: the CopyBot tab shows a balance, the profit so far, ROI on the money bet and a
   graph of the balance over time. In dry run the balance is pretend money you set (default $100, "Start dry
   run over" resets it); in live mode it is your real Polymarket cash plus the bot's open bets. Open bets count

@@ -886,6 +886,31 @@ async def whale_stake(t: dict[str, Any], l: dict[str, Any]) -> float:
     return max(this, listed, min(seen, listed + this))   # the list may not show this buy yet, never more than that
 
 
+BONUS_AFTER = (4, 6, 8)   # Denis's "double dollar rule": more in-game buys than each of these adds a dollar
+
+
+async def ingame_buys(t: dict[str, Any]) -> int:
+    """How many times the whale has bought this outcome since the game began, this buy included (0 if this buy is
+    not in-game or the market has no game start). Counted as the list under a position shows them: one order
+    fills in many pieces, so buys within the same minute are one buy."""
+    tm = _times(str(t["condition_id"]))
+    if phase(t["ts"], tm["start_ts"], tm["start_kind"]) != "live":
+        return 0
+    minutes = {t["ts"] // 60}
+    for r in db.all("SELECT whale_ts, whale_uid FROM copy_trades WHERE token_id=? AND mode=? AND wallet=? AND side='BUY' AND whale_ts>=?",
+                    (t["token_id"], mode(), t["wallet"], tm["start_ts"])):
+        if not _own(r["whale_uid"]):
+            minutes.add(r["whale_ts"] // 60)
+    try:   # Polymarket's own list also has the buys from before the wallet was added
+        v2p, v1p = _market(str(t["condition_id"]), user=t["wallet"], limit=500, takerOnly="false")
+        for x in (norm(r, t["wallet"]) for r in await asyncio.wait_for(_api("/v2/trades", "/trades", v2p, v1_params=v1p), 8)):
+            if x and x["side"] == "BUY" and x["token_id"] == t["token_id"] and tm["start_ts"] <= x["ts"] <= t["ts"]:
+                minutes.add(x["ts"] // 60)
+    except Exception:
+        pass   # then what the bot itself saw has to do
+    return len(minutes)
+
+
 def _whale_moved(token_id: str, wallet: str, side: str, l: dict[str, Any]) -> float:
     """Shares the whale bought or sold in this outcome since your position began, as far as the bot saw
     (copied, skipped and failed rows alike)."""
@@ -981,9 +1006,14 @@ async def _buy(t: dict[str, Any], tr: Trader, age: int, late: bool, sell_only: b
         whole = await whale_stake(t, l)
         if whole < least:
             return {"skip": f"the whale has {brief.money(whole)} in this outcome, under the minimum to copy"}
-        want, have = min(size_usd(whole), cap), _stake(l, t["wallet"])
-        note = (f"{float(config.get('copy_pct')):g}% of the whale's {brief.money(whole)} in this outcome is {brief.money(size_usd(whole))}"
-                + (f", capped at {brief.money(cap)} a bet" if size_usd(whole) > cap else ""))
+        base, bonus, buys = size_usd(whole), 0, 0
+        if config.get("copy_ingame_bonus"):
+            buys = await ingame_buys(t)
+            bonus = sum(1 for n in BONUS_AFTER if buys > n)
+        want, have = min(base + bonus, cap), _stake(l, t["wallet"])
+        note = (f"{float(config.get('copy_pct')):g}% of the whale's {brief.money(whole)} in this outcome is {brief.money(base)}"
+                + (f", plus ${bonus} for its {buys} in-game buys" if bonus else "")
+                + (f", capped at {brief.money(cap)} a bet" if base + bonus > cap else ""))
         usd = math.floor(want - have + 0.05)
         if usd < MIN_ORDER_USD:
             return {"skip": f"nothing to add: {note} and you have {brief.money(have)} in it"}
@@ -1490,6 +1520,7 @@ def view(limit: int = 50) -> dict[str, Any]:
             "spent_today": round(spent_today(m), 2), "daily_cap": float(config.get("copy_daily_usd")),
             "max_bet": float(config.get("copy_max_bet_usd")), "sizing": config.get("copy_sizing"),
             "pct": float(config.get("copy_pct")), "fixed_usd": float(config.get("copy_fixed_usd")),
+            "ingame_bonus": bool(config.get("copy_ingame_bonus")) and config.get("copy_sizing") != "fixed",
             "fail_streak": _fails(), "trades": rows, "held": held, "portfolio": p, "history": history(m),
             "dry_balance": float(config.get("copy_dry_balance")),
             "unwinding": [{"name": n, "wallet": w, "open": len(_open_by_wallet(m).get(w, ()))} for n, w in unwinding()],

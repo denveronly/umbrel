@@ -1021,7 +1021,7 @@ let copyTest = null;
 function renderCopy(d) {
   $("copydot").className = "dot " + (d.enabled ? (d.mode === "live" ? "bad" : "warn") : "");
   $("copydot").title = d.enabled ? (d.mode === "live" ? "Copying with real money" : "Copying in dry run") : "CopyBot is off";
-  const sizing = d.sizing === "fixed" ? `${money(d.fixed_usd)} per buy` : `${d.pct}% of all the whale has in an outcome, rounded up to whole dollars`;
+  const sizing = d.sizing === "fixed" ? `${money(d.fixed_usd)} per buy` : `${d.pct}% of all the whale has in an outcome, rounded up to whole dollars` + (d.ingame_bonus ? ", up to $3 more when it keeps buying in-game" : "");
   $("copy-head").replaceChildren(
     h("span", { class: "big" }, d.enabled ? (d.mode === "live" ? h("span", { class: "live" }, "● LIVE: copying with real money") : "● Dry run: simulating, no money moves")
       : "CopyBot is off"),
