@@ -4,7 +4,7 @@ name: Insider Desk
 tagline: Desks that read insider, Congress, whale and crypto moves and ping Telegram
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.11.3"
+version: "1.11.4"
 port: 60088
 description: >-
   Insider Desk watches public record feeds around the clock and pings Telegram
@@ -57,6 +57,9 @@ releaseNotes: >-
   1.11.3: CopyBot audit. A whale's sell is tried again if it could not be handled, sales too
   small to copy add up, the whale buying the other side sells yours, and a position the wallet no
   longer holds is sold after two checks (can be switched off in Settings > CopyBot).
+  1.11.4: CopyBot sizes your bet from everything the whale has in the outcome and tops it up on
+  each of its buys, so a small piece of a big bet is no longer a $1 copy. Every buy says how its
+  size was worked out, a Sell by hand blocks that outcome only, and the CopyBot tab fits a phone.
 dependencies: []
 path: ""
 defaultUsername: ""
