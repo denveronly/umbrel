@@ -4,7 +4,7 @@ name: Insider Desk
 tagline: Desks that read insider, Congress, whale and crypto moves and ping Telegram
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.11.1"
+version: "1.11.2"
 port: 60088
 description: >-
   Insider Desk watches public record feeds around the clock and pings Telegram
@@ -51,6 +51,9 @@ releaseNotes: >-
   1.10.7: open a CopyBot position to see the whale's entry and result.
   1.11.1: the Polymarket tab adds "Copy ROI", what a pure percent copy of a wallet earns, next to
   your dollar replay, and its tooltip explains when your max bet or round-up makes them differ.
+  1.11.2: CopyBot marks positions the copied wallet no longer holds ("whale is out"), shows how
+  many shares the wallet has now, still copies a whale's sell that arrives late, and can list
+  all bets of a wallet.
 dependencies: []
 path: ""
 defaultUsername: ""
