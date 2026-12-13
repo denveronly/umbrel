@@ -284,6 +284,8 @@ button.kill { background: var(--critical); color: #fff; border-color: var(--crit
 .cwal .caret { background: transparent; border: 0; padding: 0 2px; color: var(--text-secondary); font-size: 12px; flex: none; }
 .cwal .wname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cwres { background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 0 0 10px; font-size: 12px; }
+.cwhale { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
+.ct td.when { white-space: nowrap; } .ct td.when > span { display: inline-block; vertical-align: top; line-height: 1.35; }
 .cwgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 14px; margin-top: 8px; }
 .cwgrid .label { color: var(--text-secondary); font-size: 11px; } .cwgrid .v { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
 
@@ -1022,10 +1024,10 @@ function renderCopy(d) {
       const url = safeUrl(t.event_slug ? "https://polymarket.com/event/" + t.event_slug : "");
       const ended = t.side === "REDEEM", open = copyOpen.has(t.id);
       const row = h("tr", { class: "crow" + (open ? " open" : "") },
-        h("td", { class: "muted", style: "white-space:nowrap" },
+        h("td", { class: "muted when", title: whenLocal(t.ts) },
           h("button", { type: "button", class: "caret", "aria-expanded": String(open), title: "Who traded, what they bought and sold in this market, and when",
             "aria-label": (open ? "Hide" : "Show") + " the whale's trades in " + t.title, onclick: () => toggleCopyRow(t.id) }, open ? "▾" : "▸"),
-          whenLocal(t.ts)),
+          h("span", {}, whenDay(t.ts), h("br"), whenTime(t.ts))),
         h("td", {}, h("b", {}, (ended ? "ENDED" : t.side) + " "), url ? h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, t.title) : t.title,
           h("div", { class: "muted" }, t.outcome, ended ? "" : " · " + t.whale_name,
             t.phase === "live" ? h("span", { class: "pill live", title: "The whale made this trade after the game had started" }, t.side === "SELL" ? "sold mid-game" : "bought mid-game") : null),
@@ -1059,14 +1061,22 @@ function renderCopy(d) {
   }
   if (!$("copy-held").querySelector("button[data-sure]")) {   // don't redraw while a Sell is waiting for its second click
     const wasOpen = $("copy-held").querySelector("details")?.open;
-    $("copy-held").replaceChildren(d.held.length ? h("div", {}, d.held.map((x) => h("div", { class: "cw" },
-      h("div", { style: "min-width:0" }, safeUrl(x.url) ? h("a", { href: x.url, target: "_blank", rel: "noopener noreferrer" }, x.title) : x.title,
-        " ", h("span", { class: "muted" }, x.outcome),
-        !x.priced ? h("span", { class: "muted", style: "font-size:12px" }, " · no price yet, counted at cost")
-          : pt - x.price_ts > 120 ? h("span", { class: "muted", style: "font-size:12px" }, " · price from " + ago(x.price_ts)) : ""), h("span", { class: "grow" }),
-      h("span", { class: "num", style: "text-align:right;white-space:nowrap", title: `${x.shares.toFixed(2)} shares bought at ${c(x.avg_price)}, now ${c(x.price)}` + (x.priced ? "" : " (no price yet, counted at cost)") },
-        usd2(x.value), " ", h("span", { class: tone(x.pnl) || "muted" }, signed2(x.pnl))),
-      sellButton(x, d.mode))))
+    $("copy-held").replaceChildren(d.held.length ? h("div", {}, d.held.map((x) => {
+      const open = heldOpen.has(x.token_id);
+      if (open) freshenHeld(x.token_id);
+      return h("div", { class: "cwal" },
+        h("div", { class: "cw" },
+          h("button", { type: "button", class: "caret", "aria-expanded": String(open), "aria-label": (open ? "Hide" : "Show") + " which whale entered " + x.title,
+            title: "Which whale entered, at what price, and how the bet stands for them", onclick: () => toggleHeld(x.token_id) }, open ? "▾" : "▸"),
+          h("div", { style: "min-width:0;flex:1 1 auto" }, safeUrl(x.url) ? h("a", { href: x.url, target: "_blank", rel: "noopener noreferrer" }, x.title) : x.title,
+            " ", h("span", { class: "muted" }, x.outcome),
+            !x.priced ? h("span", { class: "muted", style: "font-size:12px" }, " · no price yet, counted at cost")
+              : pt - x.price_ts > 120 ? h("span", { class: "muted", style: "font-size:12px" }, " · price from " + ago(x.price_ts)) : ""),
+          h("span", { class: "num", style: "text-align:right;white-space:nowrap;flex:none", title: `${x.shares.toFixed(2)} shares bought at ${c(x.avg_price)}, now ${c(x.price)}` + (x.priced ? "" : " (no price yet, counted at cost)") },
+            usd2(x.value), " ", h("span", { class: tone(x.pnl) || "muted" }, signed2(x.pnl))),
+          sellButton(x, d.mode)),
+        open ? heldDetailView(x, c) : "");
+    }))
       : h("p", { class: "muted", style: "margin:0" }, "None."),
       d.blocked.length ? h("details", { open: wasOpen || null }, h("summary", {}, `Sold by you: ${d.blocked.length} market${d.blocked.length > 1 ? "s" : ""} CopyBot won't buy again`),
         d.blocked.map((b) => h("div", { class: "cw" }, h("span", { style: "min-width:0" }, b.title || short(b.condition_id)), h("span", { class: "grow" }),
@@ -1077,6 +1087,54 @@ function renderCopy(d) {
     + "that never pays more than the whale's price plus your slippage setting; whatever can't fill is cancelled. Sells copy the same share "
     + "the whale sold, and only of what the bot bought. Balance = cash plus open bets at their current Polymarket price, re-read every " + d.price_interval_s + " seconds while CopyBot is on or this tab is open; "
     + "a market that ends pays $1 a share or nothing. Dry run fills at the whale's price, so real results will be a little worse. Polymarket is blocked by Ukrainian internet providers since January 2026: press Test connection before going live.";
+}
+const heldOpen = new Set(), heldDetails = new Map();   // positions the person opened, and the whales read for them
+async function freshenHeld(tok, force) {   // the whale's side of a position: read when opened, then at most every 30 s while open
+  const e = heldDetails.get(tok) || {};
+  if (e.loading || (!force && e.at && Date.now() - e.at < 30000)) return;
+  heldDetails.set(tok, { ...e, loading: true });
+  let next;
+  try { next = { d: await api("/api/copy/positions/" + tok), at: Date.now() }; } catch (err) { next = { d: e.d, error: err.message, at: Date.now() }; }
+  heldDetails.set(tok, next);
+  if (copyState && heldOpen.has(tok)) renderCopy(copyState);
+}
+function toggleHeld(tok) {
+  if (heldOpen.has(tok)) heldOpen.delete(tok); else { heldOpen.add(tok); freshenHeld(tok, true); }
+  if (copyState) renderCopy(copyState);
+}
+function heldDetailView(x, c) {
+  const e = heldDetails.get(x.token_id) || {}, d = e.d, sh = (v) => fmt(Math.round(v));
+  const you = h("div", {}, h("b", {}, "You: "), `${x.shares.toFixed(2)} shares at ${c(x.avg_price)} on average (${usd2(x.cost)}), now ${c(x.price)}: `,
+    h("span", { class: tone(x.pnl) || "muted" }, signed2(x.pnl)));
+  if (!d) return h("div", { class: "cwres" }, you, h("div", { class: e.error ? "down" : "muted", style: "margin-top:6px" },
+    e.error ? "Could not load the whales: " + e.error : "Reading the whales' trades in this market from Polymarket…"));
+  const game = d.market.start_ts && (d.market.start_kind === "game" || d.market.start_kind === "event")
+    ? (d.market.start_kind === "game" ? "Game " : "Event ") + (d.market.start_ts * 1000 > Date.now() ? "starts " : "started ") + whenLocal(d.market.start_ts) : null;
+  return h("div", { class: "cwres" }, you, game ? h("div", { class: "muted" }, game) : "",
+    d.whales.map((w) => h("div", { class: "cwhale" },
+      h("div", { class: "cwho" },
+        h("button", { type: "button", class: "chip", title: "Track record of this wallet", onclick: () => openWallet(w.wallet, d.title) }, "🔎 " + w.name),
+        w.copied ? "" : h("span", { class: "muted" }, "seen, not copied"), h("span", { class: "grow" }),
+        w.pnl === null ? h("span", { class: "muted" }, "result unknown")
+          : h("b", { class: "num " + (tone(w.pnl) || "muted"), title: "What this bet has made or lost for the whale at the current price, counting what was already sold" },
+            (w.pnl > 0 ? "+" : "") + money(w.pnl) + (w.pnl_pct === null ? "" : " (" + pct(w.pnl_pct) + ")"))),
+      h("p", { style: "margin:6px 0 0" },
+        w.avg_buy === null ? "No buy of this outcome found for this wallet. "
+          : `Entered at ${c(w.avg_buy)} on average` + (w.bought_shares ? `: ${money(w.bought_usd)} for ${sh(w.bought_shares)} shares` : "")
+            + (w.first_ts ? ", " + (w.last_ts - w.first_ts > 120 ? `from ${whenLocal(w.first_ts)} to ${whenLocal(w.last_ts)}` : whenLocal(w.first_ts)) : "") + ". ",
+        w.sold_shares ? `Sold ${w.sold_pct === null ? sh(w.sold_shares) + " shares" : w.sold_pct + "% of it"} for ${money(w.sold_usd)} at ${c(w.avg_sell)} on average; still holds ${sh(w.left_shares)} shares. `
+          : w.avg_buy === null ? "" : "Has not sold any of it. ",
+        w.copied ? `CopyBot bought ${usd2(w.you_usd)} for you at ${c(w.you_price)}, ${whenLocal(w.you_ts)}.` : ""),
+      w.moves.length > 1 ? h("table", { class: "ct moves", style: "margin-top:6px" },
+        h("thead", {}, h("tr", {}, h("th", {}, "When"), h("th", {}, ""), h("th", { class: "r" }, "Shares"), h("th", { class: "r" }, "Price"), h("th", { class: "r" }, "Amount"))),
+        h("tbody", {}, w.moves.map((m) => h("tr", {},
+          h("td", { style: "white-space:nowrap" }, whenLocal(m.ts)),
+          h("td", {}, h("b", {}, m.side === "BUY" ? "Bought" : "Sold"), m.phase === "live" ? h("span", { class: "pill live" }, "mid-game") : ""),
+          h("td", { class: "r" }, sh(m.shares)), h("td", { class: "r" }, c(m.price)), h("td", { class: "r" }, money(m.usd)))))) : "",
+      h("div", { class: "why" }, (w.more ? `Only the latest 8 of ${8 + w.more} moves are listed. ` : "")
+        + (w.partial ? "This wallet has more trades here than one page holds, so the result counts only the shares it still holds. " : "")
+        + (w.source === "desk" ? "Polymarket did not answer, so this counts only the trades CopyBot itself saw." : "")))),
+    e.error ? h("div", { class: "down" }, "Not updated: " + e.error) : "");
 }
 const walletOpen = new Set();   // wallets whose copy results are open
 function walletResults(w, mode) {
@@ -1103,6 +1161,8 @@ function walletResults(w, mode) {
       + ", not the wallet's own results. Open bets are valued at the current Polymarket price."
       + (st.bets > st.positions.length ? ` The table lists the latest ${st.positions.length} of ${st.bets} bets.` : "")));
 }
+const whenDay = (ts) => new Date(ts * 1000).toLocaleDateString([], { day: "numeric", month: "short" });
+const whenTime = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const whenLocal = (ts) => new Date(ts * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const copyOpen = new Set(), copyDetails = new Map();   // rows the person opened, and what was read for them
 async function toggleCopyRow(id) {
@@ -1240,9 +1300,10 @@ function soldNote(text, bad) {   // what the last Sell did, kept above the list 
 }
 function sellButton(x, mode) {
   // Two clicks: the first reads the price again and shows what the sale brings, the second sells. Live mode sells for real money.
-  const b = h("button", { type: "button", style: "font-size:12px;white-space:nowrap", title: "Sell all of this now. CopyBot will not buy this market again." }, "Sell");
+  const b = h("button", { type: "button", style: "font-size:12px;white-space:nowrap;flex:none", title: "Sell all of this now. CopyBot will not buy this market again." }, "Sell");
   let timer = null, cur = x;
-  const reset = () => { clearTimeout(timer); delete b.dataset.sure; b.classList.remove("kill"); b.disabled = false; b.textContent = "Sell"; };
+  const reset = () => { clearTimeout(timer); delete b.dataset.sure; b.classList.remove("kill"); b.disabled = false; b.textContent = "Sell";
+    if (b.parentElement) b.parentElement.style.flexWrap = ""; };
   b.addEventListener("click", async () => {
     if (b.dataset.sure !== "1") {
       b.dataset.sure = "0"; b.disabled = true; b.textContent = "Reading the price…";
@@ -1252,7 +1313,7 @@ function sellButton(x, mode) {
         if (!fresh) { reset(); renderCopy(copyState); return; }   // sold or ended meanwhile
         cur = fresh;
       } catch (e) { /* no fresh price: the server checks it again before it sells */ }
-      b.dataset.sure = "1"; b.disabled = false; b.classList.add("kill");
+      b.dataset.sure = "1"; b.disabled = false; b.classList.add("kill"); b.parentElement.style.flexWrap = "wrap";   // the question is long
       b.textContent = (mode === "live" ? "Sell for real: about " : "Sell for about ") + usd2(cur.value) + (cur.pnl < 0 ? ", loss " : ", profit ") + signed2(cur.pnl) + "?";
       timer = setTimeout(() => { reset(); if (copyState) renderCopy(copyState); }, 8000);
       return;

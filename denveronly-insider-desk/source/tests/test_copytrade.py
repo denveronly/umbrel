@@ -601,3 +601,47 @@ def test_results_per_wallet_add_up_to_the_total(setup):
     assert [w["name"] for w in v["wallets"]] == ["Navi", "Other"] and v["wallets"][1]["stats"]["roi"] == 80.0
     config.set_many({"copy_wallets": f"Navi={W}, New=0x{'ef' * 20}"})
     assert copytrade.view()["wallets"][1]["stats"] is None               # nothing copied from it yet
+
+
+def test_position_detail_names_the_whale_its_entry_and_its_result(setup, monkeypatch):
+    feed, fake, _ = setup
+    config.set_many({"copy_dry_balance": 100})
+    run()
+    t0 = db.now() - 5
+    feed.trades = [trade(1, usd=20_000, price=0.4, ts=t0), trade(2, usd=30_000, price=0.6, ts=t0)]      # one order in two fills: 100,000 shares at 50¢
+    run()
+    feed.trades.append(trade(3, side="SELL", usd=14_000, price=0.7))     # the whale sells 20,000 shares
+    run()
+    price(TOK, 0.65)
+    d = asyncio.run(copytrade.position_detail(TOK))
+    assert d["price"] == 0.65 and len(d["whales"]) == 1
+    w = d["whales"][0]
+    assert (w["name"], w["copied"], w["source"], w["partial"]) == ("Navi", True, "polymarket", False)
+    assert (w["bought_usd"], w["bought_shares"], w["avg_buy"], w["first_ts"]) == (50_000, 100_000, 0.5, t0)
+    assert (w["sold_usd"], w["sold_shares"], w["sold_pct"], w["left_shares"]) == (14_000, 20_000, 20, 80_000)
+    assert (w["pnl"], w["pnl_pct"]) == (16_000, 32.0)                    # 14,000 back + 80,000 x 65¢ - 50,000 paid
+    assert (w["you_usd"], w["you_price"]) == (5, 0.5) and [m["side"] for m in w["moves"]] == ["BUY", "SELL"]
+
+    async def dead(v2, v1, params):
+        raise OSError("no route")
+    monkeypatch.setattr(copytrade, "_api", dead)                         # Polymarket silent: what the bot itself saw
+    w = asyncio.run(copytrade.position_detail(TOK))["whales"][0]
+    assert w["source"] == "desk" and (w["bought_usd"], w["avg_buy"], w["pnl"]) == (50_000, 0.5, 16_000)
+    assert asyncio.run(copytrade.position_detail("nope")) is None
+
+
+def test_position_detail_of_a_wallet_with_too_many_trades_counts_what_it_still_holds(setup, monkeypatch):
+    feed, fake, _ = setup
+    config.set_many({"copy_dry_balance": 100})
+    run()
+    feed.trades = [trade(1, usd=20_000, price=0.5)]
+    run()
+    price(TOK, 0.6)
+
+    async def busy(v2, v1, params):
+        if "trades" in v2:
+            return [trade(i, usd=100, price=0.55) for i in range(500)]   # a full page: older buys are cut off
+        return [{"asset": TOK, "size": 300_000, "avgPrice": 0.45}]
+    monkeypatch.setattr(copytrade, "_api", busy)
+    w = asyncio.run(copytrade.position_detail(TOK))["whales"][0]
+    assert w["partial"] and (w["avg_buy"], w["left_shares"], w["pnl"], w["pnl_pct"]) == (0.45, 300_000, 45_000, 33.3)

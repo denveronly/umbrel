@@ -910,6 +910,84 @@ async def detail(trade_id: int) -> dict[str, Any] | None:
             "lag_s": (row["ts"] - row["whale_ts"]) if row["whale_ts"] and row["side"] != "REDEEM" else None}
 
 
+async def _whale_in(wallet: str, cond: str, token_id: str, ledger: list[Any]) -> dict[str, Any]:
+    """One wallet's own trades in one outcome: from Polymarket, else from what the bot saw of it."""
+    source, partial, trades = "polymarket", False, []
+    try:
+        rows = await asyncio.wait_for(_api("/v2/trades", "/trades", {"user": wallet, "market": cond, "limit": 500, "takerOnly": "false"}), 10)
+        partial = len(rows) >= 500
+        trades = [t for t in (norm(r, wallet) for r in rows) if t and t["token_id"] == token_id]
+    except Exception:
+        pass
+    if not trades:
+        source, partial = "desk", False
+        trades = [{"ts": r["whale_ts"] or r["ts"], "side": r["side"], "price": r["whale_price"] or 0, "usd": r["whale_usd"] or 0,
+                   "size": (r["whale_usd"] or 0) / r["whale_price"] if r["whale_price"] else 0} for r in ledger if r["wallet"] == wallet]
+    held = avg = None
+    if partial:   # more fills than one page holds, so the oldest buys are missing: ask for the position itself
+        try:
+            for r in await asyncio.wait_for(_api("/v2/positions", "/positions", {"user": wallet, "market": cond, "limit": 50}), 10):
+                if str(_pick(r, "asset", "asset_id", "token_id", default="")) == token_id:
+                    held, avg = _f(_pick(r, "current_size", "size")), _f(_pick(r, "avg_price", "avgPrice")) or None
+        except Exception:
+            pass
+    return {"source": source, "partial": partial, "trades": sorted(trades, key=lambda t: t["ts"]), "held": held, "avg": avg}
+
+
+async def position_detail(token_id: str) -> dict[str, Any] | None:
+    """Behind one open position: which copied wallets are in it, at what price and when they entered,
+    what they sold, and what the bet is worth to them now."""
+    m = mode()
+    ledger = db.all("SELECT * FROM copy_trades WHERE token_id=? AND mode=? AND side IN ('BUY','SELL') AND whale_uid NOT LIKE 'manual:%' ORDER BY id",
+                    (token_id, m))
+    if not ledger:
+        return None
+    cond = str(ledger[0]["condition_id"] or "").lower()
+    try:
+        await asyncio.wait_for(whales._lookup_times([cond]), 8)
+    except Exception:
+        pass
+    tm, who = _times(cond), names()
+    p = db.one("SELECT price, ts FROM copy_prices WHERE token_id=?", (token_id,))
+    px = float(p["price"]) if p and p["price"] is not None else None
+    wallets_in = list(dict.fromkeys(r["wallet"] for r in ledger if r["side"] == "BUY"))[:6]
+    got = await asyncio.gather(*(_whale_in(w, cond, token_id, ledger) for w in wallets_in))
+    out = []
+    for wallet, g in zip(wallets_in, got):
+        buys, sells = [t for t in g["trades"] if t["side"] == "BUY"], [t for t in g["trades"] if t["side"] == "SELL"]
+        b_sh, b_usd = sum(t["size"] for t in buys), sum(t["usd"] for t in buys)
+        s_sh, s_usd = sum(t["size"] for t in sells), sum(t["usd"] for t in sells)
+        avg = g["avg"] or (b_usd / b_sh if b_sh else None)
+        left = g["held"] if g["held"] is not None else max(0.0, b_sh - s_sh)
+        if g["partial"]:   # only the open part can be told for sure
+            pnl = left * (px - avg) if px is not None and avg and g["held"] is not None else None
+            basis = left * avg if avg else 0.0
+        else:
+            pnl = s_usd + left * px - b_usd if px is not None and b_usd else None
+            basis = b_usd
+        groups: dict[tuple[int, str], dict[str, Any]] = {}
+        for t in g["trades"]:   # one order fills in many pieces: one line per minute and side
+            x = groups.setdefault((t["ts"] // 60, t["side"]), {"ts": t["ts"], "side": t["side"], "shares": 0.0, "usd": 0.0})
+            x["shares"] += t["size"]
+            x["usd"] += t["usd"]
+        moves = [{**x, "shares": round(x["shares"], 2), "usd": round(x["usd"], 2), "price": round(x["usd"] / x["shares"], 4) if x["shares"] else None,
+                  "phase": phase(x["ts"], tm["start_ts"], tm["start_kind"])} for x in groups.values()]
+        mine = [r for r in ledger if r["wallet"] == wallet and r["side"] == "BUY" and r["status"] in ("filled", "dry")]
+        my_usd, my_sh = sum(r["usd"] for r in mine), sum(r["shares"] for r in mine)
+        out.append({"wallet": wallet, "name": who.get(wallet, wallet[:8]), "source": g["source"], "partial": g["partial"], "copied": bool(mine),
+                    "bought_shares": round(b_sh, 2), "bought_usd": round(b_usd, 2), "avg_buy": round(avg, 4) if avg else None,
+                    "first_ts": buys[0]["ts"] if buys else None, "last_ts": buys[-1]["ts"] if buys else None,
+                    "sold_shares": round(s_sh, 2), "sold_usd": round(s_usd, 2), "avg_sell": round(s_usd / s_sh, 4) if s_sh else None,
+                    "sold_pct": round(100 * min(1.0, s_sh / b_sh)) if b_sh and not g["partial"] else None,
+                    "left_shares": round(left, 2), "pnl": None if pnl is None else round(pnl, 2),
+                    "pnl_pct": round(100 * pnl / basis, 1) if pnl is not None and basis > 0 else None,
+                    "moves": moves[-8:], "more": max(0, len(moves) - 8),
+                    "you_usd": round(my_usd, 2), "you_price": round(my_usd / my_sh, 4) if my_sh else None,
+                    "you_ts": mine[0]["ts"] if mine else None})
+    return {"token_id": token_id, "title": ledger[0]["title"], "outcome": ledger[0]["outcome"], "price": px,
+            "price_ts": p["ts"] if p else None, "market": tm, "whales": out}
+
+
 def view(limit: int = 50) -> dict[str, Any]:
     m = mode()
     who = names()

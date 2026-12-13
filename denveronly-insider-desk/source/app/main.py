@@ -352,6 +352,15 @@ async def copy_trade_detail(trade_id: int) -> dict[str, Any]:
     return d
 
 
+@app.get("/api/copy/positions/{token_id}")
+async def copy_position(token_id: str) -> dict[str, Any]:
+    """Behind one open position: which copied wallets entered it, at what price and when, and their profit or loss now."""
+    d = await copytrade.position_detail(token_id)
+    if d is None:
+        raise HTTPException(404, "no such position")
+    return d
+
+
 @app.post("/api/copy/sell")
 async def copy_sell(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     """Sell button: sell all the bot holds of one outcome now; that market is never bought again."""

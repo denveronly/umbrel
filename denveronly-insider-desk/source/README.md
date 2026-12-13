@@ -177,6 +177,8 @@ the whale (that is how quickly trades show up on Polymarket's public feed).
 * **Results per wallet**: every wallet under "Wallets being copied" shows the profit and ROI of the bets copied from
   it, and opens (▸) to bets won, money bet, trades copied and skipped, and its latest bets. These are your results
   from copying it, not the wallet's own.
+* **Who is behind a position**: every open position opens (▸) to the copied wallet that entered it: its average
+  entry price, size and time, what it has sold, and what the bet has made or lost for it at the current price.
 * **Sells**: when the whale sells part of a position, the bot sells the same share of what *it*
   bought for you. It never touches positions you opened yourself.
 * **Sell by hand**: every open position has a **Sell** button. The first click reads the price again and shows what
