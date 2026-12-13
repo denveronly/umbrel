@@ -318,17 +318,41 @@ def copy_projection(rows: list[dict[str, Any]], days: int = 30) -> dict[str, Any
     floor_ts = db.now() - days * 86400
     min_whale, max_bet = float(config.get("copy_min_whale_usd")), float(config.get("copy_max_bet_usd"))
     max_price = float(config.get("copy_max_price"))
-    staked = profit = 0.0
-    n = 0
+    staked = profit = free_profit = free_staked = 0.0
+    n = won = lost = capped = bumped = 0
+    whale_cost = whale_pnl = 0.0
+    pct_mode, pct = config.get("copy_sizing") != "fixed", float(config.get("copy_pct"))
+    skipped = {"small": 0, "price": 0}
+    seen = set()
     for r in rows:
-        if r["state"] == "open" or r["ts"] < floor_ts or r["cost"] <= 0 or r["cost"] < min_whale or r["avg_price"] > max_price:
+        key = (r["condition_id"], r["outcome"])  # a position can show in two lists while it is being redeemed
+        if r["state"] == "open" or r["ts"] < floor_ts or r["cost"] < FREE_BELOW or key in seen:
             continue
-        stake = min(copytrade.size_usd(r["cost"]), max_bet)
-        staked += stake
-        profit += stake * r["pnl"] / r["cost"]
+        seen.add(key)
+        if r["cost"] < min_whale:
+            skipped["small"] += 1
+            continue
+        if r["avg_price"] > max_price:
+            skipped["price"] += 1
+            continue
+        want = copytrade.size_usd(r["cost"])
+        if pct_mode and want > r["cost"] * pct / 100 * 1.25:
+            bumped += 1  # the $1 minimum / whole-dollar round-up made this copy noticeably bigger than the percent
+        whale_cost, whale_pnl = whale_cost + r["cost"], whale_pnl + r["pnl"]
+        stake = min(want, max_bet)
+        capped += stake < want
+        ret = r["pnl"] / r["cost"]
+        staked, profit = staked + stake, profit + stake * ret
+        free_staked, free_profit = free_staked + want, free_profit + want * ret
+        won += r["pnl"] > 0.005
+        lost += r["pnl"] < -0.005
         n += 1
-    return {"bets": n, "staked": round(staked, 2), "profit": round(profit, 2),
-            "roi": round(100 * profit / staked, 1) if staked else None}
+    return {"bets": n, "won": won, "lost": lost, "capped": capped, "max_bet": max_bet, "skipped": skipped,
+            "staked": round(staked, 2), "profit": round(profit, 2), "roi": round(100 * profit / staked, 1) if staked else None,
+            # a true percent copy (no rounding, no cap) earns exactly the whale's ROI on these same bets
+            "prop_roi": round(100 * whale_pnl / whale_cost, 1) if whale_cost else None, "bumped": bumped,
+            # the same bets without the max-bet cap: shows how much the cap changes the picture
+            "uncapped_staked": round(free_staked, 2), "uncapped_profit": round(free_profit, 2)}
 
 
 def summary(wallet: str, rows: list[dict[str, Any]], name: str = "") -> dict[str, Any]:

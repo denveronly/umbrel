@@ -734,11 +734,12 @@ function renderPoly(d) {
   }
   const th = (t) => h("th", {}, t);
   $("poly").replaceChildren(h("table", { class: "plain" },
-    h("tr", {}, ["Wallet", "Bets", "Win", "ROI", "Profit", "30d ROI", "Your copy, 30d"].map(th)),
+    h("tr", {}, ["Wallet", "Bets", "Win", "ROI", "Profit", "30d ROI", "Copy ROI", "Your copy, 30d"].map(th)),
     rows.map((w) => h("tr", {},
       h("td", {}, h("a", { href: "/wallet#" + w.wallet, target: "_blank", rel: "noopener" }, (w.followed ? "🐋 " : "") + (w.name || w.wallet.slice(0, 8)))),
       h("td", {}, fmt(w.resolved.n)), h("td", {}, w.resolved.win_rate === null ? "–" : w.resolved.win_rate + "%"),
       h("td", {}, p(w.resolved.roi)), h("td", {}, sign(w.resolved.pnl)), h("td", {}, p(w.last_30d.roi)),
+      h("td", { title: "A pure percent copy of its last 30 days (no rounding, no cap)" }, w.copy_30d.bets ? p(w.copy_30d.prop_roi) : "–"),
       h("td", {}, w.copy_30d.bets ? sign(w.copy_30d.profit) : "–")))));
 }
 async function loadPoly() { try { renderPoly(await api("/api/polymarket")); } catch (e) { /* retried */ } }

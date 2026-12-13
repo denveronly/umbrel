@@ -176,7 +176,27 @@ def test_copy_projection_uses_auto_copy_sizing():
         (v2("0x4", "G vs H", 2000, 2000, "CLOSED", ts=now - 40 * 86400), "CLOSED"),  # older than 30 days
         (v2("0x5", "I vs J", 2000, 300, "OPEN"), "OPEN"),                            # not resolved
     ]]
-    assert wallets.copy_projection(rows) == {"bets": 2, "staked": 70, "profit": -40, "roi": -57.1}
+    c = wallets.copy_projection(rows + [rows[0]])   # a duplicate is counted once
+    assert {k: c[k] for k in ("bets", "staked", "profit", "roi", "won", "lost", "capped")} == {
+        "bets": 2, "staked": 70, "profit": -40, "roi": -57.1, "won": 1, "lost": 1, "capped": 1}
+    assert c["skipped"] == {"small": 1, "price": 0} and (c["uncapped_staked"], c["uncapped_profit"]) == (120, -90)
+    assert c["prop_roi"] == -75.0 and c["bumped"] == 0
+
+
+def test_a_profitable_whale_can_lose_for_you_when_the_cap_flattens_its_bets():
+    # Denis's case: ROI +42% over 5 bets, his copy negative. One huge winner, small losers; $50 cap.
+    from app import config
+    config.set_many({"copy_sizing": "percent", "copy_pct": 0.01, "copy_max_bet_usd": 50, "copy_min_whale_usd": 100})
+    now = db.now()
+    bets = [("0x1", 2_000_000, 1_400_000)] + [(f"0x{i}", 500_000, -500_000) for i in range(2, 4)] + \
+           [(f"0x{i}", 600_000, 60_000) for i in range(4, 6)]
+    rows = [wallets.norm_position(v2(c, "A vs B", cost, pnl, "CLOSED", ts=now - 3600), "CLOSED") for c, cost, pnl in bets]
+    whale_roi = wallets.analyse(W, rows)["last_30d"]["roi"]
+    c = wallets.copy_projection(rows)
+    assert whale_roi > 0 and c["profit"] < 0 and c["capped"] == 3 and c["uncapped_profit"] > 0
+    assert c["prop_roi"] == whale_roi          # a true percent copy earns exactly the whale's ROI
+    config.set_many({"copy_max_bet_usd": 1000})
+    assert wallets.copy_projection(rows)["roi"] == whale_roi
 
 
 def test_ranker_reads_followed_copied_and_looked_up_wallets(api):

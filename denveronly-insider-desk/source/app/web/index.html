@@ -1657,16 +1657,30 @@ const POLY_COLS = [
   ["pnl", "Profit", (w) => w.resolved.pnl, "Profit over the bets read"],
   ["n30", "30d bets", (w) => w.last_30d.n, null],
   ["roi30", "30d ROI", (w) => w.last_30d.roi ?? -1e9, "ROI of bets resolved in the last 30 days"],
-  ["copy", "Your copy, 30d", (w) => w.copy_30d.profit, "What copying its last 30 days with your CopyBot sizing would have made"],
+  ["croi", "Copy ROI", (w) => w.copy_30d.prop_roi ?? -1e9, "A pure percent copy of its last 30 days: no rounding, no cap. A true percent copy earns exactly this"],
+  ["copy", "Your copy, 30d", (w) => w.copy_30d.profit, "What copying its last 30 days with your real CopyBot settings (whole-dollar round-up, max bet) would have made"],
   ["form", "Form", (w) => (w.form.match(/W/g) || []).length / Math.max(1, w.form.length), "Last 10 results, newest first"],
 ];
+function copyTip(c) {
+  if (!c.bets) return "No bets in the last 30 days your settings would copy";
+  let t = `${c.bets} bets replayed: ${c.won} won, ${c.lost} lost. You'd have staked $${fmt(Math.round(c.staked))}, ROI ${pct(c.roi)}.`;
+  if (c.prop_roi !== null && c.prop_roi !== undefined && c.roi !== null && Math.abs(c.prop_roi - c.roi) >= 5)
+    t += `\nA pure percent copy would make ${pct(c.prop_roi)}; your settings change that:`;
+  if (c.bumped) t += `\n${c.bumped} small bets were rounded up to whole dollars (at least $1), so you'd put relatively more on them than the whale did.`;
+  if (c.capped) t += `\n${c.capped} hit your $${fmt(c.max_bet)} max bet, so the big ones weigh less for you than for the whale ` +
+    `(its ROI is weighted by bet size: one huge winner can carry many small losers). ` +
+    `Without the cap: ${signed(c.uncapped_profit)} on $${fmt(Math.round(c.uncapped_staked))}.`;
+  const sk = c.skipped || {};
+  if (sk.small || sk.price) t += `\nNot copied: ${sk.small || 0} under your minimum whale bet, ${sk.price || 0} above your max price.`;
+  return t;
+}
 function copyRule(c) {
   return c.sizing === "fixed" ? `$${c.fixed_usd} per bet` : `${c.pct}% of the whale's bet (at least $1)`;
 }
 function renderPoly() {
   if (!poly) return;
   const minOnly = $("poly-min").checked;
-  const col = POLY_COLS.find((c) => c[0] === polySort.key) || POLY_COLS[9];
+  const col = POLY_COLS.find((c) => c[0] === polySort.key) || POLY_COLS.find((c) => c[0] === "copy");
   const rows = poly.wallets.filter((w) => !minOnly || w.resolved.n >= 20)
     .sort((a, b) => { const x = col[2](a), y = col[2](b); return (x < y ? -1 : x > y ? 1 : 0) * polySort.dir; });
   const d = poly.desk || {};
@@ -1695,13 +1709,15 @@ function renderPoly() {
         h("td", { class: "r " + (tone(r.pnl) || "") }, signed(r.pnl)),
         h("td", { class: "r" }, fmt(l.n)),
         h("td", { class: "r " + (tone(l.roi) || "") }, l.roi === null ? "–" : pct(l.roi)),
+        h("td", { class: "r " + (tone(c.prop_roi) || ""), title: c.bets ? `Pure percent copy of ${c.bets} bets` : null }, c.bets && c.prop_roi !== null && c.prop_roi !== undefined ? pct(c.prop_roi) : "–"),
         h("td", { class: "r " + (tone(c.profit) || "") + (c.bets && c.profit === bestCopy ? " best" : ""),
-          title: c.bets ? `${c.bets} bets, $${fmt(Math.round(c.staked))} staked, ROI ${pct(c.roi)}` : "No bets in the last 30 days your settings would copy" },
+          title: copyTip(c) },
           c.bets ? signed(c.profit) : "–"),
         h("td", {}, h("div", { class: "form" }, [...w.form].map((x) => h("span", { class: x === "W" ? "W" : x === "L" ? "L" : "x" }, x === "·" ? "" : x)))));
     }) : h("tr", {}, h("td", { colspan: String(POLY_COLS.length), class: "muted" },
       poly.wallets.length ? "No wallet has 20+ resolved bets yet. Untick the box to see all." : "No wallets ranked yet."))));
-  $("poly-hint").textContent = "Click a column to sort, a wallet to open its full record. “Your copy, 30d” replays each wallet's bets that resolved in the last 30 days " +
+  $("poly-hint").textContent = "Click a column to sort, a wallet to open its full record. “Copy ROI” is what a pure percent copy of its last 30 days earns (the whale's own ROI on the bets you would copy). " +
+    "“Your copy, 30d” replays the same bets " +
     `with your CopyBot sizing (${copyRule(poly.copy)}, at most $${fmt(poly.copy.max_bet_usd)} a bet, skipping whale bets under $${fmt(poly.copy.min_whale_usd)}), ` +
     "at the whale's prices. It is a replay, not a promise: you would pay a little more per share, and the daily cap is not applied. " +
     "Wallets: the Whale Tracker's top list, the ones you copy and the ones you looked up.";
