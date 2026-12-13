@@ -29,6 +29,7 @@ def fixture(name: str, mode: str = "r"):
 def desk(tmp_path, monkeypatch):
     """A fresh database, data dir and (un-paused) Claude wrapper for every test."""
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("DESK_LOGIN", "off")  # tests/test_auth.py turns the login portal back on
     for k in ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "DASH_PASSWORD", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "SEC_CONTACT"):
         monkeypatch.delenv(k, raising=False)
     from app import committees, config, db, llm

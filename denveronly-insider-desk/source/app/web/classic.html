@@ -309,6 +309,10 @@ async function api(path, opts = {}) {
   if (init.method !== "GET") init.headers["X-Desk"] = "1";
   if (opts.body !== undefined) { init.headers["Content-Type"] = "application/json"; init.body = JSON.stringify(opts.body); }
   const r = await fetch(path, init);
+  if (r.status === 401 && path !== "/api/logout") {  // signed out (or the session ran out): back to the login page
+    location.href = "/login?next=" + encodeURIComponent(location.pathname + location.search);
+    throw new Error("Signed out");
+  }
   if (!r.ok) {
     let detail = r.statusText;
     try { detail = (await r.json()).detail || detail; } catch (e) { /* not JSON */ }
@@ -624,6 +628,42 @@ function renderLog(rows) {
     h("span", { class: "muted" }, e.bot), h("span", {}, (e.level === "error" ? "✕ " : e.level === "warn" ? "! " : "") + e.msg))));
 }
 
+// --- login (Settings > Login) -------------------------------------------------------
+async function loginFieldset(field) {
+  let acc;
+  try { acc = await api("/api/account"); } catch (e) { return null; }
+  if (!acc.enabled) return null;
+  const user = h("input", { type: "text", id: "acct-user", value: acc.username, autocomplete: "username", autocapitalize: "none", spellcheck: "false" });
+  const cur = h("input", { type: "password", id: "acct-current", autocomplete: "current-password" });
+  const pw1 = h("input", { type: "password", id: "acct-new", autocomplete: "new-password", placeholder: "leave blank to keep the password" });
+  const pw2 = h("input", { type: "password", id: "acct-new2", autocomplete: "new-password" });
+  const note = h("span", { class: "muted", role: "status" });
+  const tell = (t, kind) => { note.textContent = t; note.style.color = kind === "err" ? "var(--critical)" : kind === "ok" ? "var(--good)" : ""; };
+  const change = h("button", { type: "button", onclick: async () => {
+    tell("");
+    if (pw1.value !== pw2.value) { tell("The two new passwords differ.", "err"); return; }
+    if (!cur.value) { tell("Type your current password.", "err"); cur.focus(); return; }
+    change.disabled = true;
+    try {
+      await api("/api/account", { method: "POST", body: { current: cur.value, username: user.value.trim(), password: pw1.value } });
+      cur.value = pw1.value = pw2.value = "";
+      tell("Login changed. Other browsers were signed out.", "ok");
+    } catch (e) { tell(e.message, "err"); }
+    change.disabled = false;
+  } }, "Change login");
+  const out = h("button", { type: "button", onclick: async () => {
+    try { await api("/api/logout", { method: "POST" }); } catch (e) { /* signed out anyway */ }
+    location.href = "/login";
+  } }, "Sign out");
+  return h("fieldset", {}, h("legend", {}, "Login"),
+    acc.initial_password ? h("div", { class: "help", style: "color:var(--warning, #fbb315)" }, "You are using the password set at install. Change it here.") : null,
+    field("acct-user", "User name", user),
+    field("acct-current", "Current password", cur, "Needed for any change."),
+    field("acct-new", "New password", pw1, `At least ${acc.min_password} characters.`),
+    field("acct-new2", "New password again", pw2),
+    h("div", { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding-top:6px" }, change, out, note));
+}
+
 // --- settings ---------------------------------------------------------------------
 let settingsMeta = [];
 async function openSettings() {
@@ -641,6 +681,9 @@ async function openSettings() {
       return h("div", { class: "field" }, h("label", { for: id }, s.label), h("div", {}, input),
         s.help ? h("div", { class: "help" }, s.help) : null);
     }))));
+  const fs = await loginFieldset((id, label, input, help) =>
+    h("div", { class: "field" }, h("label", { for: id }, label), h("div", {}, input), help ? h("div", { class: "help" }, help) : null));
+  if (fs) $("settings-body").append(fs);
   say("");
   $("settings").showModal();
 }

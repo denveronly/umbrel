@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · Insider Desk</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23338ced'/%3E%3Cpath d='M8 21l5-6 4 3 7-9' fill='none' stroke='%23fff' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+:root { color-scheme: dark; --page: #0c0e11; --surface-1: #14171c; --surface-2: #1b1f26; --line: #262b33;
+  --text-primary: #eceef1; --text-secondary: #8d94a0; --accent: #338ced; --critical: #eb6263; --focus: #6aabf1; }
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; background: var(--page); color: var(--text-primary); display: grid; place-items: center; padding: 16px;
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+form { width: 100%; max-width: 340px; background: var(--surface-1); border: 1px solid var(--line); border-radius: 14px; padding: 28px 24px 24px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 17px; margin-bottom: 22px; }
+.logo { width: 30px; height: 30px; border-radius: 8px; background: var(--accent); display: grid; place-items: center; }
+label { display: block; color: var(--text-secondary); font-size: 12px; margin: 14px 0 5px; }
+input { width: 100%; font: inherit; color: inherit; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; }
+input:focus-visible, button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+button { width: 100%; margin-top: 22px; font: inherit; font-weight: 600; color: #fff; background: var(--accent); border: 0; border-radius: 8px; padding: 10px; cursor: pointer; }
+button:disabled { opacity: .55; cursor: default; }
+#msg { min-height: 20px; margin-top: 12px; font-size: 13px; color: var(--critical); }
+</style>
+</head>
+<body>
+<form id="f" novalidate>
+  <div class="brand"><span class="logo"><svg width="18" height="18" viewBox="0 0 32 32" aria-hidden="true"><path d="M8 21l5-6 4 3 7-9" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>Insider Desk</div>
+  <label for="u">User name</label>
+  <input id="u" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+  <label for="p">Password</label>
+  <input id="p" name="password" type="password" autocomplete="current-password" required>
+  <button id="go" type="submit">Sign in</button>
+  <div id="msg" role="alert"></div>
+</form>
+<script>
+const f = document.getElementById("f"), msg = document.getElementById("msg"), go = document.getElementById("go");
+function target() {
+  const n = new URLSearchParams(location.search).get("next") || "/";
+  return /^\/(?![\/\\])/.test(n) ? n : "/";  // only a path on this app, never another site
+}
+f.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  msg.textContent = ""; go.disabled = true;
+  try {
+    const r = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json", "X-Desk": "1" },
+      body: JSON.stringify({ username: f.username.value, password: f.password.value }) });
+    if (r.ok) { location.replace(target()); return; }
+    let detail = "Could not sign in.";
+    try { detail = (await r.json()).detail || detail; } catch (err) { /* not JSON */ }
+    msg.textContent = detail; f.password.value = ""; f.password.focus();
+  } catch (err) {
+    msg.textContent = "The app did not answer. Is it running?";
+  }
+  go.disabled = false;
+});
+</script>
+</body>
+</html>

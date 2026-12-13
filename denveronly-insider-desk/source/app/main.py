@@ -12,11 +12,12 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
+from urllib.parse import quote
 
 from fastapi import Body, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
-from . import __version__, config, copytrade, db, deep, llm, marks, net, scoring, wallets
+from . import __version__, auth, config, copytrade, db, deep, llm, marks, net, scoring, wallets
 from .bots import brief, chain, congress, convergence, form4, hyper, results, whales
 
 WEB = os.path.join(os.path.dirname(__file__), "web")
@@ -105,6 +106,7 @@ async def _loop(d: Desk, delay: float) -> None:
 async def lifespan(app: FastAPI):
     db.connect()
     db.prune()
+    auth.prune()
     marks.backfill()
     marks.dirty_all_followups()  # so the "Liked before" points show up on signals stored before 1.2.0
     tasks = []
@@ -121,21 +123,32 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Insider Desk", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None)
 
 
+PUBLIC = {"/healthz", "/login", "/api/login"}
+
+
 @app.middleware("http")
 async def guard(request: Request, call_next):
     path = request.url.path
     password = os.environ.get("DASH_PASSWORD", "")
     if password and path != "/healthz":
         ok = False
-        auth = request.headers.get("authorization", "")
-        if auth.lower().startswith("basic "):
+        header = request.headers.get("authorization", "")
+        if header.lower().startswith("basic "):
             try:
-                _, _, given = base64.b64decode(auth[6:]).decode().partition(":")
+                _, _, given = base64.b64decode(header[6:]).decode().partition(":")
                 ok = secrets.compare_digest(given, password)
             except Exception:
                 ok = False
         if not ok:
             return Response("Sign in", 401, {"WWW-Authenticate": 'Basic realm="Insider Desk"'})
+    # The login portal: everything but the login page itself needs a signed-in browser.
+    if auth.enabled() and path not in PUBLIC and not auth.session_ok(request.cookies.get(auth.COOKIE)):
+        if path.startswith("/api/"):
+            return JSONResponse({"detail": "sign in first"}, 401)
+        if request.method in ("GET", "HEAD"):
+            target = path + ("?" + request.url.query if request.url.query else "")
+            return RedirectResponse("/login" + ("" if target == "/" else "?next=" + quote(target, safe="")), 303)
+        return Response("Sign in first", 401)
     # Changes must come from this page's own script: a custom header forces a CORS preflight,
     # which other sites fail, so a stray web page can't rewrite settings behind your back.
     if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("x-desk") != "1":
@@ -151,6 +164,63 @@ async def guard(request: Request, call_next):
 @app.get("/healthz")
 async def healthz() -> dict[str, Any]:
     return {"ok": True, "version": __version__}
+
+
+@app.get("/login")
+async def login_page(request: Request) -> Response:
+    if not auth.enabled() or auth.session_ok(request.cookies.get(auth.COOKIE)):
+        return RedirectResponse("/", 303)
+    return FileResponse(os.path.join(WEB, "login.html"), media_type="text/html", headers={"Cache-Control": "no-store"})
+
+
+def _set_cookie(request: Request, response: Response, token: str) -> None:
+    https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    response.set_cookie(auth.COOKIE, token, max_age=auth.SESSION_DAYS * 86400, httponly=True, samesite="lax",
+                        secure=https, path="/")
+
+
+@app.post("/api/login")
+async def login(request: Request, body: dict[str, Any] = Body(...)) -> Response:
+    user, password = str(body.get("username", ""))[:100], str(body.get("password", ""))[:300]
+    try:
+        ok = auth.verify(user, password)  # wrong ones are capped (auth.MAX_FAILS), so the scrypt cost stays small
+    except auth.LockedOut as e:
+        db.log("desk", "login refused: too many wrong passwords", "error")
+        raise HTTPException(429, str(e)) from None
+    if not ok:
+        db.log("desk", f"wrong login for user {user[:40]!r}")
+        raise HTTPException(401, "Wrong user name or password.")
+    token = auth.new_session(request.headers.get("user-agent", ""))
+    response = JSONResponse({"ok": True})
+    _set_cookie(request, response, token)
+    return response
+
+
+@app.post("/api/logout")
+async def logout(request: Request) -> Response:
+    auth.end_session(request.cookies.get(auth.COOKIE))
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(auth.COOKIE, path="/")
+    return response
+
+
+@app.get("/api/account")
+async def account() -> dict[str, Any]:
+    c = auth.credentials()
+    return {"enabled": auth.enabled(), "username": c["user"], "initial_password": c["default"],
+            "min_password": auth.MIN_PASSWORD}
+
+
+@app.post("/api/account")
+async def change_account(request: Request, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Change the login. Needs the current password; other signed-in browsers are signed out."""
+    try:
+        auth.change(str(body.get("current", ""))[:300], str(body.get("username", ""))[:100],
+                    str(body.get("password", ""))[:300], request.cookies.get(auth.COOKIE))
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    db.log("desk", "login changed (other browsers signed out)")
+    return {"ok": True, "username": auth.credentials()["user"]}
 
 
 @app.get("/")

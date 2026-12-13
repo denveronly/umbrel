@@ -114,6 +114,11 @@ CREATE TABLE IF NOT EXISTS ai_usage (day TEXT PRIMARY KEY, calls INTEGER NOT NUL
 
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
+-- Signed-in browsers (app/auth.py): only a hash of each cookie is kept.
+CREATE TABLE IF NOT EXISTS auth_sessions (
+  token_hash TEXT PRIMARY KEY, created_ts INTEGER NOT NULL, seen_ts INTEGER NOT NULL, agent TEXT
+);
+
 -- Deep analyze: Claude's web research and odds for one signal, on request (app/deep.py).
 CREATE TABLE IF NOT EXISTS deep (
   signal_id INTEGER PRIMARY KEY, status TEXT NOT NULL,  -- running | done | error

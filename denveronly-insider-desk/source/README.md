@@ -91,6 +91,16 @@ Open `http://umbrel.local:8791`. This route has no Umbrel login in front of it,
 so set `DASH_PASSWORD` in `.env` if other people share your network. Settings,
 history and the token live in `./data`; keep that folder when you update.
 
+## Login
+
+Every page and API route needs a sign-in (`/login`, user `admin` and the password chosen
+at install). Change the user name and password in Settings > Login; only a salted scrypt
+hash is stored, and changing it signs out every other browser. Sessions last 30 days
+(HttpOnly cookie). Ten wrong passwords in five minutes pause logins for the rest of those
+five minutes. Set `DESK_LOGIN=off` to turn the portal off (for example behind another login).
+Locked out? Delete the `login` row from the `kv` table in `data/insider-desk.db` to go back to the
+install password.
+
 ## First run (three things)
 
 Open the dashboard and click **Settings**. The checklist at the top of the page
@@ -282,8 +292,8 @@ an environment variable (upper-case name); a value saved in the dashboard wins.
 | `WHALE_EXCLUDE_REGEX` | `(?i)\bup or down\b` | Skip short-fuse coin-flip markets |
 | `WHALES_INTERVAL_S` / `POLYMARKET_API` | `180` / `https://data-api.polymarket.com` | Polling, API base |
 
-Container-only variables: `DASH_PASSWORD` (basic-auth password for the
-dashboard), `TZ`, `PORT` (default 8787), `DATA_DIR` (default `/data`).
+Container-only variables: `DESK_LOGIN` (`off` turns the login portal off),
+`DASH_PASSWORD` (extra basic-auth password for the dashboard), `TZ`, `PORT` (default 8787), `DATA_DIR` (default `/data`).
 
 ## Known limits
 
