@@ -4,7 +4,7 @@ name: Insider Desk
 tagline: Desks that read insider, Congress, whale and crypto moves and ping Telegram
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.10.0"
+version: "1.10.2"
 port: 60088
 description: >-
   Insider Desk watches public record feeds around the clock and pings Telegram
@@ -48,6 +48,9 @@ releaseNotes: >-
   In dry run the balance is pretend money you set (default $100) and can restart; in live mode
   it is your real Polymarket cash plus the bot's open bets. Open bets are valued at current
   Polymarket prices, and a market that ends pays out or expires in the list.
+  1.10.2: every copied or skipped trade names the wallet, marks trades made mid-game, and opens
+  (▸) to show all that wallet bought and sold in the market and when. Prices of open bets are
+  re-read every 10 seconds.
 dependencies: []
 path: ""
 defaultUsername: ""
