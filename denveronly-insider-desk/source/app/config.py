@@ -159,11 +159,18 @@ FIELDS: list[Field] = [
     Field("copy_tell_skips", False, "bool", "Also tell me about skipped trades", "Auto-copy"),
     Field("copy_interval_s", 10, "int", "Check every (seconds)", "Auto-copy", lo=5, hi=600),
     Field("polymarket_private_key", "", "secret", "Polymarket private key", "Auto-copy",
-          "Only needed for live mode. On polymarket.com: profile menu > Settings > Export private key (email/Google "
-          "accounts), or your own wallet's key. Stored only in this app's database on your Umbrel and used only to "
+          "Only needed for live mode: 64 hex characters, it signs your orders. Signed up with email: while signed in to "
+          "Polymarket open reveal.magic.link/polymarket and press Export Private Key. Signed up with MetaMask or another "
+          "wallet: export that wallet's key. Not the Relayer API key (that one has dashes and goes below). Stored only in this app's database on your Umbrel and used only to "
           "sign orders. Use a separate account holding only what you are willing to let the bot spend."),
     Field("polymarket_wallet", "", "str", "Polymarket wallet address", "Auto-copy",
           "The address shown on your Polymarket profile (where your cash sits). Blank = worked out from the key."),
+    Field("polymarket_relayer_key", "", "secret", "Relayer API key (optional)", "Auto-copy",
+          "From polymarket.com > Settings > API keys > Relayer (looks like 01a2706b-4c80-...). Not a replacement for "
+          "the private key: orders are still signed with the key above. It lets the app set up your wallet and token "
+          "approvals without paying gas."),
+    Field("polymarket_relayer_address", "", "str", "Relayer key address (optional)", "Auto-copy",
+          "The Address shown next to that Relayer API key."),
     # --- Hyperliquid --------------------------------------------------------
     Field("hl_enabled", True, "bool", "Hyperliquid Whales (BTC, NEAR futures)", "Hyperliquid Whales",
           "Follows the most profitable Hyperliquid traders this month. Their positions are public, so the desk "
@@ -278,9 +285,12 @@ def _coerce(f: Field, raw: Any) -> Any:
             return clean_telegram_token(raw)
         if f.key == "telegram_chat_id":
             return clean_telegram_chat(raw)
-        if f.key in ("polymarket_private_key", "polymarket_wallet", "copy_wallets"):
+        if f.key in ("polymarket_private_key", "polymarket_wallet", "copy_wallets", "polymarket_relayer_key",
+                     "polymarket_relayer_address"):
             from . import copytrade
             return {"polymarket_private_key": copytrade.clean_key, "polymarket_wallet": copytrade.clean_address,
+                    "polymarket_relayer_key": copytrade.clean_relayer_key,
+                    "polymarket_relayer_address": copytrade.clean_address,
                     "copy_wallets": copytrade.clean_follow}[f.key](raw)
         v = str(raw).strip()
         if f.kind == "choice" and v not in f.choices:

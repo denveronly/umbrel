@@ -43,18 +43,37 @@ class Stopped(RuntimeError):
 
 # --- settings helpers --------------------------------------------------------------------------
 
+UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
 def clean_key(raw: Any) -> str:
     v = re.sub(r"\s+", "", str(raw)).strip("'\"`")
+    if UUID.fullmatch(v):
+        raise ValueError("That is a Polymarket Relayer API key (it has dashes). It goes in the \"Relayer API key\" field "
+                         "below. This field needs your wallet's private key: 64 hex characters (email accounts: "
+                         "reveal.magic.link/polymarket > Export Private Key).")
+    if ADDR.fullmatch(v):
+        raise ValueError("That is a wallet address (40 hex characters), not a private key. Addresses go in "
+                         "\"Polymarket wallet address\" or \"Relayer key address\". This field needs the private key: "
+                         "64 hex characters (email accounts: reveal.magic.link/polymarket > Export Private Key).")
     if v and not KEY.fullmatch(v):
         raise ValueError("That is not a wallet private key: it should be 64 hex characters (0-9, a-f), with or "
                          "without 0x in front. Never paste a seed phrase (words) here.")
     return ("0x" + v[2:] if v.lower().startswith("0x") else "0x" + v) if v else ""
 
 
+def clean_relayer_key(raw: Any) -> str:
+    v = re.sub(r"\s+", "", str(raw)).strip("'\"`")
+    if v and not UUID.fullmatch(v):
+        raise ValueError("Relayer API key: paste the API Key from polymarket.com > Settings > API keys "
+                         "(it looks like 01a2706b-4c80-7c0a-...).")
+    return v.lower()
+
+
 def clean_address(raw: Any) -> str:
     v = str(raw).strip()
     if v and not ADDR.fullmatch(v):
-        raise ValueError("polymarket_wallet: an address is 0x followed by 40 hex characters")
+        raise ValueError("an address is 0x followed by 40 hex characters")
     return v.lower()
 
 
@@ -178,8 +197,10 @@ async def live_client() -> Any:
     key = str(config.get("polymarket_private_key")).strip()
     wallet = str(config.get("polymarket_wallet")).strip()
     if not key:
-        raise RuntimeError("no Polymarket private key in Settings > Auto-copy")
-    if _client is not None and _client_for == (key, wallet):
+        raise RuntimeError("no Polymarket private key in Settings > Auto-copy. The Relayer API key alone can't sign "
+                           "orders: it only pays gas for wallet setup. Email accounts export it at reveal.magic.link/polymarket.")
+    wallet_id = (key, wallet + "|" + str(config.get("polymarket_relayer_key")) + str(config.get("polymarket_relayer_address")))
+    if _client is not None and _client_for == wallet_id:
         return _client
     try:
         from polymarket import AsyncSecureClient  # heavy (eth libraries): only loaded for live trading
@@ -190,8 +211,13 @@ async def live_client() -> Any:
             await _client.close()
         except Exception:
             pass
-    _client = await AsyncSecureClient.create(private_key=key, wallet=wallet or None)
-    _client_for = (key, wallet)
+    extra: dict[str, Any] = {}
+    rkey, raddr = str(config.get("polymarket_relayer_key")).strip(), str(config.get("polymarket_relayer_address")).strip()
+    if rkey and raddr:
+        from polymarket.auth import RelayerApiKey  # lets the SDK do wallet setup and approvals without gas
+        extra["api_key"] = RelayerApiKey(key=rkey, address=raddr)
+    _client = await AsyncSecureClient.create(private_key=key, wallet=wallet or None, **extra)
+    _client_for = wallet_id
     return _client
 
 

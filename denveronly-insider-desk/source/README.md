@@ -177,7 +177,7 @@ the whale (that is how quickly trades show up on Polymarket's public feed).
   (unfilled remainder is cancelled); trades older than 2 minutes are not chased; a Telegram
   message for every copied or failed trade; **Stop all copying** on the Copy tab; it switches
   itself off after 3 order failures in a row.
-* **Live mode** needs your Polymarket private key and wallet address in Settings. They are kept
+* **Live mode** needs your Polymarket private key (64 hex characters; email accounts export it at reveal.magic.link/polymarket) and wallet address in Settings. A Relayer API key from Polymarket is optional and does not replace the private key. They are kept
   only in this app's database on your Umbrel and used only to sign orders, through Polymarket's
   official SDK. Use an account that holds only what you are willing to let the bot spend.
 * Press **Test connection** before going live: it asks Polymarket whether your connection may

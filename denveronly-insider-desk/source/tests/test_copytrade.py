@@ -79,6 +79,13 @@ def test_safe_defaults():
     assert config.get("copy_enabled") is False and copytrade.mode() == "dry"
     with pytest.raises(ValueError):
         config.set_many({"polymarket_private_key": "word " * 12})
+    with pytest.raises(ValueError, match="Relayer API key"):
+        config.set_many({"polymarket_private_key": "01a2706b-4c80-7c0a-b67a-8d0000016194"})
+    with pytest.raises(ValueError, match="wallet address"):
+        config.set_many({"polymarket_private_key": "0x" + "86" * 20})
+    config.set_many({"polymarket_relayer_key": "01A2706B-4c80-7c0a-b67a-8d0000016194",
+                     "polymarket_relayer_address": "0x" + "86" * 20})
+    assert config.get("polymarket_relayer_key") == "01a2706b-4c80-7c0a-b67a-8d0000016194"
     config.set_many({"polymarket_private_key": "AB" * 32})
     assert config.get("polymarket_private_key") == "0x" + "AB" * 32
     assert all(s.get("is_set") is not None for s in config.public() if s["key"] == "polymarket_private_key")
