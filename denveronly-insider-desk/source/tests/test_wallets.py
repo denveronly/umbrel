@@ -162,3 +162,34 @@ def test_api_endpoints(api, monkeypatch):
         body = r.json()
         assert body["followed"]["rank"] == 3 and body["focus"] == "esports" and body["name"] == "fantasy7788"
         assert c.get("/api/wallets/nope").status_code == 400
+
+
+def test_copy_projection_uses_auto_copy_sizing():
+    from app import config
+    config.set_many({"copy_sizing": "percent", "copy_pct": 1, "copy_max_bet_usd": 50, "copy_min_whale_usd": 100,
+                     "copy_max_price": 0.95})
+    now = db.now()
+    rows = [wallets.norm_position(*a) for a in [
+        (v2("0x1", "A vs B", 2000, 1000, "CLOSED", ts=now - 86400), "CLOSED"),       # $20 copy, +50% -> +$10
+        (v2("0x2", "C vs D", 10000, -10000, "CLOSED", ts=now - 86400), "CLOSED"),    # $100 capped to $50 -> -$50
+        (v2("0x3", "E vs F", 50, 50, "CLOSED", ts=now - 86400), "CLOSED"),           # whale bet under $100: skipped
+        (v2("0x4", "G vs H", 2000, 2000, "CLOSED", ts=now - 40 * 86400), "CLOSED"),  # older than 30 days
+        (v2("0x5", "I vs J", 2000, 300, "OPEN"), "OPEN"),                            # not resolved
+    ]]
+    assert wallets.copy_projection(rows) == {"bets": 2, "staked": 70, "profit": -40, "roi": -57.1}
+
+
+def test_ranker_reads_followed_copied_and_looked_up_wallets(api):
+    from app import config
+    other, looked = "0x" + "cd" * 20, "0x" + "ef" * 20
+    db.run("INSERT INTO whale_wallets(wallet,name,pnl,vol,rank,refreshed_ts) VALUES(?,?,?,?,?,?)", (W, "fantasy7788", 1, 1, 1, db.now()))
+    config.set_many({"copy_wallets": f"Pal={other}"})
+    db.kv_set(f"wallet_pos4:{looked}", {"ts": db.now(), "rows": [], "truncated": False})
+    assert [w for w, _ in wallets.rank_wallets()] == [W, other, looked]
+    note = asyncio.run(wallets.rank_run_once())
+    assert note == "ranked 3 wallets"
+    r = wallets.ranking()
+    by = {x["wallet"]: x for x in r["wallets"]}
+    assert by[W]["name"] == "fantasy7788" and by[W]["resolved"]["n"] == 1 and by[other]["name"] == "Pal"
+    assert "copy_30d" in by[W] and r["copy"]["sizing"] in ("percent", "fixed")
+    assert all(c[1].get("cursor") is None for c in api if c[1].get("status") == "CLOSED")  # light: one page only

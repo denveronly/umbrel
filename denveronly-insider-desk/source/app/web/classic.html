@@ -229,6 +229,11 @@ legend { font-weight: 600; padding: 0; margin-bottom: 6px; }
   </section>
 
   <section class="card" style="margin-bottom:12px">
+    <h2>Polymarket wallets <small>ranked by what copying their last 30 days would have made; click one for its full record</small></h2>
+    <div id="poly" style="overflow:auto"></div>
+  </section>
+
+  <section class="card" style="margin-bottom:12px">
     <h2>The desks</h2>
     <div class="desks" id="desks"></div>
   </section>
@@ -676,6 +681,24 @@ async function loadSignals() {
   try { renderSignals(await api("/api/signals?" + q)); } catch (e) { /* retried */ }
 }
 async function loadLiked() { try { renderLiked(await api("/api/liked")); } catch (e) { /* retried */ } }
+function renderPoly(d) {
+  const sign = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + "$" + fmt(Math.round(Math.abs(v || 0)));
+  const p = (v) => (v === null || v === undefined ? "–" : (v > 0 ? "+" : "") + v + "%");
+  const rows = d.wallets.filter((w) => w.resolved.n >= 20).sort((a, b) => b.copy_30d.profit - a.copy_30d.profit).slice(0, 25);
+  if (!rows.length) {
+    $("poly").replaceChildren(h("p", { class: "muted" }, d.ts ? "No wallet with 20+ resolved bets yet." : "Ranking wallets… (Wallet Ranker desk)"));
+    return;
+  }
+  const th = (t) => h("th", {}, t);
+  $("poly").replaceChildren(h("table", { class: "plain" },
+    h("tr", {}, ["Wallet", "Bets", "Win", "ROI", "Profit", "30d ROI", "Your copy, 30d"].map(th)),
+    rows.map((w) => h("tr", {},
+      h("td", {}, h("a", { href: "/wallet#" + w.wallet, target: "_blank", rel: "noopener" }, (w.followed ? "🐋 " : "") + (w.name || w.wallet.slice(0, 8)))),
+      h("td", {}, fmt(w.resolved.n)), h("td", {}, w.resolved.win_rate === null ? "–" : w.resolved.win_rate + "%"),
+      h("td", {}, p(w.resolved.roi)), h("td", {}, sign(w.resolved.pnl)), h("td", {}, p(w.last_30d.roi)),
+      h("td", {}, w.copy_30d.bets ? sign(w.copy_30d.profit) : "–")))));
+}
+async function loadPoly() { try { renderPoly(await api("/api/polymarket")); } catch (e) { /* retried */ } }
 async function loadLog() { try { renderLog(await api("/api/events?limit=80")); } catch (e) { /* retried */ } }
 
 $("kinds").replaceChildren(...KINDS.map(([k, label]) => h("button", { type: "button", "aria-pressed": String(k === kind), onclick: (e) => {
@@ -694,7 +717,8 @@ action($("test-telegram"), async () => {
     : "Listening for up to 25 s: send any message to your bot in Telegram now…"));
 action($("test-digest"), async () => { await api("/api/test/digest", { method: "POST" }); return "Digest sent."; });
 
-loadOverview(); loadSignals(); loadLiked(); loadLog();
+loadOverview(); loadSignals(); loadLiked(); loadLog(); loadPoly();
+setInterval(() => { if (!document.hidden) loadPoly(); }, 60000);
 setInterval(() => { if (!document.hidden) loadLiked(); }, 60000);
 setInterval(() => { if (!document.hidden) loadOverview(); }, 10000);
 setInterval(() => { if (!document.hidden && !document.querySelector("#signals details[open]")) loadSignals(); }, 20000);

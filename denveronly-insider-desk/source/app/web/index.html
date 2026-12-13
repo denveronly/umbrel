@@ -302,6 +302,12 @@ legend { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; colo
 .whead .nm { font-size: 22px; font-weight: 650; letter-spacing: -0.015em; overflow-wrap: anywhere; }
 .whead .addr { font: 12px var(--mono); color: var(--text-secondary); }
 #wallet .strip .value { font-size: 24px; }
+.polyhead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+table.poly th { cursor: pointer; user-select: none; white-space: nowrap; }
+table.poly th[aria-sort] { color: var(--text-primary); }
+table.poly tbody tr { cursor: pointer; } table.poly tbody tr:hover { background: var(--surface-2); }
+table.poly td.wn { font-weight: 600; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+table.poly td.best { background: rgba(61,220,95,.08); }
 .cats { display: grid; grid-template-columns: minmax(110px, 1.2fr) 44px 1.6fr 52px 80px; gap: 6px 10px; align-items: center; font-size: 13px; }
 .cats .hd { font-size: 11px; color: var(--text-faint); text-transform: uppercase; letter-spacing: .05em; }
 .cats .focus { color: var(--warning); font-weight: 600; }
@@ -345,6 +351,7 @@ table.bets a { text-decoration: none; } table.bets a:hover { text-decoration: un
   <nav class="tabs" role="tablist" aria-label="Views">
     <button role="tab" data-view="signals" aria-selected="true">Signals <span class="count" id="n-signals"></span></button>
     <button role="tab" data-view="liked" aria-selected="false">Liked <span class="count" id="n-liked"></span></button>
+    <button role="tab" data-view="poly" aria-selected="false">Polymarket</button>
     <button role="tab" data-view="copy" aria-selected="false">Copy <span class="dot" id="copydot"></span></button>
     <button role="tab" data-view="system" aria-selected="false">System <span class="dot" id="sysdot"></span></button>
   </nav>
@@ -382,6 +389,19 @@ table.bets a { text-decoration: none; } table.bets a:hover { text-decoration: un
   <section class="view page" id="view-liked" hidden><div class="pwrap">
     <div class="strip" id="liked-kpis"></div>
     <div class="panel" style="margin-top:14px"><h2>Liked signals <small>did the same insider, member or wallet come back?</small></h2><div id="liked"></div></div>
+  </div></section>
+
+  <section class="view page" id="view-poly" hidden><div class="pwrap">
+    <div class="polyhead">
+      <div><h1 style="font-size:20px;margin:0 0 4px">Polymarket wallets</h1>
+        <div class="muted" style="font-size:13px" id="poly-sub"></div></div>
+      <span class="grow"></span>
+      <label class="muted" style="font-size:13px"><input type="checkbox" id="poly-min" checked> 20+ bets only</label>
+      <button type="button" id="poly-run">↻ Re-rank now</button>
+      <button type="button" id="poly-find">🔎 Find a wallet</button>
+    </div>
+    <div class="panel" style="margin-top:14px;padding:6px 10px;overflow:auto"><table class="bets poly" id="poly-table"></table></div>
+    <p class="hint" id="poly-hint"></p>
   </div></section>
 
   <section class="view page" id="view-copy" hidden><div class="pwrap">
@@ -501,9 +521,10 @@ let view = "signals";
 function show(v) {
   view = v;
   for (const b of document.querySelectorAll("nav.tabs button")) b.setAttribute("aria-selected", String(b.dataset.view === v));
-  for (const name of ["signals", "liked", "copy", "system"]) $("view-" + name).hidden = name !== v;
+  for (const name of ["signals", "liked", "poly", "copy", "system"]) $("view-" + name).hidden = name !== v;
   if (v === "liked") loadLiked();
   if (v === "copy") loadCopy();
+  if (v === "poly") loadPoly();
   if (v === "system") { loadOverview(); loadLog(); }
   history.replaceState(null, "", v === "signals" ? location.pathname : "#" + v);
 }
@@ -1202,6 +1223,72 @@ $("w-form").addEventListener("submit", (e) => {
 });
 $("wallet").addEventListener("click", (e) => { if (e.target === $("wallet")) $("wallet").close(); });  // click on the backdrop
 
+// --- Polymarket tab: every known wallet ranked by ROI and by what copying it would have made ---------
+let poly = null, polySort = { key: "copy", dir: -1 };
+const POLY_COLS = [
+  ["name", "Wallet", (w) => (w.name || w.wallet).toLowerCase(), null],
+  ["rank", "Top #", (w) => w.followed ? w.followed.rank : 9999, "Rank on Polymarket's profit leaderboard"],
+  ["kind", "Mostly", (w) => w.main_kind || "", "The kind of market most of its bets are in"],
+  ["n", "Bets", (w) => w.resolved.n, "Resolved bets read (the newest 1,000 of each kind of position)"],
+  ["win", "Win", (w) => w.resolved.win_rate ?? -1, "Share of resolved bets that made money"],
+  ["roi", "ROI", (w) => w.resolved.roi ?? -1e9, "Profit / staked over the bets read"],
+  ["pnl", "Profit", (w) => w.resolved.pnl, "Profit over the bets read"],
+  ["n30", "30d bets", (w) => w.last_30d.n, null],
+  ["roi30", "30d ROI", (w) => w.last_30d.roi ?? -1e9, "ROI of bets resolved in the last 30 days"],
+  ["copy", "Your copy, 30d", (w) => w.copy_30d.profit, "What copying its last 30 days with your Auto-copy sizing would have made"],
+  ["form", "Form", (w) => (w.form.match(/W/g) || []).length / Math.max(1, w.form.length), "Last 10 results, newest first"],
+];
+function copyRule(c) {
+  return c.sizing === "fixed" ? `$${c.fixed_usd} per bet` : `${c.pct}% of the whale's bet (at least $1)`;
+}
+function renderPoly() {
+  if (!poly) return;
+  const minOnly = $("poly-min").checked;
+  const col = POLY_COLS.find((c) => c[0] === polySort.key) || POLY_COLS[9];
+  const rows = poly.wallets.filter((w) => !minOnly || w.resolved.n >= 20)
+    .sort((a, b) => { const x = col[2](a), y = col[2](b); return (x < y ? -1 : x > y ? 1 : 0) * polySort.dir; });
+  const d = poly.desk || {};
+  $("poly-sub").textContent = poly.ts
+    ? `${fmt(poly.wallets.length)} wallets, ranked ${ago(poly.ts)}` + (d.state === "running" ? " · re-ranking now…" : d.next_ts ? ` · next ${rel(d.next_ts)}` : "")
+    : d.state === "running" ? "Ranking wallets for the first time… this takes a minute or two." : (d.note || "Not ranked yet.");
+  $("poly-run").disabled = d.state === "running";
+  const top = (k) => Math.max(...rows.map((w) => POLY_COLS.find((c) => c[0] === k)[2](w)));
+  const bestRoi = rows.length ? top("roi") : null, bestCopy = rows.length ? top("copy") : null;
+  $("poly-table").replaceChildren(
+    h("thead", {}, h("tr", {}, POLY_COLS.map(([k, label, , title]) => h("th", {
+      class: ["name", "kind", "form"].includes(k) ? null : "r", title, tabindex: "0",
+      "aria-sort": polySort.key === k ? (polySort.dir > 0 ? "ascending" : "descending") : null,
+      onclick: () => { polySort = { key: k, dir: polySort.key === k ? -polySort.dir : (k === "name" || k === "rank" ? 1 : -1) }; renderPoly(); },
+    }, label + (polySort.key === k ? (polySort.dir > 0 ? " ▲" : " ▼") : ""))))),
+    h("tbody", {}, rows.length ? rows.map((w) => {
+      const r = w.resolved, l = w.last_30d, c = w.copy_30d;
+      return h("tr", { onclick: () => openWallet(w.wallet), title: w.wallet },
+        h("td", { class: "wn" }, (w.followed ? "🐋 " : "") + (w.name || short(w.wallet))),
+        h("td", { class: "r muted" }, w.followed ? "#" + w.followed.rank : "–"),
+        h("td", { class: "muted" }, w.main_kind || "–"),
+        h("td", { class: "r" }, fmt(r.n)),
+        h("td", { class: "r" }, winRate(r)),
+        h("td", { class: "r " + (tone(r.roi) || "") + (r.roi !== null && r.roi === bestRoi ? " best" : "") }, r.roi === null ? "–" : pct(r.roi)),
+        h("td", { class: "r " + (tone(r.pnl) || "") }, signed(r.pnl)),
+        h("td", { class: "r" }, fmt(l.n)),
+        h("td", { class: "r " + (tone(l.roi) || "") }, l.roi === null ? "–" : pct(l.roi)),
+        h("td", { class: "r " + (tone(c.profit) || "") + (c.bets && c.profit === bestCopy ? " best" : ""),
+          title: c.bets ? `${c.bets} bets, $${fmt(Math.round(c.staked))} staked, ROI ${pct(c.roi)}` : "No bets in the last 30 days your settings would copy" },
+          c.bets ? signed(c.profit) : "–"),
+        h("td", {}, h("div", { class: "form" }, [...w.form].map((x) => h("span", { class: x === "W" ? "W" : x === "L" ? "L" : "x" }, x === "·" ? "" : x)))));
+    }) : h("tr", {}, h("td", { colspan: String(POLY_COLS.length), class: "muted" },
+      poly.wallets.length ? "No wallet has 20+ resolved bets yet. Untick the box to see all." : "No wallets ranked yet."))));
+  $("poly-hint").textContent = "Click a column to sort, a wallet to open its full record. “Your copy, 30d” replays each wallet's bets that resolved in the last 30 days " +
+    `with your Auto-copy sizing (${copyRule(poly.copy)}, at most $${fmt(poly.copy.max_bet_usd)} a bet, skipping whale bets under $${fmt(poly.copy.min_whale_usd)}), ` +
+    "at the whale's prices. It is a replay, not a promise: you would pay a little more per share, and the daily cap is not applied. " +
+    "Wallets: the Whale Tracker's top list, the ones you copy and the ones you looked up.";
+}
+async function loadPoly() { try { poly = await api("/api/polymarket"); renderPoly(); } catch (e) { $("poly-sub").textContent = "Could not load: " + e.message; } }
+$("poly-min").addEventListener("change", renderPoly);
+$("poly-find").addEventListener("click", () => openWallet(null));
+$("poly-run").addEventListener("click", async () => { $("poly-run").disabled = true; await api("/api/desks/rank/run", { method: "POST" }); setTimeout(loadPoly, 1500); });
+setInterval(() => { if (!document.hidden && view === "poly") loadPoly(); }, 15000);
+
 $("kinds").replaceChildren(...KINDS.map(([k, label]) => h("button", { type: "button", "aria-pressed": String(k === filt.kind), onclick: (e) => {
   filt.kind = k; filt.limit = 60; for (const b of $("kinds").children) b.setAttribute("aria-pressed", String(b === e.currentTarget)); loadSignals(); } }, label)));
 for (const [id, key] of [["f-line", "line"], ["f-liked", "liked"], ["f-noise", "noise"]]) {
@@ -1257,7 +1344,7 @@ $("resizer").addEventListener("keydown", (e) => {
 
 const start = location.hash.slice(1);
 loadOverview().then(loadSignals); loadLiked(); loadCopy();
-if (["liked", "copy", "system"].includes(start)) show(start);
+if (["liked", "poly", "copy", "system"].includes(start)) show(start);
 { // links from the classic page: /wallet#0x…?about=…
   const m = location.hash.match(/^#(0x[0-9a-fA-F]{40})(?:\?about=(.*))?$/);
   if (m) openWallet(m[1], m[2] ? decodeURIComponent(m[2]) : "");

@@ -122,11 +122,11 @@ def _base() -> str:
     return str(config.get("polymarket_api")).rstrip("/")
 
 
-async def _v2(wallet: str) -> tuple[list[dict[str, Any]], bool]:
+async def _v2(wallet: str, pages: int = V2_PAGES) -> tuple[list[dict[str, Any]], bool]:
     rows, truncated = [], False
     for status in ("CLOSED", "REDEEMABLE", "REDEEMABLE_LOST", "OPEN"):
         cursor = None
-        for page in range(V2_PAGES):
+        for page in range(pages):
             # Newest first. The default for CLOSED is biggest profit first, which for a wallet with more
             # bets than we read keeps only the winners and makes the win rate look like 95%+.
             params: dict[str, Any] = {"user": wallet, "status": status, "limit": 1000,
@@ -138,20 +138,20 @@ async def _v2(wallet: str) -> tuple[list[dict[str, Any]], bool]:
             cursor = ((r.get("pagination") or {}) if isinstance(r, dict) else {}).get("next_cursor")
             if not cursor:
                 break
-            if page == V2_PAGES - 1:
+            if page == pages - 1:
                 truncated = True
     return rows, truncated
 
 
-async def _v1(wallet: str) -> tuple[list[dict[str, Any]], bool]:
+async def _v1(wallet: str, pages: int = V1_CLOSED_PAGES) -> tuple[list[dict[str, Any]], bool]:
     rows, truncated = [], False
-    for i in range(V1_CLOSED_PAGES):
+    for i in range(pages):
         got = unwrap((await net.get(_base() + "/closed-positions", params={
             "user": wallet, "limit": 50, "offset": i * 50, "sortBy": "TIMESTAMP", "sortDirection": "DESC"}, retries=1)).json())
         rows += [p for p in (norm_position(x, "CLOSED") for x in got) if p]
         if len(got) < 50:
             break
-        truncated = i == V1_CLOSED_PAGES - 1
+        truncated = i == pages - 1
     for i in range(V1_OPEN_PAGES):
         got = unwrap((await net.get(_base() + "/positions", params={
             "user": wallet, "limit": 500, "offset": i * 500, "sizeThreshold": 0}, retries=1)).json())
@@ -161,12 +161,13 @@ async def _v1(wallet: str) -> tuple[list[dict[str, Any]], bool]:
     return rows, truncated
 
 
-async def fetch_positions(wallet: str) -> tuple[list[dict[str, Any]], bool, str]:
+async def fetch_positions(wallet: str, light: bool = False) -> tuple[list[dict[str, Any]], bool, str]:
     first = db.kv_get("polymarket_gen", "v2")
     last: Exception | None = None
     for gen in (first, "v1" if first == "v2" else "v2"):
         try:
-            rows, truncated = await (_v2 if gen == "v2" else _v1)(wallet)
+            rows, truncated = await (_v2(wallet, 1) if gen == "v2" else _v1(wallet, 20)) if light else \
+                await (_v2 if gen == "v2" else _v1)(wallet)
             return rows, truncated, gen
         except net.Blocked:
             raise
@@ -292,3 +293,78 @@ async def search(q: str) -> list[dict[str, Any]]:
     except Exception as e:  # search by name is a nicety; addresses and followed names still work
         db.log("wallets", f"Polymarket profile search failed: {type(e).__name__}: {e}"[:300], "warn")
     return out[:25]
+
+
+# --- the Polymarket tab: every known wallet ranked -------------------------------------------
+
+RANK_KEY = "wallet_rank"
+
+
+def copy_projection(rows: list[dict[str, Any]], days: int = 30) -> dict[str, Any]:
+    """What copying this wallet's resolved bets of the last `days` with your Auto-copy sizing would have made.
+    Uses the same per-bet size, cap, minimum whale bet and price ceiling as Auto-copy; not the daily cap."""
+    from . import copytrade
+    floor_ts = db.now() - days * 86400
+    min_whale, max_bet = float(config.get("copy_min_whale_usd")), float(config.get("copy_max_bet_usd"))
+    max_price = float(config.get("copy_max_price"))
+    staked = profit = 0.0
+    n = 0
+    for r in rows:
+        if r["state"] == "open" or r["ts"] < floor_ts or r["cost"] <= 0 or r["cost"] < min_whale or r["avg_price"] > max_price:
+            continue
+        stake = min(copytrade.size_usd(r["cost"]), max_bet)
+        staked += stake
+        profit += stake * r["pnl"] / r["cost"]
+        n += 1
+    return {"bets": n, "staked": round(staked, 2), "profit": round(profit, 2),
+            "roi": round(100 * profit / staked, 1) if staked else None}
+
+
+def summary(wallet: str, rows: list[dict[str, Any]], name: str = "") -> dict[str, Any]:
+    a = analyse(wallet, rows)
+    top = max(a["by_category"], key=lambda c: c["n"], default=None)
+    return {"wallet": wallet, "name": name or a["name"], "followed": a["followed"], "resolved": a["resolved"],
+            "last_30d": a["last_30d"], "open": a["open"], "form": a["form"][:10],
+            "main_kind": top["label"] if top else None, "copy_30d": copy_projection(rows)}
+
+
+def rank_wallets() -> list[tuple[str, str]]:
+    """Followed top wallets, wallets you copy, and wallets you looked up."""
+    from . import copytrade
+    out: dict[str, str] = {r["wallet"]: r["name"] for r in db.all("SELECT wallet, name FROM whale_wallets ORDER BY rank")}
+    for name, w in copytrade.follow_list():
+        out.setdefault(w, name)
+    for k in db.all("SELECT key FROM kv WHERE key LIKE 'wallet_pos4:%'"):
+        out.setdefault(k["key"].split(":", 1)[1], "")
+    return list(out.items())
+
+
+async def rank_run_once() -> str | None:
+    wallets = rank_wallets()
+    if not wallets:
+        return "waiting for the Whale Tracker to load the leaderboard"
+    done: dict[str, Any] = {}
+    failed = 0
+    for w, name in wallets:
+        try:
+            rows, truncated, _ = await fetch_positions(w, light=True)
+        except net.Blocked:
+            raise
+        except Exception:
+            failed += 1
+            continue
+        done[w] = summary(w, rows, name) | {"truncated": truncated, "ts": db.now()}
+    if failed == len(wallets):
+        raise RuntimeError("could not read any wallet from Polymarket")
+    old = db.kv_get(RANK_KEY, {}) or {}
+    keep = {w: v for w, v in (old.get("wallets") or {}).items() if w in dict(wallets) and w not in done}
+    db.kv_set(RANK_KEY, {"ts": db.now(), "wallets": keep | done})
+    return f"ranked {len(done)} wallets" + (f" ({failed} unreadable)" if failed else "")
+
+
+def ranking() -> dict[str, Any]:
+    d = db.kv_get(RANK_KEY, {}) or {}
+    return {"ts": d.get("ts"), "wallets": list((d.get("wallets") or {}).values()),
+            "copy": {"sizing": config.get("copy_sizing"), "pct": float(config.get("copy_pct")),
+                     "fixed_usd": float(config.get("copy_fixed_usd")), "max_bet_usd": float(config.get("copy_max_bet_usd")),
+                     "min_whale_usd": float(config.get("copy_min_whale_usd"))}}

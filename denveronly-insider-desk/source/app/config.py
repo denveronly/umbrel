@@ -114,6 +114,10 @@ FIELDS: list[Field] = [
     Field("whales_interval_s", 180, "int", "Poll every (seconds)", "Whale Tracker", lo=60, hi=86400),
     Field("polymarket_api", "https://data-api.polymarket.com", "str", "Polymarket Data API base URL",
           "Whale Tracker"),
+    Field("rank_enabled", True, "bool", "Rank wallets on the Polymarket tab", "Whale Tracker",
+          "Reads the newest 1,000 bets of every followed, copied and looked-up wallet for win rate, ROI and "
+          "what copying it would have made."),
+    Field("rank_interval_s", 21600, "int", "Re-rank wallets every (seconds)", "Whale Tracker", lo=1800, hi=604800),
     # --- Auto-copy --------------------------------------------------------
     Field("copy_enabled", False, "bool", "Auto-copy wallets", "Auto-copy",
           "Copies every new buy and sell of the wallets below with your own money (or pretends to, in dry run). "

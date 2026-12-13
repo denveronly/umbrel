@@ -48,6 +48,8 @@ DESKS = [
          hyper.run_once, lambda: config.get("hl_interval_s"), lambda: config.get("hl_enabled")),
     Desk("chain", "Exchange Flows", "Big BTC and NEAR transfers into or out of exchange wallets",
          chain.run_once, lambda: config.get("chain_interval_s"), lambda: config.get("chain_enabled")),
+    Desk("rank", "Wallet Ranker", "Win rate, ROI and copy profit of every followed Polymarket wallet (Polymarket tab)",
+         wallets.rank_run_once, lambda: config.get("rank_interval_s"), lambda: config.get("rank_enabled"), timeout=1800),
     Desk("copy", "Auto-copy", "Copies the buys and sells of the wallets you chose (Settings > Auto-copy)",
          copytrade.run_once, lambda: config.get("copy_interval_s"), lambda: config.get("copy_enabled"), timeout=120),
     Desk("convergence", "Convergence", "Scores every survivor out of 100; Claude makes the judgement calls",
@@ -293,6 +295,14 @@ async def deep_start(signal_id: int) -> dict[str, Any]:
 @app.get("/api/signals/{signal_id}/deep")
 async def deep_get(signal_id: int) -> dict[str, Any]:
     return deep.view(signal_id) or {"status": "none"}
+
+
+@app.get("/api/polymarket")
+async def polymarket_ranking() -> dict[str, Any]:
+    """Every known Polymarket wallet with win rate, ROI and the 30-day copy projection."""
+    d = wallets.ranking()
+    d["desk"] = _desk_view(BY_NAME["rank"])
+    return d
 
 
 @app.get("/api/wallets")
