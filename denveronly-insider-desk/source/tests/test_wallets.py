@@ -125,6 +125,7 @@ def test_profile_pages_through_v2_and_caches(api):
     p = asyncio.run(wallets.profile(W.upper().replace("0X", "0x")))
     assert p["resolved"]["n"] == 2 and p["resolved"]["win_rate"] == 50.0 and not p["truncated"]
     assert [c[1].get("cursor") for c in api if c[1]["status"] == "CLOSED"] == [None, "p2"]
+    assert all(c[1]["sort_by"] == "TIMESTAMP" and c[1]["sort_direction"] == "DESC" for c in api)  # never biggest-profit-first
     n = len(api)
     asyncio.run(wallets.profile(W))
     assert len(api) == n            # served from the cache

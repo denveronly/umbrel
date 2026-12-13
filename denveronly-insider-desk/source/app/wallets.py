@@ -120,7 +120,10 @@ async def _v2(wallet: str) -> tuple[list[dict[str, Any]], bool]:
     for status in ("CLOSED", "REDEEMABLE", "REDEEMABLE_LOST", "OPEN"):
         cursor = None
         for page in range(V2_PAGES):
-            params: dict[str, Any] = {"user": wallet, "status": status, "limit": 1000}
+            # Newest first. The default for CLOSED is biggest profit first, which for a wallet with more
+            # bets than we read keeps only the winners and makes the win rate look like 95%+.
+            params: dict[str, Any] = {"user": wallet, "status": status, "limit": 1000,
+                                      "sort_by": "TIMESTAMP", "sort_direction": "DESC"}
             if cursor:
                 params["cursor"] = cursor
             r = (await net.get(_base() + "/v2/positions", params=params, retries=1)).json()
@@ -236,7 +239,7 @@ async def profile(wallet: str, *, refresh: bool = False, about: str = "") -> dic
     wallet = wallet.strip().lower()
     if not is_address(wallet):
         raise ValueError("not a wallet address (0x followed by 40 hex characters)")
-    key = f"wallet_pos2:{wallet}"  # v2 of the cache: stakes were wrong in 1.6.0
+    key = f"wallet_pos3:{wallet}"  # v2 of the cache: 1.6.0/1.6.1 stakes and order were wrong
     cached = db.kv_get(key)
     if cached and not refresh and db.now() - cached["ts"] < TTL:
         rows, truncated, ts = cached["rows"], cached["truncated"], cached["ts"]
@@ -252,8 +255,8 @@ async def profile(wallet: str, *, refresh: bool = False, about: str = "") -> dic
 
 def _forget_old() -> None:
     """Keep at most 30 cached wallets."""
-    db.run("DELETE FROM kv WHERE key LIKE 'wallet_positions:%'")  # 1.6.0 cache
-    keys = db.all("SELECT key FROM kv WHERE key LIKE 'wallet_pos2:%' ORDER BY key")
+    db.run("DELETE FROM kv WHERE key LIKE 'wallet_positions:%' OR key LIKE 'wallet_pos2:%'")  # older caches
+    keys = db.all("SELECT key FROM kv WHERE key LIKE 'wallet_pos3:%' ORDER BY key")
     if len(keys) > 30:
         stamps = sorted(((db.kv_get(k["key"]) or {}).get("ts", 0), k["key"]) for k in keys)
         for _, k in stamps[:len(keys) - 30]:

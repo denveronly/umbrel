@@ -978,7 +978,7 @@ function renderWallet(p) {
       h("tbody", {}, p.open_bets.map((b) => betRow(b, true))))] : null,
     h("p", { class: "hint" }, "Resolved = sold, redeemed, or the market settled (unredeemed losers count as losses). Won = the bet made money. ",
       "Kinds of market are guessed from the titles. Data: Polymarket Data API, fetched " + ago(p.fetched_ts) + ".",
-      p.truncated ? " This wallet has more bets than the desk reads, so only the latest are counted." : "")].flat().filter(Boolean));
+      p.truncated ? " This wallet has more bets than the desk reads, so the numbers cover only its latest few thousand bets." : "")].flat().filter(Boolean));
 }
 $("open-wallet").addEventListener("click", () => openWallet(null));
 $("w-close").addEventListener("click", () => $("wallet").close());
