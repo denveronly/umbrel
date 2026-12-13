@@ -335,6 +335,15 @@ async def copy_stop() -> dict[str, Any]:
     return {"ok": True}
 
 
+@app.get("/api/copy/trades/{trade_id}")
+async def copy_trade_detail(trade_id: int) -> dict[str, Any]:
+    """Behind one copied or skipped trade: the wallet, all it bought and sold in that market and when, mid-game or not."""
+    d = await copytrade.detail(trade_id)
+    if d is None:
+        raise HTTPException(404, "no such trade")
+    return d
+
+
 @app.post("/api/copy/reset-dry")
 async def copy_reset_dry() -> dict[str, Any]:
     """Start the dry run over with the starting balance from Settings. Live trades are never touched."""

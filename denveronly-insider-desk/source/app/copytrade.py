@@ -647,6 +647,11 @@ async def run_once() -> str | None:
                 late += 1  # made while copying was off or the feed lagged: never chase it
                 continue
             fresh.append(t)
+        if fresh:   # game start times, for the "mid-game" mark and the end-date limit (one request, remembered)
+            try:
+                await asyncio.wait_for(whales._lookup_times(sorted({str(t["condition_id"]).lower() for t in fresh})), 8)
+            except Exception:
+                pass
         for t in merge(fresh):
             if tr is None:
                 tr = await trader()
@@ -664,9 +669,86 @@ async def run_once() -> str | None:
 
 # --- dashboard --------------------------------------------------------------------------------
 
+def phase(ts: int, start_ts: int | None, start_kind: str | None) -> str:
+    """When a trade was made relative to the game: 'before', 'live' (mid-game) or '' when there is no game start."""
+    if not start_ts or start_kind not in ("game", "event"):
+        return ""   # start_kind 'market' is only the day the market was listed
+    return "live" if ts >= start_ts else "before"
+
+
+def names() -> dict[str, str]:
+    out = {r["wallet"]: r["name"] for r in db.all("SELECT wallet, name FROM whale_wallets")}
+    out.update({w: n for n, w in follow_list()})
+    return out
+
+
+def _times(cond: str) -> dict[str, Any]:
+    r = db.one("SELECT start_ts, start_kind, end_ts FROM market_times WHERE condition_id=?", (str(cond).lower(),))
+    return dict(r) if r else {"start_ts": None, "start_kind": None, "end_ts": None}
+
+
+async def detail(trade_id: int) -> dict[str, Any] | None:
+    """Everything behind one row: which wallet, all it bought and sold in this market and when, and whether
+    it traded while the game was on. Read from Polymarket; if that fails, from what the bot itself saw."""
+    row = db.one("SELECT * FROM copy_trades WHERE id=?", (trade_id,))
+    if row is None:
+        return None
+    wallet, cond = row["wallet"], str(row["condition_id"] or "").lower()
+    try:
+        await asyncio.wait_for(whales._lookup_times([cond]), 8)
+    except Exception:
+        pass
+    tm = _times(cond)
+    source = "polymarket"
+    try:
+        rows = await _api("/v2/trades", "/trades", {"user": wallet, "market": cond, "limit": 500, "takerOnly": "false"})
+        trades = [t for t in (norm(r, wallet) for r in rows) if t and str(t["condition_id"]).lower() == cond]
+    except Exception:
+        trades = []
+    if not trades:   # Polymarket did not answer (or lists nothing): the bot's own record of this wallet in this market
+        source = "desk"
+        trades = [{"ts": r["whale_ts"], "side": r["side"], "outcome": r["outcome"], "price": r["whale_price"] or 0,
+                   "usd": r["whale_usd"] or 0, "size": (r["whale_usd"] or 0) / r["whale_price"] if r["whale_price"] else 0,
+                   "token_id": r["token_id"]}
+                  for r in db.all("SELECT * FROM copy_trades WHERE wallet=? AND condition_id=? AND side IN ('BUY','SELL')",
+                                  (wallet, row["condition_id"]))]
+    # one order fills in many pieces: show it as one line per minute, side and outcome
+    groups: dict[tuple[int, str, str], dict[str, Any]] = {}
+    for t in sorted(trades, key=lambda t: t["ts"]):
+        g = groups.setdefault((t["ts"] // 60, t["side"], t["outcome"]), {"ts": t["ts"], "side": t["side"], "outcome": t["outcome"],
+                                                                         "shares": 0.0, "usd": 0.0, "fills": 0})
+        g["shares"] += t["size"]
+        g["usd"] += t["usd"]
+        g["fills"] += 1
+    moves = []
+    for g in groups.values():
+        moves.append({**g, "shares": round(g["shares"], 2), "usd": round(g["usd"], 2),
+                      "price": round(g["usd"] / g["shares"], 4) if g["shares"] else None,
+                      "phase": phase(g["ts"], tm["start_ts"], tm["start_kind"]),
+                      "this": g["side"] == row["side"] and g["outcome"] == row["outcome"] and abs(g["ts"] - (row["whale_ts"] or 0)) < 90})
+    mine = [m for m in moves if m["outcome"] == row["outcome"]]
+    b_sh, b_usd = sum(m["shares"] for m in mine if m["side"] == "BUY"), sum(m["usd"] for m in mine if m["side"] == "BUY")
+    s_sh, s_usd = sum(m["shares"] for m in mine if m["side"] == "SELL"), sum(m["usd"] for m in mine if m["side"] == "SELL")
+    return {"id": trade_id, "wallet": wallet, "name": names().get(wallet, wallet[:8]), "source": source,
+            "market": {"title": row["title"], "outcome": row["outcome"], **tm},
+            "moves": moves[-60:], "more": max(0, len(moves) - 60),
+            "summary": {"bought_shares": round(b_sh, 2), "bought_usd": round(b_usd, 2), "avg_buy": round(b_usd / b_sh, 4) if b_sh else None,
+                        "sold_shares": round(s_sh, 2), "sold_usd": round(s_usd, 2), "avg_sell": round(s_usd / s_sh, 4) if s_sh else None,
+                        "sold_pct": round(100 * min(1.0, s_sh / b_sh)) if b_sh else None,
+                        "sold_mid_game": any(m["side"] == "SELL" and m["phase"] == "live" for m in mine),
+                        "sold_before_game": any(m["side"] == "SELL" and m["phase"] == "before" for m in mine),
+                        "bought_mid_game": any(m["side"] == "BUY" and m["phase"] == "live" for m in mine)},
+            "lag_s": (row["ts"] - row["whale_ts"]) if row["whale_ts"] and row["side"] != "REDEEM" else None}
+
+
 def view(limit: int = 50) -> dict[str, Any]:
     m = mode()
-    rows = [dict(r) for r in db.all("SELECT * FROM copy_trades ORDER BY id DESC LIMIT ?", (max(1, min(limit, 300)),))]
+    who = names()
+    rows = [dict(r) for r in db.all("SELECT t.*, mt.start_ts, mt.start_kind FROM copy_trades t LEFT JOIN market_times mt "
+                                    "ON mt.condition_id = lower(t.condition_id) ORDER BY t.id DESC LIMIT ?", (max(1, min(limit, 300)),))]
+    for r in rows:
+        r["whale_name"] = who.get(r["wallet"], r["wallet"][:8])
+        r["phase"] = "" if r["side"] == "REDEEM" else phase(r["whale_ts"] or r["ts"], r.pop("start_ts"), r.pop("start_kind"))
     p = portfolio(m)
     held = p.pop("held")
     return {"enabled": bool(config.get("copy_enabled")), "mode": m,

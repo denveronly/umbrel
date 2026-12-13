@@ -395,3 +395,41 @@ def test_live_balance_uses_polymarket_cash(setup, monkeypatch):
     assert fake.calls[-1][2] == 13 and copytrade.live_cash() == 0
     p = copytrade.portfolio()
     assert p["cash"] == 0 and p["positions"] == 13 and p["equity"] == 13 and p["start"] is None
+
+
+def test_trade_detail_says_who_what_when_and_marks_mid_game_sells(setup):
+    feed, fake, _ = setup
+    run()
+    start = db.now() - 1800                                              # the game began half an hour ago
+    db.run("INSERT INTO market_times(condition_id,start_ts,start_kind,end_ts,checked_ts) VALUES('0xc1',?,?,?,?)",
+           (start, "game", start + 7200, db.now()))
+    early = [trade(i, usd=100_000, price=0.5, ts=start - 3600 + i) for i in (1, 2)]        # two fills an hour before the start
+    late_sell = trade(3, side="SELL", usd=60_000, price=0.6, ts=db.now() - 5)              # sold during the game
+    other = {**trade(4, ts=db.now() - 5), "conditionId": "0xother"}
+    feed.trades = early + [late_sell, other]
+    run()
+    row = db.one("SELECT id FROM copy_trades WHERE side='SELL'")
+    d = asyncio.run(copytrade.detail(row["id"]))
+    assert d["name"] == "Navi" and d["source"] == "polymarket" and d["market"]["start_kind"] == "game"
+    assert [(m["side"], m["phase"], m["fills"]) for m in d["moves"]] == [("BUY", "before", 2), ("SELL", "live", 1)]
+    assert d["moves"][0]["usd"] == 200_000 and d["moves"][1]["this"] is True and d["moves"][0]["this"] is False
+    sm = d["summary"]
+    assert sm["sold_mid_game"] and not sm["bought_mid_game"] and sm["sold_pct"] == 25 and sm["avg_buy"] == 0.5 and sm["avg_sell"] == 0.6
+    v = copytrade.view()
+    sell = next(t for t in v["trades"] if t["side"] == "SELL")
+    assert sell["phase"] == "live" and sell["whale_name"] == "Navi" and "start_ts" not in sell
+    assert asyncio.run(copytrade.detail(999999)) is None
+
+
+def test_trade_detail_falls_back_to_what_the_bot_saw(setup, monkeypatch):
+    feed, fake, _ = setup
+    run()
+    feed.trades = [trade(1, usd=200_000, price=0.5)]
+    run()
+
+    async def down(*a, **k):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(copytrade, "_api", down)
+    d = asyncio.run(copytrade.detail(db.one("SELECT id FROM copy_trades")["id"]))
+    assert d["source"] == "desk" and len(d["moves"]) == 1 and d["moves"][0]["usd"] == 200_000 and d["moves"][0]["phase"] == ""
