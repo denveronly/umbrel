@@ -1039,9 +1039,9 @@ function renderCopy(d) {
     h("span", { class: "num", style: "text-align:right;white-space:nowrap", title: `${x.shares.toFixed(2)} shares bought at ${c(x.avg_price)}, now ${c(x.price)}` + (x.priced ? "" : " (no price yet, counted at cost)") },
       usd2(x.value), " ", h("span", { class: tone(x.pnl) || "muted" }, signed2(x.pnl))))))
     : h("p", { class: "muted", style: "margin:0" }, "None."));
-  $("copy-hint").textContent = "Buys and sells are read from Polymarket's public trade feed every few seconds and copied with a market order "
+  $("copy-hint").textContent = "Buys and sells are read from Polymarket's public trade feed every " + d.interval_s + " seconds and copied with a market order "
     + "that never pays more than the whale's price plus your slippage setting; whatever can't fill is cancelled. Sells copy the same share "
-    + "the whale sold, and only of what the bot bought. Balance = cash plus open bets at their current Polymarket price, re-read every 5 minutes while CopyBot is on; "
+    + "the whale sold, and only of what the bot bought. Balance = cash plus open bets at their current Polymarket price, re-read every " + d.price_interval_s + " seconds while CopyBot is on; "
     + "a market that ends pays $1 a share or nothing. Dry run fills at the whale's price, so real results will be a little worse. Polymarket is blocked by Ukrainian internet providers since January 2026: press Test connection before going live.";
 }
 const whenLocal = (ts) => new Date(ts * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });

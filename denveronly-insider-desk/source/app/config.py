@@ -164,7 +164,12 @@ FIELDS: list[Field] = [
           "For example (?i)up or down to skip 15-minute coin-flip markets."),
     Field("copy_telegram", True, "bool", "Telegram message for every copied trade", "CopyBot"),
     Field("copy_tell_skips", False, "bool", "Also tell me about skipped trades", "CopyBot"),
-    Field("copy_interval_s", 10, "int", "Check every (seconds)", "CopyBot", lo=5, hi=600),
+    Field("copy_interval_s", 10, "int", "Look for new whale trades every (seconds)", "CopyBot",
+          "One request per copied wallet each time. Polymarket allows 200 trade requests per 10 seconds, so 10 seconds "
+          "is far inside the limit even with dozens of wallets.", lo=5, hi=600),
+    Field("copy_price_interval_s", 10, "int", "Re-read prices of your open bets every (seconds)", "CopyBot",
+          "Keeps the balance, profit and graph current. One request per 20 open markets each time (Polymarket allows 300 "
+          "per 10 seconds). Your real cash in live mode is re-read once a minute.", lo=5, hi=3600),
     Field("polymarket_private_key", "", "secret", "Polymarket private key", "CopyBot",
           "Only needed for live mode: 64 hex characters, it signs your orders. Signed up with email: while signed in to "
           "Polymarket open reveal.magic.link/polymarket and press Export Private Key. Signed up with MetaMask or another "

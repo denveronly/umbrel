@@ -433,3 +433,34 @@ def test_trade_detail_falls_back_to_what_the_bot_saw(setup, monkeypatch):
     monkeypatch.setattr(copytrade, "_api", down)
     d = asyncio.run(copytrade.detail(db.one("SELECT id FROM copy_trades")["id"]))
     assert d["source"] == "desk" and len(d["moves"]) == 1 and d["moves"][0]["usd"] == 200_000 and d["moves"][0]["phase"] == ""
+
+
+def test_prices_are_reread_on_their_own_clock_and_the_chart_is_not_flooded(setup, monkeypatch):
+    feed, fake, _ = setup
+    calls = []
+
+    async def count():
+        calls.append(1)
+        return 0
+
+    monkeypatch.setattr(copytrade, "refresh_prices", count)
+    clock = [db.now()]
+    monkeypatch.setattr(db, "now", lambda: clock[0])
+    run()
+    run()
+    assert len(calls) == 1                                                # same second: not asked twice
+    clock[0] += 10
+    run()
+    assert len(calls) == 2                                                # default: every 10 seconds
+    feed.trades = [trade(1, usd=200_000, price=0.5, ts=clock[0] - 5)]
+    clock[0] += 10
+    run()
+    n = db.one("SELECT COUNT(*) AS n FROM copy_equity")["n"]
+    for i, px in enumerate((0.52, 0.55, 0.51)):                           # three price moves inside one minute
+        price(TOK, px)
+        clock[0] += 10
+        run()
+    assert db.one("SELECT COUNT(*) AS n FROM copy_equity")["n"] == n
+    clock[0] += 60
+    run()
+    assert db.one("SELECT COUNT(*) AS n FROM copy_equity")["n"] == n + 1

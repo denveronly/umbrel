@@ -277,7 +277,8 @@ def merge(trades: list[dict[str, Any]]) -> list[dict[str, Any]]:
 # --- balance, profit, ROI ----------------------------------------------------------------------
 
 GAMMA = "https://gamma-api.polymarket.com"
-SNAP_EVERY = 300        # prices re-read and the balance noted at most this often
+CASH_EVERY = 60         # the real Polymarket cash is re-read at most this often
+POINT_GAP = 60          # at most one chart point a minute from price moves (a trade always adds one)
 DONE = "status IN ('filled','dry')"
 
 
@@ -421,13 +422,15 @@ def portfolio(m: str | None = None) -> dict[str, Any]:
             "held": held, "prices_ts": prices_ts, "bets": len(rows)}
 
 
-def snapshot(m: str | None = None) -> None:
-    """Note the balance for the chart: when it changed, or once an hour."""
+def snapshot(m: str | None = None, force: bool = False) -> None:
+    """Note the balance for the chart: after a trade, when prices moved it (at most once a minute), or once an hour."""
     p = portfolio(m)
     equity = p["equity"] if p["equity"] is not None else p["positions"]
     last = db.one("SELECT ts, equity FROM copy_equity WHERE mode=? ORDER BY id DESC LIMIT 1", (p["mode"],))
-    if last and abs(last["equity"] - equity) < 0.005 and db.now() - last["ts"] < 3600:
-        return
+    if last:
+        same, age = abs(last["equity"] - equity) < 0.005, db.now() - last["ts"]
+        if (same and age < 3600) or (not same and not force and age < POINT_GAP):
+            return
     db.run("INSERT INTO copy_equity(ts,mode,equity,cash,positions,pnl) VALUES(?,?,?,?,?,?)",
            (db.now(), p["mode"], equity, p["cash"], p["positions"], p["pnl"]))
 
@@ -441,14 +444,15 @@ def history(m: str, points: int = 400) -> list[dict[str, Any]]:
 
 async def upkeep(force: bool = False) -> None:
     """Prices, ended markets, the real balance and one point for the chart. Never stops the copying."""
-    if not force and db.now() - int(db.kv_get("copy_upkeep_ts", 0)) < SNAP_EVERY:
+    if not force and db.now() - int(db.kv_get("copy_upkeep_ts", 0)) < int(config.get("copy_price_interval_s")):
         return
     db.kv_set("copy_upkeep_ts", db.now())
     try:
         await asyncio.wait_for(refresh_prices(), 30)
     except Exception as e:
         db.log(NAME, f"prices not refreshed: {type(e).__name__}: {e}"[:300], "warn")
-    for row in settle():
+    settled = settle()
+    for row in settled:
         db.log(NAME, f"{row['title'][:60]}: {row['reason']}")
         if config.get("copy_telegram") and brief.configured():
             try:
@@ -457,8 +461,10 @@ async def upkeep(force: bool = False) -> None:
             except Exception:
                 pass
     if mode() == "live" and str(config.get("polymarket_private_key")).strip():
-        await read_live_cash()
-    snapshot()
+        seen = db.kv_get("copy_live_cash")
+        if force or not isinstance(seen, dict) or db.now() - int(seen.get("ts") or 0) >= CASH_EVERY:
+            await read_live_cash()
+    snapshot(force=force or bool(settled))
 
 
 def reset_dry() -> int:
@@ -466,7 +472,7 @@ def reset_dry() -> int:
     n = db.one("SELECT COUNT(*) AS n FROM copy_trades WHERE mode='dry'")["n"]
     db.run("DELETE FROM copy_trades WHERE mode='dry'")
     db.run("DELETE FROM copy_equity WHERE mode='dry'")
-    snapshot("dry")
+    snapshot("dry", force=True)
     return n
 
 
@@ -618,7 +624,7 @@ async def handle(t: dict[str, Any], tr: Trader, whale_name: str) -> dict[str, An
         moved = float(result.get("usd") or 0)
         db.kv_set("copy_live_cash", {"usd": round(live_cash() + (moved if t["side"] == "SELL" else -moved), 2), "ts": db.now()})
     row = _record(t, "dry" if mode() == "dry" else "filled", result.get("reason", ""), result)
-    snapshot()
+    snapshot(force=True)
     return row
 
 
@@ -758,7 +764,8 @@ def view(limit: int = 50) -> dict[str, Any]:
             "max_bet": float(config.get("copy_max_bet_usd")), "sizing": config.get("copy_sizing"),
             "pct": float(config.get("copy_pct")), "fixed_usd": float(config.get("copy_fixed_usd")),
             "fail_streak": _fails(), "trades": rows, "held": held, "portfolio": p, "history": history(m),
-            "dry_balance": float(config.get("copy_dry_balance"))}
+            "dry_balance": float(config.get("copy_dry_balance")),
+            "interval_s": int(config.get("copy_interval_s")), "price_interval_s": int(config.get("copy_price_interval_s"))}
 
 
 def add_wallet(wallet: str, name: str = "") -> list[tuple[str, str]]:

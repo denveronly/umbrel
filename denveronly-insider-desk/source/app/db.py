@@ -262,4 +262,7 @@ def prune(days: int = 120) -> None:
     cutoff = now() - days * 86400
     run("DELETE FROM seen WHERE ts < ?", (cutoff,))
     run("DELETE FROM whale_trades WHERE ts < ?", (now() - 14 * 86400,))
+    # CopyBot's balance chart: after a week one point an hour is enough.
+    run("DELETE FROM copy_equity WHERE ts < ? AND id NOT IN (SELECT MIN(id) FROM copy_equity GROUP BY mode, ts / 3600)",
+        (now() - 7 * 86400,))
     run("DELETE FROM hl_moves WHERE ts < ?", (now() - 14 * 86400,))
