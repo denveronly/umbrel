@@ -448,10 +448,10 @@ async def copy_sell(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     return {"ok": True, "trade": row}
 
 
-@app.delete("/api/copy/blocked/{condition_id}")
-async def copy_unblock(condition_id: str) -> dict[str, Any]:
-    """Let CopyBot buy a market again after it was sold by hand."""
-    copytrade.unblock(condition_id)
+@app.delete("/api/copy/blocked/{key}")
+async def copy_unblock(key: str) -> dict[str, Any]:
+    """Let CopyBot buy an outcome again after it was sold by hand."""
+    copytrade.unblock(key)
     return {"ok": True}
 
 

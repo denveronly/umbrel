@@ -19,12 +19,14 @@ def trade(i, side="BUY", usd=170000.0, price=0.5, ts=None, tok=TOK, title="Count
 
 class Feed:
     def __init__(self):
-        self.trades, self.left = [], None
+        self.trades, self.left, self.pos = [], None, None
 
     async def __call__(self, v2, v1, params, v1_params=None):
         if "trades" in v2:
             who = str(params.get("user", "")).lower()
             return [t for t in self.trades if not who or t["proxyWallet"].lower() == who]
+        if self.pos is not None:   # what Polymarket lists as the wallet's positions (shares and average price)
+            return [{"asset": k, "size": sh, "avgPrice": avg} for k, (sh, avg) in self.pos.items()]
         return [] if self.left is None else [{"asset": TOK, "size": self.left, "outcome": "NAVI"}]
 
 
@@ -148,7 +150,7 @@ def test_filters_old_expensive_and_small(setup):
     run()
     assert fake.calls == []
     reasons = [r["reason"] for r in db.all("SELECT reason FROM copy_trades ORDER BY id")]
-    assert len(reasons) == 2 and "cap" in reasons[0] and "minimum" in reasons[1]  # the old one is dropped silently
+    assert len(reasons) == 3 and "too late" in reasons[0] and "cap" in reasons[1] and "minimum" in reasons[2]
 
 
 def test_mid_game_sell_sells_the_same_share(setup):
@@ -492,8 +494,8 @@ def test_manual_sell_sells_everything_and_blocks_the_market(setup):
     with pytest.raises(LookupError):
         asyncio.run(copytrade.manual_sell(TOK))
     v = copytrade.view()
-    assert [b["condition_id"] for b in v["blocked"]] == ["0xc1"]
-    copytrade.unblock("0xC1")
+    assert [(b["key"], b["condition_id"], b["outcome"]) for b in v["blocked"]] == [(TOK, "0xc1", "NAVI")]
+    copytrade.unblock(TOK)
     feed.trades.append(trade(3, usd=500_000, price=0.5))
     run()
     assert fake.calls[-1][0] == "BUY"
@@ -515,7 +517,8 @@ def test_manual_sell_api(setup, monkeypatch):
         price(TOK, 0.4)
         r = c.post("/api/copy/sell", json={"token_id": TOK}, headers=h)
         assert r.status_code == 200 and r.json()["trade"]["usd"] == 16
-        assert c.delete("/api/copy/blocked/0xc1", headers=h).json()["ok"] and not copytrade.is_blocked("0xc1")
+        assert copytrade.is_blocked(TOK)
+        assert c.delete("/api/copy/blocked/" + TOK, headers=h).json()["ok"] and not copytrade.is_blocked(TOK, "0xc1")
 
 
 def test_refresh_now_reads_prices_and_says_when_polymarket_is_silent(setup, monkeypatch):
@@ -577,7 +580,7 @@ def test_manual_sell_refuses_when_the_price_fell_since_it_was_shown(setup, monke
     n = len(fake.calls)
     with pytest.raises(ValueError, match="price moved. It was 70.0¢ .* is 55.0¢ now"):
         asyncio.run(copytrade.manual_sell(TOK, 0.7))
-    assert len(fake.calls) == n and copytrade.held_shares(TOK) == 40 and not copytrade.is_blocked("0xc1")   # nothing sold, nothing blocked
+    assert len(fake.calls) == n and copytrade.held_shares(TOK) == 40 and not copytrade.is_blocked(TOK, "0xc1")   # nothing sold, nothing blocked
     row = asyncio.run(copytrade.manual_sell(TOK, 0.57))                  # within the 3¢ slippage of what was confirmed
     assert row["usd"] == 22 and row["profit"] == 2 and fake.calls[-1] == ("SELL", TOK, 40.0, pytest.approx(0.54))
 
@@ -671,7 +674,9 @@ def test_a_sell_seen_late_is_still_copied_at_the_current_price(setup):
                     trade(3, usd=300_000, price=0.5, ts=db.now() - 900, tok="222")]          # a late buy is still not chased
     run()
     rows = db.all("SELECT side, token_id, status, usd, reason FROM copy_trades ORDER BY id")
-    assert [(r["side"], r["token_id"], r["status"]) for r in rows] == [("BUY", TOK, "dry"), ("SELL", TOK, "dry")]
+    assert [(r["side"], r["token_id"], r["status"]) for r in rows] == [("BUY", TOK, "dry"), ("SELL", TOK, "dry"), ("BUY", "222", "skipped")]
+    assert rows[2]["reason"].startswith("too late")
+    rows = rows[:2]
     assert fake.calls[-1] == ("SELL", TOK, 40.0, pytest.approx(0.37)) and rows[-1]["usd"] == 16       # at 40¢ now, not the whale's 60¢
     assert "seen 15 min late" in rows[-1]["reason"] and copytrade.held_shares(TOK) == 0
 
@@ -955,3 +960,143 @@ def test_live_sell_never_asks_for_more_shares_than_held():
     r = asyncio.run(t.sell("tok", 2.857142, 0.5, 0.55))
     assert asked[0]["shares"] == "2.85" and r["ok"]                      # 2.86 would be more than the account holds
     assert asyncio.run(t.sell("tok", 0.004, 0.5, 0.55))["ok"] is False and len(asked) == 1
+
+
+# --- 1.11.4: the bet is a percent of the whale's whole position, built up fill by fill ------------------------
+
+def spent():
+    return db.one("SELECT COALESCE(SUM(usd),0) AS s FROM copy_trades WHERE side='BUY' AND status='dry'")["s"]
+
+
+def test_bet_is_sized_from_the_whales_whole_position_not_one_fill(setup):
+    # Denis, 13 Dec: the whale had $74.5K in Bengals, the bot had copied one $168 fill and bought $1.
+    feed, fake, _ = setup
+    run()
+    feed.pos = {TOK: (100_837, 0.49)}                                    # $49.4K, most of it from before the wallet was added
+    feed.trades = [trade(1, usd=168, price=0.61)]
+    run()
+    assert fake.calls[-1][:3] == ("BUY", TOK, 5) and spent() == 5       # 0.01% of $49.4K, rounded up
+    assert "0.01% of the whale's $49K in this outcome is $5" in last_row()["reason"]
+    feed.pos = {TOK: (138_150, 0.5387)}
+    feed.trades.append(trade(2, usd=25_000, price=0.67))
+    run()
+    assert fake.calls[-1][:3] == ("BUY", TOK, 3) and spent() == 8       # topped up to 0.01% of $74.4K
+    assert last_row()["reason"].endswith("is $8, you had $5")
+    feed.pos = {TOK: (138_337, 0.539)}
+    feed.trades.append(trade(3, usd=93, price=0.50))
+    run()
+    assert len(fake.calls) == 2 and last_row()["status"] == "skipped" and last_row()["reason"].startswith("nothing to add")
+
+
+def test_fills_add_up_when_polymarket_does_not_list_the_position(setup):
+    feed, fake, _ = setup
+    config.set_many({"copy_min_whale_usd": 100})
+    run()
+    feed.trades = [trade(1, usd=60)]
+    run()
+    assert fake.calls == [] and "the whale has $60 in this outcome, under the minimum" in last_row()["reason"]
+    feed.trades.append(trade(2, usd=6_000))
+    run()
+    assert fake.calls[-1][:3] == ("BUY", TOK, 1)                         # 0.01% of $6,060 is 61 cents: the $1 minimum
+    feed.trades.append(trade(3, usd=9_000))
+    run()
+    assert fake.calls[-1][:3] == ("BUY", TOK, 1) and spent() == 2       # $15,060 in all: $2, one more dollar
+    feed.trades.append(trade(4, usd=500))
+    run()
+    assert len(fake.calls) == 2 and last_row()["reason"].startswith("nothing to add")
+
+
+def test_position_sizing_keeps_the_cap_and_fixed_sizing_is_per_buy(setup):
+    feed, fake, _ = setup
+    config.set_many({"copy_max_bet_usd": 50})
+    run()
+    feed.trades = [trade(1, usd=400_000)]
+    run()
+    assert fake.calls[-1][2] == 40
+    feed.trades.append(trade(2, usd=400_000))
+    run()
+    assert fake.calls[-1][2] == 10 and "capped at $50 a bet" in last_row()["reason"]   # $80 wanted, $50 allowed
+    feed.trades.append(trade(3, usd=400_000))
+    run()
+    assert len(fake.calls) == 2 and spent() == 50
+    config.set_many({"copy_sizing": "fixed", "copy_fixed_usd": 5})
+    feed.trades.append(trade(4, usd=400_000))
+    run()
+    assert fake.calls[-1][2] == 5 and spent() == 55
+
+
+def test_after_a_whale_sale_the_size_comes_from_what_it_still_holds(setup):
+    feed, fake, _ = setup
+    run()
+    feed.pos = {TOK: (400_000, 0.5)}
+    feed.trades = [trade(1, usd=200_000)]
+    run()
+    assert spent() == 20
+    feed.pos = {TOK: (200_000, 0.5)}
+    feed.trades.append(trade(2, side="SELL", usd=100_000))               # the whale sells half, so does the bot
+    run()
+    assert round(copytrade.held_shares(TOK), 2) == 20
+    feed.pos = {TOK: (300_000, 0.5)}
+    feed.trades.append(trade(3, usd=50_000))                             # and buys some back: $150K now
+    run()
+    assert fake.calls[-1][:3] == ("BUY", TOK, 5)                         # $15 wanted, $10 still in it
+
+
+def test_selling_by_hand_blocks_that_outcome_not_the_other_side(setup):
+    feed, fake, _ = setup
+    other = "777"
+    run()
+    feed.trades = [trade(1, usd=200_000)]
+    run()
+    price(TOK, 0.6)
+    asyncio.run(copytrade.manual_sell(TOK))
+    opposite = {**trade(2, usd=250_000, tok=other), "conditionId": "0xc1", "outcome": "FURIA"}
+    feed.trades += [trade(3, usd=250_000), opposite]
+    run()
+    rows = {r["token_id"]: r for r in db.all("SELECT * FROM copy_trades WHERE side='BUY' ORDER BY id DESC LIMIT 2")}
+    assert rows[TOK]["status"] == "skipped" and "you sold this by hand" in rows[TOK]["reason"]
+    assert rows[other]["status"] == "dry" and rows[other]["usd"] == 25
+
+
+def test_old_market_blocks_move_to_the_outcome_that_was_sold(setup):
+    feed, fake, _ = setup
+    run()
+    feed.trades = [trade(1, usd=200_000)]
+    run()
+    price(TOK, 0.6)
+    asyncio.run(copytrade.manual_sell(TOK))
+    db.run("DELETE FROM copy_block")                                     # as 1.11.3 left it: the market is blocked
+    db.run("INSERT INTO copy_blocked(condition_id,title,ts) VALUES('0xc1','NAVI vs FURIA',1)")
+    db.run("INSERT INTO copy_blocked(condition_id,title,ts) VALUES('0xother','No sale on record',2)")
+    db._migrate(db.conn())
+    assert [(b["key"], b["outcome"]) for b in copytrade.blocked()] == [("0xother", ""), (TOK, "NAVI")]
+    assert copytrade.is_blocked(TOK, "0xc1") and not copytrade.is_blocked("777", "0xc1") and copytrade.is_blocked("5", "0xOTHER")
+    copytrade.unblock("0xother")
+    assert not copytrade.is_blocked("5", "0xother")
+
+
+def test_a_buy_seen_too_late_is_listed_with_its_reason(setup):
+    feed, fake, _ = setup
+    run()
+    feed.trades = [trade(1, usd=250_000, ts=db.now() - 400), trade(2, usd=250_000, ts=db.now() - 7200, tok="888")]
+    run()
+    rows = db.all("SELECT * FROM copy_trades")
+    assert fake.calls == [] and len(rows) == 1                           # the two-hour-old one is just history
+    assert rows[0]["status"] == "skipped" and rows[0]["reason"].startswith("too late: the whale traded 6 min")
+
+
+def test_a_position_list_one_fill_behind_does_not_shrink_the_bet(setup):
+    feed, fake, _ = setup
+    run()
+    feed.pos = {}
+    feed.trades = [trade(1, usd=30_000)]
+    run()
+    assert spent() == 3
+    feed.pos = {TOK: (60_000, 0.5)}                                      # still the first fill only
+    feed.trades.append(trade(2, usd=30_000))
+    run()
+    assert spent() == 6                                                  # both fills were seen: $60K
+    feed.pos = {TOK: (10_000, 0.5)}                                      # the whale got most of it out unseen, then adds $1K
+    feed.trades.append(trade(3, usd=1_000))
+    run()
+    assert spent() == 6 and "the whale's $6,000 in this outcome" in last_row()["reason"]   # the list wins, plus at most this fill

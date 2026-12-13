@@ -177,9 +177,13 @@ Pick a Polymarket wallet (🔎 Wallets, then **Copy this wallet**) and the Copy 
 new buys and its mid-game sells with your own Polymarket account, about 10 to 30 seconds after
 the whale (that is how quickly trades show up on Polymarket's public feed).
 
-* **Size**: by default 0.01% of the whale's bet, rounded up to whole dollars ($1.7M becomes $170,
-  $170K becomes $17, $17K becomes $2). Change the percent, or switch to a fixed amount, in
-  Settings > CopyBot.
+* **Size**: by default 0.01% of everything the whale has in the outcome, rounded up to whole dollars ($1.7M
+  becomes $170, $170K becomes $17, $17K becomes $2). A whale often builds a bet in many pieces: each of its buys
+  tops yours up to that percent, so the pieces add up (a $168 piece of a $74K bet makes yours $8, not $1). The
+  whale's total comes from Polymarket's list of its positions, so pieces bought before you added the wallet count
+  once it buys again; if that list does not answer, the pieces the bot saw are added up. Change the percent, or
+  switch to a fixed amount per buy, in Settings > CopyBot. Every buy in the list says how its size was worked
+  out, and every buy that was not copied (too late, too small, sold by you) says why.
 * **Balance, profit, ROI**: the CopyBot tab shows a balance, the profit so far, ROI on the money bet and a
   graph of the balance over time. In dry run the balance is pretend money you set (default $100, "Start dry
   run over" resets it); in live mode it is your real Polymarket cash plus the bot's open bets. Open bets count
@@ -207,8 +211,8 @@ the whale (that is how quickly trades show up on Polymarket's public feed).
 * **Sell by hand**: every open position has a **Sell** button. The first click reads the price again and shows what
   the sale brings and its profit or loss; the second click sells all of that position, at the latest price in dry run
   or with a real market order in live mode. If the price fell by more than your slippage setting since you confirmed,
-  nothing is sold and it says so. CopyBot will not buy that market again, even if the whale buys more ("Allow again"
-  in the list under the positions undoes that). Selling a winner moves its profit from "open bets" to "closed"; the
+  nothing is sold and it says so. CopyBot will not buy that outcome again, even if the whale buys more ("Allow again"
+  in the list under the positions undoes that); the other outcome of the same market can still be copied. Selling a winner moves its profit from "open bets" to "closed"; the
   total does not change.
   **↻ Refresh** re-reads the prices at once.
 * **Safety**: off and in dry-run mode by default (dry run simulates fills at the whale's price);

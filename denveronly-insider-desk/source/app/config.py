@@ -131,21 +131,27 @@ FIELDS: list[Field] = [
           "shows how it grows or shrinks. Buys stop when it runs out.", lo=1, hi=100000000),
     Field("copy_wallets", "", "str", "Wallets to copy", "CopyBot",
           "Name=0xaddress pairs, comma separated, or press Copy this wallet on a wallet's profile. Only trades made "
-          "after a wallet is added are copied."),
-    Field("copy_sizing", "percent", "choice", "Size of each copied buy", "CopyBot",
-          "percent: a percent of the whale's bet (below). fixed: the same dollar amount every time. Either way "
-          "rounded up to whole dollars, at least $1 (Polymarket's smallest order).",
+          "after a wallet is added are copied. If the wallet then adds to a bet it already had, your bet is sized from all "
+          "it has in that outcome."),
+    Field("copy_sizing", "percent", "choice", "Size of your bet", "CopyBot",
+          "percent: a percent (below) of everything the whale has in that outcome. A whale often builds a bet in many "
+          "pieces: each of its buys tops yours up to that percent, so the pieces add up and none is rounded up to $1 on "
+          "its own. fixed: the same dollar amount for every buy of the whale. Either way rounded up to whole dollars, "
+          "at least $1 (Polymarket's smallest order).",
           choices=("percent", "fixed")),
     Field("copy_pct", 0.01, "float", "Percent of the whale's bet", "CopyBot",
-          "0.01 means 0.01%: a $1.7M bet becomes $170, $170K becomes $17, $17K becomes $2 (rounded up).",
+          "0.01 means 0.01%: a $1.7M bet becomes $170, $170K becomes $17, $17K becomes $2 (rounded up). "
+          "Bigger bets: 0.1 turns $74K into $75, 1 into $745.",
           lo=0.0001, hi=100),
     Field("copy_fixed_usd", 5, "float", "Fixed amount per buy (USD)", "CopyBot", "Used when sizing is fixed.",
           lo=1, hi=100000),
-    Field("copy_max_bet_usd", 200, "float", "Most to spend on one buy (USD)", "CopyBot", lo=1, hi=1000000),
+    Field("copy_max_bet_usd", 200, "float", "Most to put into one bet (USD)", "CopyBot",
+          "The most you can have in one outcome, top-ups included (with fixed sizing: the most for one buy).", lo=1, hi=1000000),
     Field("copy_daily_usd", 500, "float", "Most to spend per day (USD)", "CopyBot",
           "Total of copied buys since midnight UTC. Further buys are skipped until tomorrow; sells still copy.",
           lo=1, hi=10000000),
-    Field("copy_min_whale_usd", 100, "float", "Ignore whale buys under (USD)", "CopyBot", lo=0),
+    Field("copy_min_whale_usd", 100, "float", "Ignore whale bets under (USD)", "CopyBot",
+          "Counted on everything the whale has in the outcome (with fixed sizing: on each buy).", lo=0),
     Field("copy_max_price", 0.95, "float", "Never buy above (price, 0-1)", "CopyBot",
           "0.95 = 95¢. Near-certain outcomes pay little and are often the whale parking cash.", lo=0.05, hi=0.99),
     Field("copy_slippage", 0.03, "float", "Worst price vs the whale's (0-1)", "CopyBot",

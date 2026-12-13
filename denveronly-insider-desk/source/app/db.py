@@ -140,8 +140,12 @@ CREATE INDEX IF NOT EXISTS copy_trades_token ON copy_trades(token_id, mode);
 CREATE TABLE IF NOT EXISTS copy_prices (
   token_id TEXT PRIMARY KEY, condition_id TEXT, price REAL, closed INTEGER NOT NULL DEFAULT 0, ts INTEGER NOT NULL
 );
--- Markets sold by hand on the CopyBot tab: the bot never buys them again.
+-- Outcomes sold by hand on the CopyBot tab: the bot never buys them again. (copy_blocked is the list before 1.11.4,
+-- which blocked the whole market; its rows are moved into copy_block when the app starts.)
 CREATE TABLE IF NOT EXISTS copy_blocked (condition_id TEXT PRIMARY KEY, title TEXT, ts INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS copy_block (
+  token_id TEXT PRIMARY KEY, condition_id TEXT, title TEXT, outcome TEXT, ts INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS copy_equity (
   id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, mode TEXT NOT NULL,
   equity REAL NOT NULL, cash REAL, positions REAL NOT NULL, pnl REAL NOT NULL
@@ -194,6 +198,17 @@ def _migrate(c: sqlite3.Connection) -> None:
         if col not in have:
             c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {definition}")
     c.execute("CREATE INDEX IF NOT EXISTS signals_result ON signals(result)")
+    # Before 1.11.4 a Sell by hand blocked the whole market. Now it blocks the outcome that was sold: the block
+    # moves to the outcome(s) of that market that were sold by hand. A market with no such sale on record keeps
+    # its old whole-market block.
+    for b in c.execute("SELECT condition_id, title, ts FROM copy_blocked").fetchall():
+        sold = c.execute("SELECT token_id, MAX(outcome) AS outcome FROM copy_trades WHERE lower(condition_id)=? AND side='SELL' "
+                         "AND whale_uid LIKE 'manual:%' GROUP BY token_id", (b["condition_id"],)).fetchall()
+        for r in sold:
+            c.execute("INSERT OR IGNORE INTO copy_block(token_id,condition_id,title,outcome,ts) VALUES(?,?,?,?,?)",
+                      (r["token_id"], b["condition_id"], b["title"], r["outcome"], b["ts"]))
+        if sold:
+            c.execute("DELETE FROM copy_blocked WHERE condition_id=?", (b["condition_id"],))
 
 
 def conn() -> sqlite3.Connection:
