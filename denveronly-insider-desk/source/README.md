@@ -161,6 +161,29 @@ opened from a signal, the kind of market of that signal is highlighted, so a
 politics whale betting on Counter-Strike stands out. A bet counts as resolved when
 it was sold or redeemed or its market settled; unredeemed losers count as losses.
 
+## Auto-copy (real money, off by default)
+
+Pick a Polymarket wallet (🔎 Wallets, then **Copy this wallet**) and the Copy desk copies its
+new buys and its mid-game sells with your own Polymarket account, about 10 to 30 seconds after
+the whale (that is how quickly trades show up on Polymarket's public feed).
+
+* **Size**: by default 0.01% of the whale's bet, rounded up to whole dollars ($1.7M becomes $170,
+  $170K becomes $17, $17K becomes $2). Change the percent, or switch to a fixed amount, in
+  Settings > Auto-copy.
+* **Sells**: when the whale sells part of a position, the bot sells the same share of what *it*
+  bought for you. It never touches positions you opened yourself.
+* **Safety**: off and in dry-run mode by default (dry run simulates fills at the whale's price);
+  per-bet and daily caps; never buys above 95¢; never pays more than the whale's price plus 3¢
+  (unfilled remainder is cancelled); trades older than 2 minutes are not chased; a Telegram
+  message for every copied or failed trade; **Stop all copying** on the Copy tab; it switches
+  itself off after 3 order failures in a row.
+* **Live mode** needs your Polymarket private key and wallet address in Settings. They are kept
+  only in this app's database on your Umbrel and used only to sign orders, through Polymarket's
+  official SDK. Use an account that holds only what you are willing to let the bot spend.
+* Press **Test connection** before going live: it asks Polymarket whether your connection may
+  trade and shows your cash balance. Polymarket blocks some countries and regions, and some
+  internet providers block Polymarket (Ukraine has since January 2026).
+
 ## Liked signals
 
 Press **👍 Like** on any signal to mark it positive. Every signal is indexed by who

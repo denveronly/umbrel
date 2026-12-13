@@ -1,0 +1,189 @@
+import asyncio
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import config, copytrade, db
+
+W = "0x" + "ab" * 20
+TOK = "1234567890"
+
+
+def trade(i, side="BUY", usd=170000.0, price=0.5, ts=None, tok=TOK, title="Counter-Strike: NAVI vs FURIA"):
+    return {"proxyWallet": W, "side": side, "asset": tok, "conditionId": "0xc1", "outcome": "NAVI",
+            "size": usd / price, "price": price, "usdcSize": usd, "timestamp": ts or db.now() - 5,
+            "transactionHash": f"0xtx{i}", "title": title, "slug": "navi", "eventSlug": "navi-furia"}
+
+
+class Feed:
+    def __init__(self):
+        self.trades, self.left = [], None
+
+    async def __call__(self, v2, v1, params):
+        if "trades" in v2:
+            return list(self.trades)
+        return [] if self.left is None else [{"asset": TOK, "size": self.left, "outcome": "NAVI"}]
+
+
+class Fake:
+    def __init__(self, ok=True, error="not_enough_balance: no money"):
+        self.calls, self.ok, self.error, self.real = [], ok, error, None
+
+    async def buy(self, token_id, usd, max_price, ref_price):
+        self.calls.append(("BUY", token_id, usd, max_price))
+        return {"ok": True, "usd": usd, "shares": usd / ref_price, "price": ref_price, "order_id": "o1"} if self.ok \
+            else {"ok": False, "error": self.error}
+
+    async def sell(self, token_id, shares, min_price, ref_price):
+        self.calls.append(("SELL", token_id, shares, min_price))
+        return {"ok": True, "usd": shares * ref_price, "shares": shares, "price": ref_price, "order_id": "o2"}
+
+    async def shares(self, token_id):
+        return self.real
+
+
+@pytest.fixture
+def setup(monkeypatch):
+    feed, fake, sent = Feed(), Fake(), []
+    monkeypatch.setattr(copytrade, "_api", feed)
+
+    async def trader():
+        return fake
+
+    async def send_html(text, button=None):
+        sent.append(text)
+
+    monkeypatch.setattr(copytrade, "trader", trader)
+    monkeypatch.setattr(copytrade.brief, "send_html", send_html)
+    config.set_many({"copy_enabled": True, "copy_wallets": f"Navi=0x{'AB' * 20}", "telegram_bot_token":
+                     "123456789:AAEabcdefghijklmnopqrstuvwxyz1234567", "telegram_chat_id": "42"})
+    return feed, fake, sent
+
+
+def run():
+    return asyncio.run(copytrade.run_once())
+
+
+def test_sizing_follows_denis_examples():
+    assert copytrade.size_usd(1_700_000) == 170
+    assert copytrade.size_usd(170_000) == 17
+    assert copytrade.size_usd(17_000) == 2       # $1.70 rounded up
+    assert copytrade.size_usd(500) == 1          # never under Polymarket's $1 minimum
+    config.set_many({"copy_pct": 0.1})
+    assert copytrade.size_usd(17_000) == 17
+    config.set_many({"copy_sizing": "fixed", "copy_fixed_usd": 5})
+    assert copytrade.size_usd(1_700_000) == 5
+
+
+def test_safe_defaults():
+    assert config.get("copy_enabled") is False and copytrade.mode() == "dry"
+    with pytest.raises(ValueError):
+        config.set_many({"polymarket_private_key": "word " * 12})
+    config.set_many({"polymarket_private_key": "AB" * 32})
+    assert config.get("polymarket_private_key") == "0x" + "AB" * 32
+    assert all(s.get("is_set") is not None for s in config.public() if s["key"] == "polymarket_private_key")
+    assert not any("value" in s for s in config.public() if s["key"] == "polymarket_private_key")
+
+
+def test_history_is_never_copied_then_new_buys_are(setup):
+    feed, fake, sent = setup
+    feed.trades = [trade(1)]
+    run()
+    assert fake.calls == [] and db.one("SELECT COUNT(*) AS n FROM copy_trades")["n"] == 0
+    feed.trades = [trade(1), trade(2, usd=1_700_000)]
+    note = run()
+    assert fake.calls == [("BUY", TOK, 170, 0.53)]
+    row = db.one("SELECT * FROM copy_trades")
+    assert row["status"] == "dry" and row["usd"] == 170 and row["mode"] == "dry"
+    assert "Dry run" in sent[0] and "$170" in sent[0] and "1 new trade" in note
+
+
+def test_split_fills_are_one_copy_and_caps_hold(setup):
+    feed, fake, _ = setup
+    run()
+    config.set_many({"copy_max_bet_usd": 100, "copy_daily_usd": 120})
+    feed.trades = [trade(i, usd=170_000, price=0.5 + i / 1000) for i in range(10)]  # $1.7M in 10 fills
+    run()
+    assert len(fake.calls) == 1 and fake.calls[0][2] == 100      # one order, clipped to the per-bet cap
+    feed.trades.append(trade(99, usd=500_000, tok="999"))
+    run()
+    assert fake.calls[1][2] == 20                                 # only what is left of the daily $120
+    feed.trades.append(trade(100, usd=500_000, tok="888"))
+    run()
+    assert len(fake.calls) == 2
+    assert db.one("SELECT reason FROM copy_trades ORDER BY id DESC")["reason"] == "daily limit reached"
+
+
+def test_filters_old_expensive_and_small(setup):
+    feed, fake, _ = setup
+    run()
+    feed.trades = [trade(1, ts=db.now() - 600), trade(2, price=0.97, tok="2"), trade(3, usd=50, tok="3")]
+    run()
+    assert fake.calls == []
+    reasons = [r["reason"] for r in db.all("SELECT reason FROM copy_trades ORDER BY id")]
+    assert len(reasons) == 2 and "cap" in reasons[0] and "minimum" in reasons[1]  # the old one is dropped silently
+
+
+def test_mid_game_sell_sells_the_same_share(setup):
+    feed, fake, sent = setup
+    run()
+    feed.trades = [trade(1, usd=200_000, price=0.5)]          # we buy $20 = 40 shares
+    run()
+    feed.trades.append(trade(2, side="SELL", usd=100_000, price=0.6))  # whale sells 166,667 of 400,000 shares
+    feed.left = 400_000 - 100_000 / 0.6
+    run()
+    side, tok, shares, min_price = fake.calls[-1]
+    assert side == "SELL" and shares == pytest.approx(16.67, abs=0.01) and min_price == pytest.approx(0.57)
+    assert copytrade.held_shares(TOK) == pytest.approx(23.33, abs=0.01)
+    feed.trades.append(trade(3, side="SELL", usd=140_000, price=0.6))
+    feed.left = 0
+    run()
+    assert fake.calls[-1][2] == pytest.approx(23.33, abs=0.01) and copytrade.held_shares(TOK) == 0
+    assert "whale sold 100%" in sent[-1]
+
+
+def test_never_sells_what_the_bot_did_not_buy(setup):
+    feed, fake, _ = setup
+    run()
+    feed.trades = [trade(1, side="SELL")]
+    run()
+    assert fake.calls == [] and "none of this" in db.one("SELECT reason FROM copy_trades")["reason"]
+
+
+def test_stops_itself_after_repeated_failures(setup, monkeypatch):
+    feed, fake, sent = setup
+    fake.ok = False
+    run()
+    for i in range(1, 3):
+        feed.trades.append(trade(i, tok=str(i)))
+        run()
+    feed.trades.append(trade(3, tok="3"))
+    with pytest.raises(copytrade.Stopped):
+        run()
+    assert config.get("copy_enabled") is False and "Auto-copy stopped" in sent[-1]
+
+
+def test_fill_or_kill_misses_dont_count_as_failures(setup):
+    feed, fake, _ = setup
+    fake.ok, fake.error = False, "fak_not_filled: nothing at that price"
+    run()
+    for i in range(1, 6):
+        feed.trades.append(trade(i, tok=str(i)))
+        run()
+    assert config.get("copy_enabled") is True
+
+
+def test_api_kill_switch_and_follow(setup, monkeypatch):
+    from app import main
+    monkeypatch.setenv("DESK_NO_BOTS", "1")
+    with TestClient(main.app) as c:
+        h = {"X-Desk": "1"}
+        c.put("/api/settings", json={"copy_enabled": True, "copy_wallets": f"Navi={W}"}, headers=h)
+        r = c.post("/api/copy/wallets", json={"wallet": "0x" + "cd" * 20, "name": "Fan"}, headers=h).json()
+        assert [w["name"] for w in r["wallets"]] == ["Navi", "Fan"]
+        v = c.get("/api/copy").json()
+        assert v["enabled"] and v["mode"] == "dry" and v["pct"] == 0.01 and not v["key_set"]
+        c.post("/api/copy/stop", headers=h)
+        assert c.get("/api/copy").json()["enabled"] is False
+        r = c.delete("/api/copy/wallets/" + W, headers=h).json()
+        assert [w["name"] for w in r["wallets"]] == ["Fan"]

@@ -114,6 +114,52 @@ FIELDS: list[Field] = [
     Field("whales_interval_s", 180, "int", "Poll every (seconds)", "Whale Tracker", lo=60, hi=86400),
     Field("polymarket_api", "https://data-api.polymarket.com", "str", "Polymarket Data API base URL",
           "Whale Tracker"),
+    # --- Auto-copy --------------------------------------------------------
+    Field("copy_enabled", False, "bool", "Auto-copy wallets", "Auto-copy",
+          "Copies every new buy and sell of the wallets below with your own money (or pretends to, in dry run). "
+          "Off by default. Stop all copying on the Copy tab switches this off at once."),
+    Field("copy_mode", "dry_run", "choice", "Mode", "Auto-copy",
+          "dry_run: nothing is sent to Polymarket; trades are simulated at the whale's price so you can see what "
+          "would happen. live: real orders with real money from your Polymarket account.",
+          choices=("dry_run", "live")),
+    Field("copy_wallets", "", "str", "Wallets to copy", "Auto-copy",
+          "Name=0xaddress pairs, comma separated, or press Copy this wallet on a wallet's profile. Only trades made "
+          "after a wallet is added are copied."),
+    Field("copy_sizing", "percent", "choice", "Size of each copied buy", "Auto-copy",
+          "percent: a percent of the whale's bet (below). fixed: the same dollar amount every time. Either way "
+          "rounded up to whole dollars, at least $1 (Polymarket's smallest order).",
+          choices=("percent", "fixed")),
+    Field("copy_pct", 0.01, "float", "Percent of the whale's bet", "Auto-copy",
+          "0.01 means 0.01%: a $1.7M bet becomes $170, $170K becomes $17, $17K becomes $2 (rounded up).",
+          lo=0.0001, hi=100),
+    Field("copy_fixed_usd", 5, "float", "Fixed amount per buy (USD)", "Auto-copy", "Used when sizing is fixed.",
+          lo=1, hi=100000),
+    Field("copy_max_bet_usd", 200, "float", "Most to spend on one buy (USD)", "Auto-copy", lo=1, hi=1000000),
+    Field("copy_daily_usd", 500, "float", "Most to spend per day (USD)", "Auto-copy",
+          "Total of copied buys since midnight UTC. Further buys are skipped until tomorrow; sells still copy.",
+          lo=1, hi=10000000),
+    Field("copy_min_whale_usd", 100, "float", "Ignore whale buys under (USD)", "Auto-copy", lo=0),
+    Field("copy_max_price", 0.95, "float", "Never buy above (price, 0-1)", "Auto-copy",
+          "0.95 = 95¢. Near-certain outcomes pay little and are often the whale parking cash.", lo=0.05, hi=0.99),
+    Field("copy_slippage", 0.03, "float", "Worst price vs the whale's (0-1)", "Auto-copy",
+          "0.03 = you pay at most 3¢ more per share than the whale did (sell at most 3¢ less). Whatever can't fill "
+          "inside that is cancelled, never left as an open order.", lo=0.0, hi=0.5),
+    Field("copy_max_age_s", 120, "int", "Don't copy trades older than (seconds)", "Auto-copy",
+          "If the app was down or Polymarket's feed lagged, older trades are skipped instead of chased.", lo=20, hi=3600),
+    Field("copy_sells", True, "bool", "Copy sells too", "Auto-copy",
+          "When the whale sells part of a position mid-game, sell the same share of what the bot bought for you. "
+          "It never sells positions you opened yourself."),
+    Field("copy_exclude_regex", "", "str", "Don't copy markets matching (regex)", "Auto-copy",
+          "For example (?i)up or down to skip 15-minute coin-flip markets."),
+    Field("copy_telegram", True, "bool", "Telegram message for every copied trade", "Auto-copy"),
+    Field("copy_tell_skips", False, "bool", "Also tell me about skipped trades", "Auto-copy"),
+    Field("copy_interval_s", 10, "int", "Check every (seconds)", "Auto-copy", lo=5, hi=600),
+    Field("polymarket_private_key", "", "secret", "Polymarket private key", "Auto-copy",
+          "Only needed for live mode. On polymarket.com: profile menu > Settings > Export private key (email/Google "
+          "accounts), or your own wallet's key. Stored only in this app's database on your Umbrel and used only to "
+          "sign orders. Use a separate account holding only what you are willing to let the bot spend."),
+    Field("polymarket_wallet", "", "str", "Polymarket wallet address", "Auto-copy",
+          "The address shown on your Polymarket profile (where your cash sits). Blank = worked out from the key."),
     # --- Hyperliquid --------------------------------------------------------
     Field("hl_enabled", True, "bool", "Hyperliquid Whales (BTC, NEAR futures)", "Hyperliquid Whales",
           "Follows the most profitable Hyperliquid traders this month. Their positions are public, so the desk "
@@ -228,6 +274,10 @@ def _coerce(f: Field, raw: Any) -> Any:
             return clean_telegram_token(raw)
         if f.key == "telegram_chat_id":
             return clean_telegram_chat(raw)
+        if f.key in ("polymarket_private_key", "polymarket_wallet", "copy_wallets"):
+            from . import copytrade
+            return {"polymarket_private_key": copytrade.clean_key, "polymarket_wallet": copytrade.clean_address,
+                    "copy_wallets": copytrade.clean_follow}[f.key](raw)
         v = str(raw).strip()
         if f.kind == "choice" and v not in f.choices:
             raise ValueError(f"{f.key}: must be one of {', '.join(f.choices)}")

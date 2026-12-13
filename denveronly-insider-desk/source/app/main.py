@@ -16,7 +16,7 @@ from typing import Any, Awaitable, Callable
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
-from . import __version__, config, db, deep, llm, marks, net, scoring, wallets
+from . import __version__, config, copytrade, db, deep, llm, marks, net, scoring, wallets
 from .bots import brief, chain, congress, convergence, form4, hyper, results, whales
 
 WEB = os.path.join(os.path.dirname(__file__), "web")
@@ -48,6 +48,8 @@ DESKS = [
          hyper.run_once, lambda: config.get("hl_interval_s"), lambda: config.get("hl_enabled")),
     Desk("chain", "Exchange Flows", "Big BTC and NEAR transfers into or out of exchange wallets",
          chain.run_once, lambda: config.get("chain_interval_s"), lambda: config.get("chain_enabled")),
+    Desk("copy", "Auto-copy", "Copies the buys and sells of the wallets you chose (Settings > Auto-copy)",
+         copytrade.run_once, lambda: config.get("copy_interval_s"), lambda: config.get("copy_enabled"), timeout=120),
     Desk("convergence", "Convergence", "Scores every survivor out of 100; Claude makes the judgement calls",
          convergence.run_once, lambda: 20, timeout=1800),
     Desk("brief", "Brief", "Five-line Telegram alerts and the daily digest", brief.run_once, lambda: 60),
@@ -310,6 +312,41 @@ async def wallet_profile(wallet: str, refresh: bool = False, about: str = "") ->
         raise HTTPException(502, f"Polymarket did not answer: {e}") from None
 
 
+@app.get("/api/copy")
+async def copy_view(limit: int = 50) -> dict[str, Any]:
+    """Auto-copy: on/off, mode, followed wallets, today's spend, positions it holds, latest copied trades."""
+    return copytrade.view(limit)
+
+
+@app.post("/api/copy/stop")
+async def copy_stop() -> dict[str, Any]:
+    """Kill switch."""
+    await copytrade.stop("Stopped from the dashboard.")
+    return {"ok": True}
+
+
+@app.post("/api/copy/wallets")
+async def copy_follow(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    w = str(body.get("wallet", ""))
+    if not wallets.is_address(w):
+        raise HTTPException(400, "not a wallet address (0x followed by 40 hex characters)")
+    cur = copytrade.add_wallet(w, str(body.get("name", ""))[:40])
+    db.log("copy", f"wallet added to auto-copy: {w}")
+    return {"ok": True, "wallets": [{"name": n, "wallet": x} for n, x in cur]}
+
+
+@app.delete("/api/copy/wallets/{wallet}")
+async def copy_unfollow(wallet: str) -> dict[str, Any]:
+    cur = copytrade.remove_wallet(wallet)
+    return {"ok": True, "wallets": [{"name": n, "wallet": x} for n, x in cur]}
+
+
+@app.post("/api/copy/test")
+async def copy_test() -> dict[str, Any]:
+    """Is this Umbrel allowed to trade (Polymarket's geoblock answer), and does the key sign in? Shows the cash balance."""
+    return await copytrade.self_test()
+
+
 @app.get("/api/events")
 async def events(limit: int = 80) -> list[dict[str, Any]]:
     return [dict(r) for r in db.all("SELECT * FROM events ORDER BY id DESC LIMIT ?", (max(1, min(limit, 500)),))]
@@ -327,6 +364,8 @@ async def put_settings(values: dict[str, Any] = Body(...)) -> dict[str, Any]:
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
     llm.resume()  # a new token or model should be tried straight away
+    if any(k.startswith(("copy_", "polymarket_")) for k in values):
+        BY_NAME["copy"].kick.set()
     if "sec_contact" in values or "form4_enabled" in values:
         BY_NAME["form4"].kick.set()
     db.log("desk", "settings changed: " + ", ".join(sorted(values)))

@@ -204,6 +204,7 @@ legend { font-weight: 600; padding: 0; margin-bottom: 6px; }
     <span class="muted" id="ver"></span>
     <span class="grow"></span>
     <span id="claude" class="status"></span>
+    <a href="/wallet#copy" style="margin-right:8px" title="Auto-copy chosen Polymarket wallets: status, copied trades, kill switch">Auto-copy</a>
     <button id="open-settings">Settings</button>
   </header>
 
@@ -647,6 +648,9 @@ async function saveSettings() {
     else if (String(el.value) !== String(s.value)) body[s.key] = el.value;
   }
   if (!Object.keys(body).length) { $("msg").textContent = "Nothing changed."; return true; }
+  if (body.copy_mode === "live" && !confirm("Switch auto-copy to LIVE? From now on copied trades spend real money from your Polymarket account, "
+    + "within your per-bet and daily limits.")) { delete body.copy_mode; $("set-copy_mode").value = "dry_run"; }
+  if (!Object.keys(body).length) return true;
   await api("/api/settings", { method: "PUT", body });
   if ("ui" in body) { location.reload(); return true; }  // the other design is served on the next load
   settingsMeta = await api("/api/settings");

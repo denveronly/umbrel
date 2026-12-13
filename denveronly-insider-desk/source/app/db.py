@@ -120,6 +120,17 @@ CREATE TABLE IF NOT EXISTS deep (
   ts INTEGER NOT NULL, data TEXT, error TEXT
 );
 
+-- Auto-copy: every whale trade the copy desk acted on or skipped (app/copytrade.py).
+CREATE TABLE IF NOT EXISTS copy_trades (
+  id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, mode TEXT NOT NULL,
+  wallet TEXT NOT NULL, whale_uid TEXT NOT NULL, side TEXT NOT NULL,
+  token_id TEXT, condition_id TEXT, outcome TEXT, title TEXT, slug TEXT, event_slug TEXT,
+  whale_usd REAL, whale_price REAL, whale_ts INTEGER,
+  usd REAL NOT NULL DEFAULT 0, shares REAL NOT NULL DEFAULT 0, price REAL,
+  status TEXT NOT NULL, reason TEXT, order_id TEXT
+);
+CREATE INDEX IF NOT EXISTS copy_trades_token ON copy_trades(token_id, mode);
+
 -- When a Polymarket market's game or event starts and ends (Gamma API), for the WHEN row.
 CREATE TABLE IF NOT EXISTS market_times (
   condition_id TEXT PRIMARY KEY, start_ts INTEGER, start_kind TEXT, end_ts INTEGER, checked_ts INTEGER NOT NULL

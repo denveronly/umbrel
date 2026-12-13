@@ -246,6 +246,20 @@ table.plain th:first-child, table.plain td:first-child { text-align: left; }
 #tip dl { display: grid; grid-template-columns: auto auto; gap: 1px 14px; margin: 0; }
 #tip dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 
+/* --- auto-copy ---------------------------------------------------------------------- */
+.copyhead { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; background: var(--surface-1); border: 1px solid var(--line);
+  border-radius: 14px; padding: 14px 18px; }
+.copyhead .big { font-size: 16px; font-weight: 650; }
+.copyhead .live { color: var(--critical); font-weight: 700; }
+button.kill { background: var(--critical); color: #fff; border-color: var(--critical); font-weight: 650; }
+.ct { width: 100%; border-collapse: collapse; font-size: 12px; }
+.ct td, .ct th { padding: 5px 6px; border-top: 1px solid var(--line); vertical-align: top; text-align: left; }
+.ct th { color: var(--text-faint); font-weight: 500; border-top: 0; }
+.ct .r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ct .why { color: var(--text-faint); }
+.cw { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.cw:first-child { border-top: 0; }
+
 /* --- settings: a side sheet, not a modal box --------------------------------------- */
 dialog { border: 0; border-left: 1px solid var(--line); background: var(--surface-1); color: var(--text-primary);
   margin: 0 0 0 auto; height: 100vh; max-height: 100vh; width: min(560px, 100vw); padding: 0; }
@@ -331,6 +345,7 @@ table.bets a { text-decoration: none; } table.bets a:hover { text-decoration: un
   <nav class="tabs" role="tablist" aria-label="Views">
     <button role="tab" data-view="signals" aria-selected="true">Signals <span class="count" id="n-signals"></span></button>
     <button role="tab" data-view="liked" aria-selected="false">Liked <span class="count" id="n-liked"></span></button>
+    <button role="tab" data-view="copy" aria-selected="false">Copy <span class="dot" id="copydot"></span></button>
     <button role="tab" data-view="system" aria-selected="false">System <span class="dot" id="sysdot"></span></button>
   </nav>
   <span class="grow"></span>
@@ -367,6 +382,17 @@ table.bets a { text-decoration: none; } table.bets a:hover { text-decoration: un
   <section class="view page" id="view-liked" hidden><div class="pwrap">
     <div class="strip" id="liked-kpis"></div>
     <div class="panel" style="margin-top:14px"><h2>Liked signals <small>did the same insider, member or wallet come back?</small></h2><div id="liked"></div></div>
+  </div></section>
+
+  <section class="view page" id="view-copy" hidden><div class="pwrap">
+    <div class="copyhead" id="copy-head"></div>
+    <div class="strip" id="copy-kpis" style="margin-top:14px"></div>
+    <div class="grid2">
+      <div class="panel"><h2>Copied trades <small>newest first</small></h2><div id="copy-trades"></div></div>
+      <div class="panel"><h2>Wallets being copied</h2><div id="copy-wallets"></div>
+        <h2 style="margin-top:18px">Positions the bot holds for you</h2><div id="copy-held"></div></div>
+    </div>
+    <p class="hint" id="copy-hint"></p>
   </div></section>
 
   <section class="view page" id="view-system" hidden><div class="pwrap">
@@ -475,8 +501,9 @@ let view = "signals";
 function show(v) {
   view = v;
   for (const b of document.querySelectorAll("nav.tabs button")) b.setAttribute("aria-selected", String(b.dataset.view === v));
-  for (const name of ["signals", "liked", "system"]) $("view-" + name).hidden = name !== v;
+  for (const name of ["signals", "liked", "copy", "system"]) $("view-" + name).hidden = name !== v;
   if (v === "liked") loadLiked();
+  if (v === "copy") loadCopy();
   if (v === "system") { loadOverview(); loadLog(); }
   history.replaceState(null, "", v === "signals" ? location.pathname : "#" + v);
 }
@@ -892,6 +919,80 @@ function renderLiked(d) {
       h("a", { href: safeUrl(f.url), target: "_blank", rel: "noopener noreferrer" }, f.title), ` · score ${f.score} · ${ago(f.event_ts)}`))) : null)));
 }
 
+// --- auto-copy -----------------------------------------------------------------------------
+const COPY_STATUS = { filled: ["ok", "Copied"], dry: ["warn", "Dry run"], failed: ["bad", "Failed"], skipped: ["", "Skipped"] };
+let copyTest = null;
+function renderCopy(d) {
+  $("copydot").className = "dot " + (d.enabled ? (d.mode === "live" ? "bad" : "warn") : "");
+  $("copydot").title = d.enabled ? (d.mode === "live" ? "Copying with real money" : "Copying in dry run") : "Auto-copy is off";
+  const sizing = d.sizing === "fixed" ? `${money(d.fixed_usd)} per buy` : `${d.pct}% of the whale's bet, rounded up to whole dollars`;
+  $("copy-head").replaceChildren(
+    h("span", { class: "big" }, d.enabled ? (d.mode === "live" ? h("span", { class: "live" }, "● LIVE: copying with real money") : "● Dry run: simulating, no money moves")
+      : "Auto-copy is off"),
+    h("span", { class: "muted", style: "font-size:12px" }, sizing + ` · at most ${money(d.max_bet)} a buy, ${money(d.daily_cap)} a day`),
+    h("span", { class: "grow" }),
+    h("button", { type: "button", onclick: testCopy, title: "Asks Polymarket whether this Umbrel may trade, signs in with your key and reads your cash" }, "Test connection"),
+    h("button", { type: "button", onclick: openSettings }, "Settings"),
+    d.enabled ? h("button", { type: "button", class: "kill", onclick: async (e) => {
+      e.currentTarget.disabled = true;
+      try { await api("/api/copy/stop", { method: "POST" }); } finally { loadCopy(); }
+    } }, "⛔ Stop all copying") : "",
+    copyTest ? h("div", { style: "flex-basis:100%;font-size:13px", class: copyTest.ok ? "" : "down" }, copyTestText(copyTest)) : "");
+  const today = d.trades.filter((t) => t.ts >= Date.now() / 1000 - 86400);
+  const tiles = [
+    ["Spent today", money(d.spent_today), `of ${money(d.daily_cap)} daily limit` + (d.mode === "dry" ? " (simulated)" : "")],
+    ["Copied, 24 h", fmt(today.filter((t) => t.status === "filled" || t.status === "dry").length), `${fmt(today.filter((t) => t.status === "skipped").length)} skipped`],
+    ["Failed, 24 h", fmt(today.filter((t) => t.status === "failed").length), d.fail_streak ? `${d.fail_streak} in a row (stops at 3)` : ""],
+    ["Open positions", fmt(d.held.length), d.held.length ? money(d.held.reduce((a, x) => a + x.net_usd, 0)) + " net in" : "bought by the bot"],
+  ];
+  $("copy-kpis").replaceChildren(...tiles.map(([label, value, sub]) =>
+    h("div", {}, h("div", { class: "label" }, label), h("div", { class: "value" }, value), h("div", { class: "sub" }, sub))));
+  const c = (v) => (v === null || v === undefined ? "" : (v * 100).toFixed(1) + "¢");
+  $("copy-trades").replaceChildren(d.trades.length ? h("table", { class: "ct" },
+    h("thead", {}, h("tr", {}, h("th", {}, "When"), h("th", {}, "Market"), h("th", {}, ""), h("th", { class: "r" }, "Whale"), h("th", { class: "r" }, "You"))),
+    h("tbody", {}, d.trades.map((t) => {
+      const [k, label] = COPY_STATUS[t.status] || ["", t.status];
+      const url = safeUrl(t.event_slug ? "https://polymarket.com/event/" + t.event_slug : "");
+      return h("tr", {},
+        h("td", { class: "muted", style: "white-space:nowrap" }, new Date(t.ts * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })),
+        h("td", {}, h("b", {}, t.side + " "), url ? h("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, t.title) : t.title,
+          h("div", { class: "muted" }, t.outcome), t.reason ? h("div", { class: "why" }, t.reason) : null),
+        h("td", {}, state(k, label)),
+        h("td", { class: "r" }, money(t.whale_usd), h("div", { class: "muted" }, c(t.whale_price))),
+        h("td", { class: "r" }, t.usd ? money(t.usd) : "–", h("div", { class: "muted" }, t.shares ? `${t.shares.toFixed(2)} sh ${c(t.price)}` : "")));
+    }))) : h("p", { class: "muted", style: "margin:0" }, d.wallets.length
+      ? "Nothing copied yet. Only trades made after a wallet was added are copied." : "No wallet chosen yet."));
+  $("copy-wallets").replaceChildren(d.wallets.length ? h("div", {}, d.wallets.map((w) => h("div", { class: "cw" },
+    h("button", { type: "button", class: "ghost", onclick: () => openWallet(w.wallet) }, "🔎 " + w.name),
+    h("span", { class: "muted", style: "font:12px var(--mono)" }, short(w.wallet)), h("span", { class: "grow" }),
+    h("button", { type: "button", class: "ghost", style: "font-size:12px", onclick: async () => {
+      await api("/api/copy/wallets/" + w.wallet, { method: "DELETE" }); loadCopy(); } }, "Remove"))))
+    : h("p", { class: "muted", style: "margin:0" }, "Open a wallet (🔎 Wallets, or a whale chip on a signal) and press “Copy this wallet”."));
+  $("copy-held").replaceChildren(d.held.length ? h("div", {}, d.held.map((x) => h("div", { class: "cw" },
+    safeUrl(x.url) ? h("a", { href: x.url, target: "_blank", rel: "noopener noreferrer" }, x.title) : x.title,
+    h("span", { class: "muted" }, x.outcome), h("span", { class: "grow" }),
+    h("span", { class: "num" }, `${x.shares.toFixed(2)} sh · ${money(x.net_usd)}`))))
+    : h("p", { class: "muted", style: "margin:0" }, "None."));
+  $("copy-hint").textContent = "Buys and sells are read from Polymarket's public trade feed every few seconds and copied with a market order "
+    + "that never pays more than the whale's price plus your slippage setting; whatever can't fill is cancelled. Sells copy the same share "
+    + "the whale sold, and only of what the bot bought. Polymarket is blocked by Ukrainian internet providers since January 2026: press Test connection before going live.";
+}
+function copyTestText(r) {
+  const bits = [];
+  if (r.geo) bits.push(r.geo.blocked ? `⛔ Polymarket says this connection (${r.geo.country}${r.geo.region ? "-" + r.geo.region : ""}) may not trade.`
+    : `✅ Polymarket allows trading from here (${r.geo.country}).`);
+  if (r.geo_error) bits.push("⚠️ " + r.geo_error + ".");
+  if (r.ok) bits.push(`✅ Signed in: wallet ${short(r.wallet)} (${r.wallet_type}), cash ${money(r.balance_usd)}.`);
+  else bits.push("❌ Could not sign in: " + r.error);
+  return bits.join(" ");
+}
+async function testCopy(e) {
+  const b = e.currentTarget; b.disabled = true; b.textContent = "Testing…";
+  try { copyTest = await api("/api/copy/test", { method: "POST" }); } catch (err) { copyTest = { ok: false, error: err.message }; }
+  b.disabled = false; loadCopy();
+}
+async function loadCopy() { try { renderCopy(await api("/api/copy")); } catch (e) { /* retried */ } }
+
 // --- settings -----------------------------------------------------------------------------
 let settingsMeta = [];
 const UI_CHOICES = { new: ["Signal desk", "List and the open signal side by side"], classic: ["Classic", "The original one-page dashboard"] };
@@ -931,12 +1032,15 @@ async function saveSettings() {
     else if (String(el.value) !== String(s.value)) body[s.key] = el.value;
   }
   if (!Object.keys(body).length) { say("Nothing changed."); return true; }
+  if (body.copy_mode === "live" && !confirm("Switch auto-copy to LIVE? From now on copied trades spend real money from your Polymarket account, "
+    + "within your per-bet and daily limits.")) { delete body.copy_mode; $("set-copy_mode").value = "dry_run"; }
+  if (!Object.keys(body).length) return true;
   await api("/api/settings", { method: "PUT", body });
   if ("ui" in body) { location.reload(); return true; }  // the other design is served on the next load
   settingsMeta = await api("/api/settings");
   for (const s of settingsMeta) if (s.kind === "secret") { const el = $("set-" + s.key); el.value = ""; el.placeholder = s.is_set ? `saved ${s.hint} (leave blank to keep)` : "not set"; }
   say("Saved.", "ok");
-  loadOverview(); loadSignals();
+  loadOverview(); loadSignals(); loadCopy();
   return true;
 }
 function say(text, kind) { $("msg").textContent = text; $("msg").className = kind || "muted"; }
@@ -1045,6 +1149,11 @@ function renderWallet(p) {
       h("span", { class: "addr" }, p.wallet),
       p.followed ? h("span", { class: "pill" }, `🐋 followed #${p.followed.rank}`) : null,
       h("span", { class: "grow" }),
+      h("button", { type: "button", style: "font-size:13px", title: "Copy this wallet's new buys and sells (Copy tab; dry run until you switch to live)",
+        onclick: async (e) => {
+          await api("/api/copy/wallets", { method: "POST", body: { wallet: p.wallet, name: p.name || "" } });
+          e.currentTarget.textContent = "✓ Copying (see Copy tab)"; e.currentTarget.disabled = true; loadCopy();
+        } }, "⧉ Copy this wallet"),
       prof ? h("a", { class: "btn", href: prof, target: "_blank", rel: "noopener noreferrer", style: "font-size:13px" }, "Polymarket ↗") : null,
       h("button", { type: "button", style: "font-size:13px", title: "Fetch again from Polymarket", onclick: () => loadWallet(p.wallet, true) }, "↻")),
     h("div", { class: "strip" }, tiles.map(([label, value, sub, cls]) =>
@@ -1147,8 +1256,8 @@ $("resizer").addEventListener("keydown", (e) => {
 });
 
 const start = location.hash.slice(1);
-loadOverview().then(loadSignals); loadLiked();
-if (start === "liked" || start === "system") show(start);
+loadOverview().then(loadSignals); loadLiked(); loadCopy();
+if (["liked", "copy", "system"].includes(start)) show(start);
 { // links from the classic page: /wallet#0x…?about=…
   const m = location.hash.match(/^#(0x[0-9a-fA-F]{40})(?:\?about=(.*))?$/);
   if (m) openWallet(m[1], m[2] ? decodeURIComponent(m[2]) : "");
@@ -1157,6 +1266,7 @@ setInterval(() => { if (!document.hidden) loadOverview(); }, 10000);
 setInterval(() => { if (!document.hidden && view === "signals") loadSignals(); }, 20000);
 setInterval(() => { if (!document.hidden) loadLiked(); }, 60000);
 setInterval(() => { if (!document.hidden && view === "system") loadLog(); }, 20000);
+setInterval(() => { if (!document.hidden && view === "copy") loadCopy(); }, 10000);
 </script>
 </body>
 </html>
