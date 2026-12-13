@@ -301,8 +301,8 @@ RANK_KEY = "wallet_rank"
 
 
 def copy_projection(rows: list[dict[str, Any]], days: int = 30) -> dict[str, Any]:
-    """What copying this wallet's resolved bets of the last `days` with your Auto-copy sizing would have made.
-    Uses the same per-bet size, cap, minimum whale bet and price ceiling as Auto-copy; not the daily cap."""
+    """What copying this wallet's resolved bets of the last `days` with your CopyBot sizing would have made.
+    Uses the same per-bet size, cap, minimum whale bet and price ceiling as CopyBot; not the daily cap."""
     from . import copytrade
     floor_ts = db.now() - days * 86400
     min_whale, max_bet = float(config.get("copy_min_whale_usd")), float(config.get("copy_max_bet_usd"))

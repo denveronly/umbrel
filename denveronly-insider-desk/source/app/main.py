@@ -50,7 +50,7 @@ DESKS = [
          chain.run_once, lambda: config.get("chain_interval_s"), lambda: config.get("chain_enabled")),
     Desk("rank", "Wallet Ranker", "Win rate, ROI and copy profit of every followed Polymarket wallet (Polymarket tab)",
          wallets.rank_run_once, lambda: config.get("rank_interval_s"), lambda: config.get("rank_enabled"), timeout=1800),
-    Desk("copy", "Auto-copy", "Copies the buys and sells of the wallets you chose (Settings > Auto-copy)",
+    Desk("copy", "CopyBot", "Copies the buys and sells of the wallets you chose (Settings > CopyBot)",
          copytrade.run_once, lambda: config.get("copy_interval_s"), lambda: config.get("copy_enabled"), timeout=120),
     Desk("convergence", "Convergence", "Scores every survivor out of 100; Claude makes the judgement calls",
          convergence.run_once, lambda: 20, timeout=1800),
@@ -341,7 +341,7 @@ async def copy_follow(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     if not wallets.is_address(w):
         raise HTTPException(400, "not a wallet address (0x followed by 40 hex characters)")
     cur = copytrade.add_wallet(w, str(body.get("name", ""))[:40])
-    db.log("copy", f"wallet added to auto-copy: {w}")
+    db.log("copy", f"wallet added to CopyBot: {w}")
     return {"ok": True, "wallets": [{"name": n, "wallet": x} for n, x in cur]}
 
 

@@ -352,7 +352,7 @@ table.bets a { text-decoration: none; } table.bets a:hover { text-decoration: un
     <button role="tab" data-view="signals" aria-selected="true">Signals <span class="count" id="n-signals"></span></button>
     <button role="tab" data-view="liked" aria-selected="false">Liked <span class="count" id="n-liked"></span></button>
     <button role="tab" data-view="poly" aria-selected="false">Polymarket</button>
-    <button role="tab" data-view="copy" aria-selected="false">Copy <span class="dot" id="copydot"></span></button>
+    <button role="tab" data-view="copy" aria-selected="false">CopyBot <span class="dot" id="copydot"></span></button>
     <button role="tab" data-view="system" aria-selected="false">System <span class="dot" id="sysdot"></span></button>
   </nav>
   <span class="grow"></span>
@@ -409,7 +409,7 @@ table.bets a { text-decoration: none; } table.bets a:hover { text-decoration: un
     <div class="strip" id="copy-kpis" style="margin-top:14px"></div>
     <div class="grid2">
       <div class="panel"><h2>Copied trades <small>newest first</small></h2><div id="copy-trades"></div></div>
-      <div class="panel"><h2>Wallets being copied</h2><div id="copy-wallets"></div>
+      <div class="panel"><h2>Wallets being copied</h2><div id="copy-wallets"></div><div id="copy-add"></div>
         <h2 style="margin-top:18px">Positions the bot holds for you</h2><div id="copy-held"></div></div>
     </div>
     <p class="hint" id="copy-hint"></p>
@@ -947,15 +947,15 @@ const COPY_STATUS = { filled: ["ok", "Copied"], dry: ["warn", "Dry run"], failed
 let copyTest = null;
 function renderCopy(d) {
   $("copydot").className = "dot " + (d.enabled ? (d.mode === "live" ? "bad" : "warn") : "");
-  $("copydot").title = d.enabled ? (d.mode === "live" ? "Copying with real money" : "Copying in dry run") : "Auto-copy is off";
+  $("copydot").title = d.enabled ? (d.mode === "live" ? "Copying with real money" : "Copying in dry run") : "CopyBot is off";
   const sizing = d.sizing === "fixed" ? `${money(d.fixed_usd)} per buy` : `${d.pct}% of the whale's bet, rounded up to whole dollars`;
   $("copy-head").replaceChildren(
     h("span", { class: "big" }, d.enabled ? (d.mode === "live" ? h("span", { class: "live" }, "● LIVE: copying with real money") : "● Dry run: simulating, no money moves")
-      : "Auto-copy is off"),
+      : "CopyBot is off"),
     h("span", { class: "muted", style: "font-size:12px" }, sizing + ` · at most ${money(d.max_bet)} a buy, ${money(d.daily_cap)} a day`),
     h("span", { class: "grow" }),
     h("button", { type: "button", onclick: testCopy, title: "Asks Polymarket whether this Umbrel may trade, signs in with your key and reads your cash" }, "Test connection"),
-    h("button", { type: "button", onclick: () => openSettings("Auto-copy") }, "Copy settings"),
+    h("button", { type: "button", onclick: () => openSettings("CopyBot") }, "CopyBot settings"),
     d.enabled ? h("button", { type: "button", class: "kill", onclick: async (e) => {
       e.currentTarget.disabled = true;
       try { await api("/api/copy/stop", { method: "POST" }); } finally { loadCopy(); }
@@ -989,8 +989,10 @@ function renderCopy(d) {
     h("button", { type: "button", class: "ghost", onclick: () => openWallet(w.wallet) }, "🔎 " + w.name),
     h("span", { class: "muted", style: "font:12px var(--mono)" }, short(w.wallet)), h("span", { class: "grow" }),
     h("button", { type: "button", class: "ghost", style: "font-size:12px", onclick: async () => {
-      await api("/api/copy/wallets/" + w.wallet, { method: "DELETE" }); loadCopy(); } }, "Remove"))))
-    : h("p", { class: "muted", style: "margin:0" }, "Open a wallet (🔎 Wallets, or a whale chip on a signal) and press “Copy this wallet”."));
+      await removeCopy(w.wallet); } }, "Remove"))))
+    : h("p", { class: "muted", style: "margin:0" }, "No wallet yet. Paste an address below, or open a wallet (Polymarket tab, 🔎 Wallets) and press “Copy this wallet”."));
+  if (!d.enabled && d.wallets.length) $("copy-wallets").prepend(h("p", { style: "margin:0 0 8px;font-size:12px;color:var(--warning)" },
+    "CopyBot is off, so these wallets are not being copied yet. Turn it on in ", h("a", { href: "#", onclick: (e) => { e.preventDefault(); openSettings("CopyBot"); } }, "CopyBot settings"), "."));
   $("copy-held").replaceChildren(d.held.length ? h("div", {}, d.held.map((x) => h("div", { class: "cw" },
     safeUrl(x.url) ? h("a", { href: x.url, target: "_blank", rel: "noopener noreferrer" }, x.title) : x.title,
     h("span", { class: "muted" }, x.outcome), h("span", { class: "grow" }),
@@ -999,6 +1001,16 @@ function renderCopy(d) {
   $("copy-hint").textContent = "Buys and sells are read from Polymarket's public trade feed every few seconds and copied with a market order "
     + "that never pays more than the whale's price plus your slippage setting; whatever can't fill is cancelled. Sells copy the same share "
     + "the whale sold, and only of what the bot bought. Polymarket is blocked by Ukrainian internet providers since January 2026: press Test connection before going live.";
+}
+function addWalletForm() {
+  const inp = h("input", { type: "text", placeholder: "0x… wallet address", "aria-label": "Wallet address to copy", style: "flex:1;min-width:0;font:12px var(--mono)" });
+  const msg = h("span", { class: "down", style: "font-size:12px" });
+  return h("form", { style: "display:flex;gap:6px;align-items:center;margin-top:10px;flex-wrap:wrap", onsubmit: async (e) => {
+    e.preventDefault();
+    const w = inp.value.trim();
+    if (!ADDR.test(w)) { msg.textContent = "Paste a full 0x… address (42 characters)."; return; }
+    try { await addCopy(w, ""); inp.value = ""; msg.textContent = ""; } catch (err) { msg.textContent = err.message; }
+  } }, inp, h("button", { type: "submit" }, "Add wallet"), msg);
 }
 function copyTestText(r) {
   const bits = [];
@@ -1014,13 +1026,42 @@ async function testCopy(e) {
   try { copyTest = await api("/api/copy/test", { method: "POST" }); } catch (err) { copyTest = { ok: false, error: err.message }; }
   b.disabled = false; loadCopy();
 }
-async function loadCopy() { try { renderCopy(await api("/api/copy")); } catch (e) { /* retried */ } }
+let copyState = null;
+const isCopied = (w) => !!copyState && copyState.wallets.some((x) => x.wallet === String(w).toLowerCase());
+async function loadCopy() {
+  try { copyState = await api("/api/copy"); renderCopy(copyState); if (poly && view === "poly") renderPoly();
+    for (const b of document.querySelectorAll("[data-copybtn]")) if (!b.disabled) b.repaint(); } catch (e) { /* retried */ }
+}
+async function addCopy(wallet, name) {
+  copyState = { ...(copyState || { wallets: [] }), ...(await api("/api/copy/wallets", { method: "POST", body: { wallet, name } })) };
+  await loadCopy();
+}
+async function removeCopy(wallet) { await api("/api/copy/wallets/" + wallet, { method: "DELETE" }); await loadCopy(); }
+function copyButton(wallet, name) {
+  // Shows whether CopyBot already copies this wallet; one click adds or removes it.
+  const b = h("button", { type: "button", style: "font-size:13px" });
+  const paint = () => {
+    const on = isCopied(wallet);
+    b.textContent = on ? "✓ In CopyBot · remove" : "⧉ Copy this wallet";
+    b.title = on ? "CopyBot copies this wallet's new buys and sells. Click to stop copying it."
+      : "Add to CopyBot: its new buys and sells get copied (dry run until you switch to live, and only once CopyBot is on)";
+    b.setAttribute("aria-pressed", String(on));
+  };
+  b.addEventListener("click", async () => {
+    b.disabled = true;
+    try { if (isCopied(wallet)) await removeCopy(wallet); else await addCopy(wallet, name); paint(); }
+    catch (err) { b.textContent = "Could not add: " + err.message; }
+    b.disabled = false;
+  });
+  paint(); b.dataset.copybtn = "1"; b.repaint = paint;
+  return b;
+}
 
 // --- settings -----------------------------------------------------------------------------
 let settingsMeta = [];
 const UI_CHOICES = { new: ["Signal desk", "List and the open signal side by side"], classic: ["Classic", "The original one-page dashboard"] };
 async function openSettings(only) {
-  // only = one group's name (the Copy tab opens just "Auto-copy"); anything else = every setting
+  // only = one group's name (the CopyBot tab opens just "CopyBot"); anything else = every setting
   only = typeof only === "string" ? only : "";
   settingsMeta = await api("/api/settings");
   const groups = {};
@@ -1028,7 +1069,7 @@ async function openSettings(only) {
   $("settings-title").textContent = only ? only + " settings" : "Settings";
   $("settings-all").hidden = !only;
   for (const id of ["test-claude", "test-digest"]) $(id).hidden = !!only;
-  $("test-copy").hidden = only !== "Auto-copy";
+  $("test-copy").hidden = only !== "CopyBot";
   $("settings-body").replaceChildren(...Object.entries(groups).map(([name, list]) =>
     h("fieldset", {}, h("legend", {}, name), list.map((s) => {
       const id = "set-" + s.key;
@@ -1056,13 +1097,13 @@ async function saveSettings() {
   const body = {};
   for (const s of settingsMeta) {
     const el = $("set-" + s.key);
-    if (!el) continue;  // not shown (the Copy tab opens only its own settings)
+    if (!el) continue;  // not shown (the CopyBot tab opens only its own settings)
     if (s.kind === "bool") { if (el.checked !== s.value) body[s.key] = el.checked; }
     else if (s.kind === "secret") { if (el.value.trim()) body[s.key] = el.value.trim(); }
     else if (String(el.value) !== String(s.value)) body[s.key] = el.value;
   }
   if (!Object.keys(body).length) { say("Nothing changed."); return true; }
-  if (body.copy_mode === "live" && !confirm("Switch auto-copy to LIVE? From now on copied trades spend real money from your Polymarket account, "
+  if (body.copy_mode === "live" && !confirm("Switch CopyBot to LIVE? From now on copied trades spend real money from your Polymarket account, "
     + "within your per-bet and daily limits.")) { delete body.copy_mode; $("set-copy_mode").value = "dry_run"; }
   if (!Object.keys(body).length) return true;
   await api("/api/settings", { method: "PUT", body });
@@ -1179,11 +1220,7 @@ function renderWallet(p) {
       h("span", { class: "addr" }, p.wallet),
       p.followed ? h("span", { class: "pill" }, `🐋 followed #${p.followed.rank}`) : null,
       h("span", { class: "grow" }),
-      h("button", { type: "button", style: "font-size:13px", title: "Copy this wallet's new buys and sells (Copy tab; dry run until you switch to live)",
-        onclick: async (e) => {
-          await api("/api/copy/wallets", { method: "POST", body: { wallet: p.wallet, name: p.name || "" } });
-          e.currentTarget.textContent = "✓ Copying (see Copy tab)"; e.currentTarget.disabled = true; loadCopy();
-        } }, "⧉ Copy this wallet"),
+      copyButton(p.wallet, p.name || ""),
       prof ? h("a", { class: "btn", href: prof, target: "_blank", rel: "noopener noreferrer", style: "font-size:13px" }, "Polymarket ↗") : null,
       h("button", { type: "button", style: "font-size:13px", title: "Fetch again from Polymarket", onclick: () => loadWallet(p.wallet, true) }, "↻")),
     h("div", { class: "strip" }, tiles.map(([label, value, sub, cls]) =>
@@ -1244,7 +1281,7 @@ const POLY_COLS = [
   ["pnl", "Profit", (w) => w.resolved.pnl, "Profit over the bets read"],
   ["n30", "30d bets", (w) => w.last_30d.n, null],
   ["roi30", "30d ROI", (w) => w.last_30d.roi ?? -1e9, "ROI of bets resolved in the last 30 days"],
-  ["copy", "Your copy, 30d", (w) => w.copy_30d.profit, "What copying its last 30 days with your Auto-copy sizing would have made"],
+  ["copy", "Your copy, 30d", (w) => w.copy_30d.profit, "What copying its last 30 days with your CopyBot sizing would have made"],
   ["form", "Form", (w) => (w.form.match(/W/g) || []).length / Math.max(1, w.form.length), "Last 10 results, newest first"],
 ];
 function copyRule(c) {
@@ -1272,7 +1309,8 @@ function renderPoly() {
     h("tbody", {}, rows.length ? rows.map((w) => {
       const r = w.resolved, l = w.last_30d, c = w.copy_30d;
       return h("tr", { onclick: () => openWallet(w.wallet), title: w.wallet },
-        h("td", { class: "wn" }, (w.followed ? "🐋 " : "") + (w.name || short(w.wallet))),
+        h("td", { class: "wn" }, (w.followed ? "🐋 " : "") + (w.name || short(w.wallet)),
+          isCopied(w.wallet) ? h("span", { class: "pill", style: "margin-left:6px;font-size:11px", title: "CopyBot copies this wallet" }, "⧉ CopyBot") : null),
         h("td", { class: "r muted" }, w.followed ? "#" + w.followed.rank : "–"),
         h("td", { class: "muted" }, w.main_kind || "–"),
         h("td", { class: "r" }, fmt(r.n)),
@@ -1288,7 +1326,7 @@ function renderPoly() {
     }) : h("tr", {}, h("td", { colspan: String(POLY_COLS.length), class: "muted" },
       poly.wallets.length ? "No wallet has 20+ resolved bets yet. Untick the box to see all." : "No wallets ranked yet."))));
   $("poly-hint").textContent = "Click a column to sort, a wallet to open its full record. “Your copy, 30d” replays each wallet's bets that resolved in the last 30 days " +
-    `with your Auto-copy sizing (${copyRule(poly.copy)}, at most $${fmt(poly.copy.max_bet_usd)} a bet, skipping whale bets under $${fmt(poly.copy.min_whale_usd)}), ` +
+    `with your CopyBot sizing (${copyRule(poly.copy)}, at most $${fmt(poly.copy.max_bet_usd)} a bet, skipping whale bets under $${fmt(poly.copy.min_whale_usd)}), ` +
     "at the whale's prices. It is a replay, not a promise: you would pay a little more per share, and the daily cap is not applied. " +
     "Wallets: the Whale Tracker's top list, the ones you copy and the ones you looked up.";
 }
@@ -1303,7 +1341,7 @@ $("kinds").replaceChildren(...KINDS.map(([k, label]) => h("button", { type: "but
 for (const [id, key] of [["f-line", "line"], ["f-liked", "liked"], ["f-noise", "noise"]]) {
   $(id).addEventListener("click", () => { filt[key] = !filt[key]; filt.limit = 60; $(id).setAttribute("aria-pressed", String(filt[key])); loadSignals(); });
 }
-$("open-settings").addEventListener("click", () => openSettings(view === "copy" ? "Auto-copy" : ""));
+$("open-settings").addEventListener("click", () => openSettings(view === "copy" ? "CopyBot" : ""));
 $("settings-all").addEventListener("click", () => openSettings(""));
 action($("test-copy"), async () => {
   copyTest = await api("/api/copy/test", { method: "POST" }); loadCopy();
@@ -1357,6 +1395,7 @@ $("resizer").addEventListener("keydown", (e) => {
 
 const start = location.hash.slice(1);
 loadOverview().then(loadSignals); loadLiked(); loadCopy();
+$("copy-add").replaceChildren(addWalletForm());
 if (["liked", "poly", "copy", "system"].includes(start)) show(start);
 { // links from the classic page: /wallet#0x…?about=…
   const m = location.hash.match(/^#(0x[0-9a-fA-F]{40})(?:\?about=(.*))?$/);

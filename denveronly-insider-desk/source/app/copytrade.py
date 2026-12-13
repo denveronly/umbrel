@@ -1,6 +1,6 @@
 """AUTO-COPY: follow one or more Polymarket wallets and copy their trades with your own money.
 
-Every few seconds the desk reads the newest trades of the wallets in Settings > Auto-copy from the
+Every few seconds the desk reads the newest trades of the wallets in Settings > CopyBot from the
 public Data API (the same feed the wallet profile uses). A new BUY is copied at a size that follows
 the whale's (by default 0.01% of their stake, rounded up to whole dollars); a new SELL sells the same
 share of the position the bot built for you (whale sold half -> you sell half).
@@ -197,7 +197,7 @@ async def live_client() -> Any:
     key = str(config.get("polymarket_private_key")).strip()
     wallet = str(config.get("polymarket_wallet")).strip()
     if not key:
-        raise RuntimeError("no Polymarket private key in Settings > Auto-copy. The Relayer API key alone can't sign "
+        raise RuntimeError("no Polymarket private key in Settings > CopyBot. The Relayer API key alone can't sign "
                            "orders: it only pays gas for wallet setup. Email accounts export it at reveal.magic.link/polymarket.")
     wallet_id = (key, wallet + "|" + str(config.get("polymarket_relayer_key")) + str(config.get("polymarket_relayer_address")))
     if _client is not None and _client_for == wallet_id:
@@ -293,7 +293,8 @@ def _url(t: dict[str, Any]) -> str:
 def card(row: dict[str, Any], whale_name: str) -> str:
     e = html.escape
     dry = row["mode"] == "dry"
-    head = {"filled": "🟢 Copied", "dry": "🧪 Dry run: would copy", "failed": "🔴 Copy FAILED"}.get(row["status"], "⚪ Skipped")
+    head = {"filled": "🟢 CopyBot copied", "dry": "🧪 CopyBot dry run: would copy", "failed": "🔴 CopyBot FAILED to copy"}.get(
+        row["status"], "⚪ CopyBot skipped")
     verb = "BUY" if row["side"] == "BUY" else "SELL"
     lines = [f"<b>{head} {verb}</b> · {e(whale_name)}", f"<b>{e(row['title'] or 'market')}</b>",
              f"Outcome: {e(row['outcome'] or '?')}"]
@@ -328,10 +329,10 @@ def _fails(n: int | None = None) -> int:
 async def stop(why: str) -> None:
     """Kill switch: switch copying off and say so."""
     config.set_many({"copy_enabled": False})
-    db.log(NAME, f"auto-copy stopped: {why}", "warn")
+    db.log(NAME, f"CopyBot stopped: {why}", "warn")
     if brief.configured():
         try:
-            await brief.send_html(f"⛔ <b>Auto-copy stopped</b>\n{html.escape(why)}\nTurn it back on in Settings > Auto-copy.")
+            await brief.send_html(f"⛔ <b>CopyBot stopped</b>\n{html.escape(why)}\nTurn it back on in Settings > CopyBot.")
         except Exception:
             pass
 
@@ -397,7 +398,7 @@ async def handle(t: dict[str, Any], tr: Trader, whale_name: str) -> dict[str, An
 async def run_once() -> str | None:
     follow = follow_list()
     if not follow:
-        return "waiting: add a wallet to copy in Settings > Auto-copy"
+        return "waiting: add a wallet to copy in Settings > CopyBot"
     tr: Trader | None = None
     done = 0
     for name, wallet in follow:

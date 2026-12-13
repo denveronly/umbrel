@@ -161,7 +161,7 @@ opened from a signal, the kind of market of that signal is highlighted, so a
 politics whale betting on Counter-Strike stands out. A bet counts as resolved when
 it was sold or redeemed or its market settled; unredeemed losers count as losses.
 
-## Auto-copy (real money, off by default)
+## CopyBot: auto-copy a wallet (real money, off by default)
 
 Pick a Polymarket wallet (🔎 Wallets, then **Copy this wallet**) and the Copy desk copies its
 new buys and its mid-game sells with your own Polymarket account, about 10 to 30 seconds after
@@ -169,13 +169,13 @@ the whale (that is how quickly trades show up on Polymarket's public feed).
 
 * **Size**: by default 0.01% of the whale's bet, rounded up to whole dollars ($1.7M becomes $170,
   $170K becomes $17, $17K becomes $2). Change the percent, or switch to a fixed amount, in
-  Settings > Auto-copy.
+  Settings > CopyBot.
 * **Sells**: when the whale sells part of a position, the bot sells the same share of what *it*
   bought for you. It never touches positions you opened yourself.
 * **Safety**: off and in dry-run mode by default (dry run simulates fills at the whale's price);
   per-bet and daily caps; never buys above 95¢; never pays more than the whale's price plus 3¢
   (unfilled remainder is cancelled); trades older than 2 minutes are not chased; a Telegram
-  message for every copied or failed trade; **Stop all copying** on the Copy tab; it switches
+  message for every copied or failed trade; **Stop all copying** on the CopyBot tab; it switches
   itself off after 3 order failures in a row.
 * **Live mode** needs your Polymarket private key (64 hex characters; email accounts export it at reveal.magic.link/polymarket) and wallet address in Settings. A Relayer API key from Polymarket is optional and does not replace the private key. They are kept
   only in this app's database on your Umbrel and used only to sign orders, through Polymarket's

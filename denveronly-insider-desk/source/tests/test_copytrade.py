@@ -102,7 +102,7 @@ def test_history_is_never_copied_then_new_buys_are(setup):
     assert fake.calls == [("BUY", TOK, 170, 0.53)]
     row = db.one("SELECT * FROM copy_trades")
     assert row["status"] == "dry" and row["usd"] == 170 and row["mode"] == "dry"
-    assert "Dry run" in sent[0] and "$170" in sent[0] and "1 new trade" in note
+    assert "dry run" in sent[0] and "$170" in sent[0] and "1 new trade" in note
 
 
 def test_split_fills_are_one_copy_and_caps_hold(setup):
@@ -167,7 +167,7 @@ def test_stops_itself_after_repeated_failures(setup, monkeypatch):
     feed.trades.append(trade(3, tok="3"))
     with pytest.raises(copytrade.Stopped):
         run()
-    assert config.get("copy_enabled") is False and "Auto-copy stopped" in sent[-1]
+    assert config.get("copy_enabled") is False and "CopyBot stopped" in sent[-1]
 
 
 def test_fill_or_kill_misses_dont_count_as_failures(setup):
