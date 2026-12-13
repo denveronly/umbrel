@@ -4,7 +4,7 @@ name: Insider Desk
 tagline: Desks that read insider, Congress, whale and crypto moves and ping Telegram
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.9.3"
+version: "1.9.4"
 port: 60088
 description: >-
   Insider Desk watches public record feeds around the clock and pings Telegram
@@ -52,6 +52,8 @@ releaseNotes: >-
   1.9.3: Auto-copy is now called CopyBot. Its tab opens only the CopyBot settings, "Copy this
   wallet" shows that the wallet was added (and removes it on a second click), and wallets can be
   added by address on the CopyBot tab.
+  1.9.4: CopyBot's Test connection finds the Polymarket wallet that holds your cash and saves
+  its address, instead of showing $0 for the key's own address.
 dependencies: []
 path: ""
 defaultUsername: ""
