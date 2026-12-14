@@ -5,6 +5,11 @@
 Кабінет — звичайний серверний сайт на Laravel (сторінки віддаються готовим HTML, окремого JSON-API
 немає), тож браузер не потрібен: сторінки розбираються стандартним HTMLParser.
 
+КІЛЬКА ОСОБОВИХ РАХУНКІВ В ОДНОМУ КАБІНЕТІ: список рахунків — у меню перемикача на кожній сторінці
+(посилання /change-active-account?personal_account_id=<id>); перемикання — звичайний GET, після нього кабінет
+показує вже інший рахунок. Тож достатньо однієї cookie на кабінет: модуль по черзі перемикається на кожен
+рахунок, забирає його дані, а наприкінці повертає той рахунок, що був активним (щоб не збивати браузер).
+
 ВХІД — за cookie сесії. my.gas.ua дозволяє вхід телефон+пароль АБО через Google/Facebook; щоб не
 відтворювати Google OAuth із коду, користувач один раз копіює cookie своєї сесії з браузера (DevTools)
 у налаштування. Модуль ходить із цією cookie. Коли сесія протухне — кабінет віддає сторінку входу,
@@ -319,6 +324,26 @@ class Cabinet:
         return "/login" in urllib.parse.urlsplit(final).path or bool(
             re.search(r'name="phone"[^>]*>\s*<[^>]*name="password"|Увійдіть в особистий кабінет', html, re.I))
 
+    def account_list(self, html=None):
+        """Рахунки кабінету з меню перемикача: [{"pa_id", "number", "active"}]."""
+        html = html if html is not None else self.pages.get("home", "")
+        out = []
+        for m in re.finditer(r'<a class="dropdown-item\s*(active)?\s*"\s+href="[^"]*change-active-account\?personal_account_id=(\d+)"'
+                             r'[^>]*>\s*<div[^>]*>\s*<div>\s*(\d{5,})\s*</div>', html):
+            out.append({"pa_id": m.group(2), "number": m.group(3), "active": bool(m.group(1))})
+        return out
+
+    def switch(self, pa_id, number=None):
+        """Зробити рахунок активним у сесії. -> профіль головної цього рахунку."""
+        final, html, _c = self.get(f"change-active-account?personal_account_id={urllib.parse.quote(str(pa_id))}")
+        if self._is_login(final, html):
+            raise CookieExpired("сесія закрилась при перемиканні рахунку — оновіть cookie")
+        self.pages["home"] = html
+        prof = parse_home(html)
+        if number and prof.get("account") and prof["account"] != str(number):
+            raise LoginError(f"кабінет не перемкнувся на рахунок {number} (показує {prof['account']})")
+        return prof
+
     def check(self):
         """Чи дійсна cookie. -> дані профілю з головної (баланс, О/Р, власник) або CookieExpired."""
         final, html, _c = self.get("home")
@@ -338,11 +363,12 @@ class Cabinet:
         return parse_accruals(html, year)
 
 
-def fetch(cookie, base=DEFAULT_URL, years=None):
+def fetch(cookie, base=DEFAULT_URL, years=None, cab=None, pa_id=None, number=None):
     """Зайти в кабінет за cookie і зібрати розрахунки за вказані роки (за замовчуванням — поточний).
+       pa_id — спершу перемкнутись на цей особовий рахунок (спільна cookie на кілька рахунків).
        -> (data, cabinet). data = {profile, accruals, summary}."""
-    cab = Cabinet(cookie, base)
-    profile = cab.check()
+    cab = cab or Cabinet(cookie, base)
+    profile = cab.switch(pa_id, number) if pa_id else cab.check()
     all_rows = []
     for y in (years or [date.today().year]):
         all_rows += cab.accruals(y)
@@ -374,7 +400,8 @@ CREATE TABLE IF NOT EXISTS ng_accounts (
     id INTEGER PRIMARY KEY, name TEXT NOT NULL, gas_meter_id INTEGER, cookie TEXT,
     url TEXT, account_no TEXT, owner TEXT, address TEXT,
     balance REAL, debt REAL, last_period TEXT, last_accrued REAL,
-    checked_at TEXT, ok INTEGER, error TEXT, cookie_expired INTEGER DEFAULT 0, sort INTEGER DEFAULT 100
+    checked_at TEXT, ok INTEGER, error TEXT, cookie_expired INTEGER DEFAULT 0, sort INTEGER DEFAULT 100,
+    pa_id TEXT                                   -- personal_account_id у кабінеті (спільна cookie кабінету)
 );
 CREATE TABLE IF NOT EXISTS ng_bills (
     acc_id INTEGER NOT NULL REFERENCES ng_accounts(id) ON DELETE CASCADE,
@@ -391,7 +418,57 @@ CREATE TABLE IF NOT EXISTS ng_notified (key TEXT PRIMARY KEY, at TEXT DEFAULT (d
 def ensure_schema():
     db = get_db()
     db.executescript(SCHEMA)
+    if "pa_id" not in {r[1] for r in db.execute("PRAGMA table_info(ng_accounts)")}:
+        db.execute("ALTER TABLE ng_accounts ADD COLUMN pa_id TEXT")
     db.commit()
+
+
+def shared_cookie():
+    """Cookie кабінету, спільна для всіх рахунків (один вхід через Google на кілька особових рахунків)."""
+    v = settings().get("naftogaz_cookie") or ""
+    return vault.decrypt(v) if v else ""
+
+
+def shared_url():
+    return (settings().get("naftogaz_url") or DEFAULT_URL).rstrip("/")
+
+
+def discover(db):
+    """Знайти рахунки кабінету за спільною cookie й додати відсутні; прив'язати до лічильника газу з тим самим
+    особовим рахунком. -> (кількість знайдених, кількість доданих)."""
+    cab = Cabinet(shared_cookie(), shared_url())
+    cab.check()
+    found = cab.account_list()
+    active = next((a for a in found if a["active"]), None)
+    meters = {}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='gas_meters'").fetchone():
+        cols = {r[1] for r in db.execute("PRAGMA table_info(gas_meters)")}
+        if "account_no" in cols:
+            meters = {(r["account_no"] or "").strip(): r["id"] for r in db.execute("SELECT id, account_no FROM gas_meters")
+                      if (r["account_no"] or "").strip()}
+    added = 0
+    try:
+        for a in found:
+            row = db.execute("SELECT id FROM ng_accounts WHERE pa_id=? OR account_no=?", (a["pa_id"], a["number"])).fetchone()
+            if row:
+                db.execute("UPDATE ng_accounts SET pa_id=?, account_no=? WHERE id=?", (a["pa_id"], a["number"], row["id"]))
+                continue
+            prof = cab.switch(a["pa_id"], a["number"])
+            addr = prof.get("address") or ""
+            short = re.sub(r"^.*?(вулиця|вул\.)", r"\1", addr).strip() or addr
+            db.execute("INSERT INTO ng_accounts(name, gas_meter_id, url, account_no, owner, address, pa_id, sort) "
+                       "VALUES (?,?,?,?,?,?,?,?)",
+                       (f"{a['number']}" + (f" · {short}" if short else ""), meters.get(a["number"]), None,
+                        a["number"], prof.get("owner"), addr or None, a["pa_id"], 100 + added))
+            added += 1
+    finally:
+        if active and added:
+            try:
+                cab.switch(active["pa_id"])            # повернути рахунок, що був активним у браузері
+            except Exception:  # noqa
+                pass
+    db.commit()
+    return len(found), added
 
 
 def is_home_site():
@@ -441,14 +518,19 @@ def _years(c):
     return list(range(y, y - max(1, c["years"]), -1))
 
 
-def sync_account(acc, c, db, first=False):
-    """Один особовий рахунок: забрати розрахунки, оновити таблицю й показання газу. -> (нові рахунки, борг)."""
+def sync_account(acc, c, db, first=False, cab=None):
+    """Один особовий рахунок: забрати розрахунки, оновити таблицю й показання газу. -> (нові рахунки, борг).
+    Своя cookie рахунку — окремий вхід; інакше спільна cookie кабінету з перемиканням на pa_id (cab — спільний)."""
     now = datetime.now().isoformat(timespec="seconds")
     cookie = vault.decrypt(acc["cookie"] or "") if acc["cookie"] else ""
     try:
-        if not cookie:
+        if cookie:
+            data, _cab = fetch(cookie, base=acc["url"] or DEFAULT_URL, years=_years(c))
+        elif acc["pa_id"] and (cab or shared_cookie()):
+            cab = cab or Cabinet(shared_cookie(), shared_url())
+            data, _cab = fetch(None, years=_years(c), cab=cab, pa_id=acc["pa_id"], number=acc["account_no"])
+        else:
             raise LoginError(_("не задан cookie сессии"))
-        data, _cab = fetch(cookie, base=acc["url"] or DEFAULT_URL, years=_years(c))
     except Exception as e:  # noqa
         err = (str(e) if isinstance(e, LoginError) else f"{type(e).__name__}: {e}")[:400]
         db.execute("UPDATE ng_accounts SET checked_at=?, ok=0, error=?, cookie_expired=? WHERE id=?",
@@ -491,8 +573,22 @@ def sync(kind="manual"):
         c = config()
         first = settings().get("naftogaz_initialized") != "1"
         msgs, total_debt, errs, n = [], 0.0, [], 0
+        # спільна cookie кабінету: один сеанс на всі рахунки; наприкінці повертаємо активний рахунок
+        cab, restore = None, None
+        if shared_cookie():
+            cab = Cabinet(shared_cookie(), shared_url())
+            try:
+                cab.check()
+                restore = next((a for a in cab.account_list() if a["active"]), None)
+            except Exception as e:  # noqa
+                errs.append(f"{_('Кабинет')}: {e}"[:300])
+                if isinstance(e, CookieExpired):
+                    set_setting("naftogaz_cookie_expired", "1")
+                cab = None
         for acc in db.execute("SELECT * FROM ng_accounts ORDER BY sort, id").fetchall():
-            new, debt, err = sync_account(acc, c, db, first)
+            if not acc["cookie"] and not cab and shared_cookie():
+                continue                                   # спільний вхід не вдався — помилку вже записано
+            new, debt, err = sync_account(acc, c, db, first, cab=None if acc["cookie"] else cab)
             if err:
                 errs.append(f"{acc['name']}: {err}")
                 continue
@@ -507,6 +603,13 @@ def sync(kind="manual"):
             if c["notify_debt"] and (debt or 0) > 0 and not first:
                 msgs.append((f"debt:{acc['id']}:{date.today().isoformat()}",
                              f"🔴 <b>Заборгованість Нафтогаз</b> — {_esc(acc['name'])}: <b>{money(debt)} грн</b>"))
+        if cab:
+            set_setting("naftogaz_cookie_expired", "0")
+            if restore:
+                try:
+                    cab.switch(restore["pa_id"])
+                except Exception:  # noqa
+                    pass
         if first and n:
             set_setting("naftogaz_initialized", "1")
             msgs.append((None, f"✅ <b>Нафтогаз підключено</b>: рахунків {n}, заборгованість {money(total_debt)} грн"))
@@ -612,6 +715,8 @@ def page():
     except ValueError:
         st = {}
     return render_template("naftogaz.html", c=config(), st=st, accs=accs, bills=bills, meters=homegas.meters(db),
+                           has_shared=bool(settings().get("naftogaz_cookie")), shared_url=shared_url(),
+                           shared_expired=settings().get("naftogaz_cookie_expired") == "1",
                            total_debt=round(sum(a["debt"] or 0 for a in accs), 2),
                            is_admin=g.user["role"] == "admin" or auth.can("settings"))
 
@@ -633,6 +738,27 @@ def save_settings():
     db = get_db()
     f = request.form
     act = f.get("action", "save")
+    if act == "cabinet":
+        url = (f.get("url") or DEFAULT_URL).strip().rstrip("/")
+        if not re.fullmatch(r"https://[A-Za-z0-9.\-]+(:\d+)?(/[\w\-./]*)?", url):
+            flash(_("Адрес кабинета должен начинаться с https://"))
+            return redirect(url_for("naftogaz.page") + "#settings")
+        set_setting("naftogaz_url", url)
+        if (f.get("cookie") or "").strip():
+            set_setting("naftogaz_cookie", vault.encrypt(clean_cookie(f.get("cookie"))))
+            set_setting("naftogaz_cookie_expired", "0")
+        elif f.get("forget"):
+            set_setting("naftogaz_cookie", "")
+        db.commit()
+        if shared_cookie() and not f.get("forget"):
+            try:
+                n_found, n_added = discover(db)
+                flash(_("Вход в кабинет успешен") + f": {_('лицевых счетов')} {n_found}, {_('добавлено')} {n_added}")
+            except Exception as e:  # noqa
+                flash(_("Не удалось войти") + f": {e}"[:300])
+        else:
+            flash(_("Сохранено"))
+        return redirect(url_for("naftogaz.page") + "#settings")
     if act == "account":
         aid = f.get("acc_id", type=int)
         mid = f.get("gas_meter_id", type=int)

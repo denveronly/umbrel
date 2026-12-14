@@ -1734,4 +1734,18 @@ EN = {
     'Лимит': 'Limit',
     'Сезон': 'Season',
     'Укажите цену дня сверх лимита': 'Enter the over-limit day price',
+    # --- Нафтогаз: одна cookie на кабінет, перемикання рахунків ---
+    'Сессия кабинета протухла — войдите в my.gas.ua заново и вставьте новый «Copy as cURL» в «Вход в кабинет» ниже.': 'The account session has expired — sign in to my.gas.ua again and paste a new “Copy as cURL” into “Account sign-in” below.',
+    'Вход в кабинет': 'Account sign-in',
+    'cookie сохранена': 'cookie saved',
+    'Одна сессия на весь кабинет: программа сама переключается между лицевыми счетами (как меню ▾ у номера счёта) и в конце возвращает тот, что был открыт. Как получить cookie: войдите в my.gas.ua (можно через Google) → F12 → «Сеть» → обновите страницу → правой кнопкой по запросу страницы (home) → «Copy as cURL» → вставьте целиком. Не нажимайте «Выйти» в кабинете — просто закройте вкладку.': "One session for the whole account: the app switches between personal accounts itself (like the ▾ menu by the account number) and switches back at the end. To get the cookie: sign in to my.gas.ua (Google works) → F12 → Network → reload → right-click the page request (home) → Copy as cURL → paste it whole. Don't press Log out — just close the tab.",
+    'Cookie сессии кабинета': 'Account session cookie',
+    '(«Copy as cURL» целиком)': '(whole “Copy as cURL”)',
+    'Сохранить и найти лицевые счета': 'Save and find accounts',
+    'Удалить сохранённую cookie кабинета?': 'Delete the saved account cookie?',
+    'Забыть cookie': 'Forget cookie',
+    'Найденные в кабинете счета появляются здесь сами; привяжите каждый к счётчику газа (если у счётчика во вкладке «Газ» указан тот же лицевой счёт — привяжется автоматически). Своя cookie у счёта нужна, только если он в другом кабинете.': 'Accounts found in the cabinet appear here automatically; link each to a gas meter (it links itself if the meter on the Gas tab has the same account number). A separate cookie is only needed for an account in another cabinet.',
+    'через общий вход в кабинет': 'via the shared sign-in',
+    'Своя cookie сессии (необязательно)': 'Own session cookie (optional)',
+    'добавлено': 'added',
 }

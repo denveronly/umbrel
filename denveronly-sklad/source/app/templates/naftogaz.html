@@ -16,6 +16,7 @@
     <small class="muted">Telegram: {{ '✓' if c.tg_token and c.tg_chat else _("не настроен") }}</small></div>
 </div>
 
+{% if shared_expired %}<div class="warn">{{ _("Сессия кабинета протухла — войдите в my.gas.ua заново и вставьте новый «Copy as cURL» в «Вход в кабинет» ниже.") }}</div>{% endif %}
 {% for a in accs %}
 <div class="card">
   <div class="row" style="gap:10px;flex-wrap:wrap"><h2 style="margin:0">{{ a.name }}</h2>
@@ -58,14 +59,27 @@
     <div class="full"><button class="sm">{{ _("Сохранить") }}</button> <span class="muted">{{ _("Telegram — токен и chat_id из YASNO (этого объекта или «Базы»).") }}</span></div>
   </form>
 
+  <h3>{{ _("Вход в кабинет") }} {% if has_shared %}<span class="badge">✓ {{ _("cookie сохранена") }}</span>{% endif %}</h3>
+  <p class="muted" style="margin-top:0">{{ _("Одна сессия на весь кабинет: программа сама переключается между лицевыми счетами (как меню ▾ у номера счёта) и в конце возвращает тот, что был открыт. Как получить cookie: войдите в my.gas.ua (можно через Google) → F12 → «Сеть» → обновите страницу → правой кнопкой по запросу страницы (home) → «Copy as cURL» → вставьте целиком. Не нажимайте «Выйти» в кабинете — просто закройте вкладку.") }}</p>
+  <form method="post" action="{{ url_for('naftogaz.save_settings') }}" class="grid" autocomplete="off">
+    <input type="hidden" name="action" value="cabinet">
+    <label class="full">{{ _("Cookie сессии кабинета") }}<textarea name="cookie" rows="2" placeholder="{{ _('сохранён — оставьте пустым, чтобы не менять') if has_shared else 'curl https://my.gas.ua/home -H … ' ~ _('(«Copy as cURL» целиком)') }}"></textarea></label>
+    <label class="full">{{ _("Адрес кабинета") }}<input name="url" value="{{ shared_url }}"></label>
+    <div class="full row" style="gap:8px;flex-wrap:wrap">
+      <button class="sm">{{ _("Сохранить и найти лицевые счета") }}</button>
+      {% if has_shared %}<button class="sm danger" name="forget" value="1" onclick="return confirm({{ _('Удалить сохранённую cookie кабинета?')|tojson }})">{{ _("Забыть cookie") }}</button>{% endif %}
+    </div>
+  </form>
+
   <h3>{{ _("Лицевые счета") }}</h3>
-  <p class="muted" style="margin-top:0">{{ _("Для каждого счётчика — своя сессия my.gas.ua. Как получить cookie: войдите в my.gas.ua в браузере → DevTools (F12) → «Сеть» → обновите страницу → правой кнопкой по запросу страницы → «Copy → Copy as cURL» → вставьте целиком.") }}</p>
+  <p class="muted" style="margin-top:0">{{ _("Найденные в кабинете счета появляются здесь сами; привяжите каждый к счётчику газа (если у счётчика во вкладке «Газ» указан тот же лицевой счёт — привяжется автоматически). Своя cookie у счёта нужна, только если он в другом кабинете.") }}</p>
   {% for a in accs + [None] %}
   <form method="post" action="{{ url_for('naftogaz.save_settings') }}" class="grid" autocomplete="off" style="border-top:1px solid var(--line);padding-top:10px;margin-top:10px">
     <input type="hidden" name="action" value="account">{% if a %}<input type="hidden" name="acc_id" value="{{ a.id }}">{% endif %}
     <label>{{ _("Название") }}<input name="name" value="{{ a.name if a else '' }}" placeholder="{{ _('Котёл / Плита / Баня') }}" {{ 'required' if not a }}></label>
     <label>{{ _("Счётчик газа") }}<select name="gas_meter_id"><option value="">—</option>{% for m in meters %}<option value="{{ m.id }}" {{ 'selected' if a and a.gas_meter_id == m.id }}>{{ m.name }}</option>{% endfor %}</select></label>
-    <label class="full">{{ _("Cookie сессии") }}<textarea name="cookie" rows="2" placeholder="{{ _('сохранён — оставьте пустым, чтобы не менять') if a and a.cookie else 'XSRF-TOKEN=…; …_session=…  ' ~ _('(или «Copy as cURL»)') }}"></textarea></label>
+    {% if a and a.pa_id %}<p class="full muted" style="margin:0">{{ _("О/Р") }} {{ a.account_no }} · {{ _("через общий вход в кабинет") }}{% if a.address %} · {{ a.address }}{% endif %}</p>{% endif %}
+    <label class="full">{{ _("Своя cookie сессии (необязательно)") if has_shared else _("Cookie сессии") }}<textarea name="cookie" rows="2" placeholder="{{ _('сохранён — оставьте пустым, чтобы не менять') if a and a.cookie else 'XSRF-TOKEN=…; …_session=…  ' ~ _('(или «Copy as cURL»)') }}"></textarea></label>
     <label class="full">{{ _("Адрес кабинета") }}<input name="url" value="{{ (a.url if a else '') or 'https://my.gas.ua' }}"></label>
     <div class="full row" style="gap:8px;flex-wrap:wrap">
       <button class="sm">{{ _("Сохранить") if a else '＋ ' ~ _("Добавить") }}</button>
