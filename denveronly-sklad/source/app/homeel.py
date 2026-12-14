@@ -3,6 +3,10 @@
 Показники лічильника (зона «день» і «ніч») на кінець місяця -> витрата кожної зони, ціна зони з тарифу,
 що діє з місяця (переходить на наступні) -> сума. Показники можна вносити вручну або з Home Assistant
 (сенсори «день» / «ніч» прив'язуються в Показники → HA).
+
+Ступінчастий тариф (напр. «для електроопалення»): ціни day/night — до ліміту кВт·год на місяць, day2/night2 —
+понад ліміт. Ліміт ділиться між зонами пропорційно до їхньої витрати (як у прикладах розрахунку до постанови
+НКРЕКП №220). heating_only — пільга лише в опалювальний сезон (жовтень–квітень), поза ним — ціни понад ліміт.
 """
 import re
 
@@ -32,10 +36,68 @@ CREATE TABLE IF NOT EXISTS home_pay (
 """
 
 
+TARIFF_COLS = {"limit_kwh": "REAL", "day2": "REAL", "night2": "REAL", "heating_only": "INTEGER DEFAULT 0"}
+HEATING_MONTHS = (10, 11, 12, 1, 2, 3, 4)
+# тариф «Для електроопалення» з 01.10.2026 — записується в «Дім» один раз
+HEATING_2026 = {"from_period": "2026-10", "day": 2.64, "night": 1.32, "limit_kwh": 2000, "day2": 4.32, "night2": 2.16,
+                "heating_only": 1}
+
+
 def ensure_schema():
+    from db import current_site
     db = get_db()
     db.executescript(SCHEMA)
+    have = {r[1] for r in db.execute("PRAGMA table_info(home_tariff)")}
+    for col, typ in TARIFF_COLS.items():
+        if col not in have:
+            db.execute(f"ALTER TABLE home_tariff ADD COLUMN {col} {typ}")
+    if current_site() == "home" and not db.execute("SELECT 1 FROM settings WHERE key='el_heating_2026'").fetchone():
+        t = HEATING_2026
+        db.execute("INSERT INTO home_tariff(from_period, day, night, limit_kwh, day2, night2, heating_only) "
+                   "VALUES (:from_period, :day, :night, :limit_kwh, :day2, :night2, :heating_only) "
+                   "ON CONFLICT(from_period) DO UPDATE SET day=excluded.day, night=excluded.night, "
+                   "limit_kwh=excluded.limit_kwh, day2=excluded.day2, night2=excluded.night2, "
+                   "heating_only=excluded.heating_only", t)
+        db.execute("INSERT INTO settings(key, value) VALUES ('el_heating_2026', '1')")
     db.commit()
+
+
+def tariff_row(period, db=None):
+    db = db or get_db()
+    return db.execute("SELECT * FROM home_tariff WHERE from_period<=? ORDER BY from_period DESC LIMIT 1", (period,)).fetchone() \
+        or db.execute("SELECT * FROM home_tariff ORDER BY from_period LIMIT 1").fetchone()
+
+
+def shown_prices(t, period):
+    """Ціни дня/ночі, що показуються в місяці: поза опалювальним сезоном пільгового тарифу — ціни понад ліміт."""
+    if not t:
+        return None, None
+    if t["limit_kwh"] and t["day2"] is not None and t["heating_only"] and int(period[5:7]) not in HEATING_MONTHS:
+        return t["day2"], (t["night2"] if t["night2"] is not None else t["day2"])
+    return t["day"], t["night"]
+
+
+def zone_costs(cd, cn, t, period):
+    """Сума дня й ночі за місяць з урахуванням ліміту. -> (sd, sn, over_kwh, low)
+    over_kwh — скільки понад ліміт; low — чи діє пільгова (до ліміту) ціна цього місяця."""
+    if not t:
+        return None, None, None, False
+    pd, pn = t["day"], t["night"]
+    lim, pd2, pn2 = t["limit_kwh"], t["day2"], t["night2"]
+    if not lim or pd2 is None:                                   # звичайний тариф
+        sd = calc.r2(cd * pd) if cd is not None and pd is not None else None
+        sn = calc.r2(cn * pn) if cn is not None and pn is not None else None
+        return sd, sn, None, False
+    pn2 = pn2 if pn2 is not None else pd2
+    if t["heating_only"] and int(period[5:7]) not in HEATING_MONTHS:   # поза опалювальним сезоном — без пільги
+        sd = calc.r2(cd * pd2) if cd is not None else None
+        sn = calc.r2(cn * pn2) if cn is not None else None
+        return sd, sn, None, False
+    total = (cd or 0) + (cn or 0)
+    share = min(1.0, lim / total) if total > 0 else 1.0          # частка пільгового обсягу, однакова для обох зон
+    sd = calc.r2(cd * share * pd + cd * (1 - share) * pd2) if cd is not None and pd is not None else None
+    sn = calc.r2(cn * share * pn + cn * (1 - share) * pn2) if cn is not None and pn is not None else None
+    return sd, sn, calc.r2(max(0.0, total - lim)), True
 
 
 def _num(v):
@@ -93,10 +155,11 @@ def rows_for(periods):
             cd = calc.r2(r["day"] - last("day"))
         if r and r["night"] is not None and last("night") is not None:
             cn = calc.r2(r["night"] - last("night"))
-        pd, pn, _f = tariff_for(p, db)
-        sd = calc.r2(cd * pd) if cd is not None and pd is not None else None
-        sn = calc.r2(cn * pn) if cn is not None and pn is not None else None
-        out.append({"period": p, "day": r["day"] if r else None, "night": r["night"] if r else None,
+        t = tariff_row(p, db)
+        pd, pn = shown_prices(t, p)
+        sd, sn, over, low = zone_costs(cd, cn, t, p)
+        out.append({"over": over, "tiered": bool(t and t["limit_kwh"]), "low": low,
+                    "limit": t["limit_kwh"] if t else None,"period": p, "day": r["day"] if r else None, "night": r["night"] if r else None,
                     "taken": r["taken"] if r else None, "cd": cd, "cn": cn,
                     "total_kwh": calc.r2((cd or 0) + (cn or 0)) if cd is not None or cn is not None else None,
                     "pd": pd, "pn": pn, "sd": sd, "sn": sn, "own_tariff": p in own,
@@ -130,11 +193,10 @@ def rows_for_one(p, data, pays, db):
                 return data[x][zone]
         return None
     r = data.get(p)
-    pd, pn, _f = tariff_for(p, db)
-    tot = None
-    for zone, price in (("day", pd), ("night", pn)):
-        if r and r[zone] is not None and last(zone) is not None and price is not None:
-            tot = (tot or 0) + (r[zone] - last(zone)) * price
+    cd = (r["day"] - last("day")) if r and r["day"] is not None and last("day") is not None else None
+    cn = (r["night"] - last("night")) if r and r["night"] is not None and last("night") is not None else None
+    sd, sn, _o, _l = zone_costs(cd, cn, tariff_row(p, db), p)
+    tot = None if sd is None and sn is None else (sd or 0) + (sn or 0)
     return {"sum": calc.r2(tot) if tot is not None else None, "paid": pays[p]["paid"] if p in pays else None}
 
 
@@ -151,13 +213,22 @@ def page():
                 abort(400)
             try:
                 d, n = _num(f.get("t_day")), _num(f.get("t_night"))
+                lim, d2, n2 = _num(f.get("t_limit")), _num(f.get("t_day2")), _num(f.get("t_night2"))
             except ValueError:
                 flash(_("Неверное число"))
                 return redirect(url_for("home.page"))
-            db.execute("INSERT INTO home_tariff(from_period, day, night) VALUES (?,?,?) "
-                       "ON CONFLICT(from_period) DO UPDATE SET day=excluded.day, night=excluded.night", (per, d, n))
+            if lim and d2 is None:
+                flash(_("Укажите цену дня сверх лимита"))
+                return redirect(url_for("home.page"))
+            ho = 1 if (lim and f.get("t_heating")) else 0
+            db.execute("INSERT INTO home_tariff(from_period, day, night, limit_kwh, day2, night2, heating_only) "
+                       "VALUES (?,?,?,?,?,?,?) ON CONFLICT(from_period) DO UPDATE SET day=excluded.day, "
+                       "night=excluded.night, limit_kwh=excluded.limit_kwh, day2=excluded.day2, night2=excluded.night2, "
+                       "heating_only=excluded.heating_only",
+                       (per, d, n, lim or None, d2 if lim else None, n2 if lim else None, ho))
             db.commit()
-            log("Тариф дома изменён", f"с {calc.period_label(per)}: день {d}, ночь {n}")
+            log("Тариф дома изменён", f"с {calc.period_label(per)}: день {d}, ночь {n}"
+                + (f"; до {lim:g} кВт·ч, сверх — день {d2}, ночь {n2}{', октябрь–апрель' if ho else ''}" if lim else ""))
             flash(_("Тариф сохранён"))
             return redirect(url_for("home.page"))
         n = 0
@@ -168,12 +239,15 @@ def page():
             except ValueError:
                 flash(_("Неверное число"))
                 continue
-            cd, cn, cf = tariff_for(per, db)
+            cd, cn = shown_prices(tariff_row(per, db), per)     # порівнюємо з тим, що було показано в клітинці
             if (nd, nn) == (cd, cn) or (nd is None and nn is None):
                 continue
-            db.execute("INSERT INTO home_tariff(from_period, day, night) VALUES (?,?,?) "
-                       "ON CONFLICT(from_period) DO UPDATE SET day=excluded.day, night=excluded.night",
-                       (per, nd if nd is not None else cd, nn if nn is not None else cn))
+            prev_t = tariff_row(per, db)
+            db.execute("INSERT INTO home_tariff(from_period, day, night, limit_kwh, day2, night2, heating_only) "
+                       "VALUES (?,?,?,?,?,?,?) ON CONFLICT(from_period) DO UPDATE SET day=excluded.day, night=excluded.night",
+                       (per, nd if nd is not None else cd, nn if nn is not None else cn,
+                        prev_t["limit_kwh"] if prev_t else None, prev_t["day2"] if prev_t else None,
+                        prev_t["night2"] if prev_t else None, prev_t["heating_only"] if prev_t else 0))
             log("Тариф дома изменён", f"с {calc.period_label(per)}: день {nd}, ночь {nn}")
             n += 1
         # оплати
@@ -238,10 +312,11 @@ def page():
     year = [r for r in rows if r["period"][:4] == periods[0][:4]]
     tariffs = db.execute("SELECT * FROM home_tariff ORDER BY from_period DESC").fetchall()
     td, tn, tf = tariff_for(this_month(), db)
+    tcur = tariff_row(this_month(), db)
     last = next((r for r in rows if r["sum"] is not None), None)
     debt_now = next((r["debt"] for r in rows if r["debt"] is not None), None)
     return render_template("home_el.html", rows=rows, months=months, tariffs=tariffs, td=td, tn=tn, tf=tf,
-                           last=last, cur=this_month(), debt_now=debt_now,
+                           last=last, cur=this_month(), debt_now=debt_now, tcur=tcur,
                            year={"kwh": calc.r2(sum(r["total_kwh"] or 0 for r in year)),
                                  "sum": calc.r2(sum(r["sum"] or 0 for r in year)),
                                  "day": calc.r2(sum(r["cd"] or 0 for r in year)),

@@ -15,6 +15,9 @@ main { max-width: none; }
 .hgrid input:hover { border-color: var(--line); } .hgrid input:focus { background: var(--bg); border-color: var(--accent); }
 .hgrid tr.curp td { background-image: linear-gradient(color-mix(in srgb, var(--accent) 7%, transparent), color-mix(in srgb, var(--accent) 7%, transparent)); }
 .hgrid td.neg { color: var(--warn); font-weight: 600; }
+.hgrid .over { font-size: 11px; color: var(--warn); font-weight: 600; }
+.hgrid .over.muted { color: var(--muted); font-weight: 400; }
+.tier { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); width: 100%; }
 .hgrid input.pr { width: 46px; color: var(--muted); } .hgrid input.pr.own { color: var(--text); font-weight: 600; }
 .hgrid .pay { background: color-mix(in srgb, var(--accent) 7%, transparent); }
 .hgrid input.pdate { display: block; width: 74px; font-size: 11px; color: var(--muted); text-align: right; margin-left: auto; }
@@ -37,7 +40,8 @@ main { max-width: none; }
   <div class="kpi"><small class="muted">{{ _("Доля ночи") }}</small><b>{{ (year.night / year.kwh * 100)|round(0)|int if year.kwh else '—' }}%</b>
     <small class="muted">{{ _("чем больше — тем выгоднее двухзонный") }}</small></div>
   <div class="kpi"><small class="muted">{{ _("Тариф сейчас") }}</small><b>{% if td is not none %}☀ {{ money(td) }} · 🌙 {{ money(tn) }}{% else %}—{% endif %}</b>
-    <small class="muted">{% if tf %}{{ _("с") }} {{ period_label(tf) }}{% else %}{{ _("задайте тариф ниже") }}{% endif %}</small></div>
+    <small class="muted">{% if tf %}{{ _("с") }} {{ period_label(tf) }}{% else %}{{ _("задайте тариф ниже") }}{% endif %}
+      {% if tcur and tcur.limit_kwh %}<br>{{ _("до") }} {{ num(tcur.limit_kwh) }} {{ _("кВт·год/мес") }}; {{ _("сверх") }}: ☀ {{ money(tcur.day2) }} · 🌙 {{ money(tcur.night2) }}{% if tcur.heating_only %} · {{ _("октябрь–апрель") }}{% endif %}{% endif %}</small></div>
 </div>
 
 <form method="post" class="card" style="padding:0;overflow:auto">
@@ -62,7 +66,7 @@ main { max-width: none; }
       <td class="night c {{ 'neg' if r.cn is not none and r.cn < 0 }}">{{ num(r.cn) if r.cn is not none else '' }}</td>
       <td class="night c"><input class="pr {{ 'own' if r.own_tariff }}" name="pn_{{ r.period }}" inputmode="decimal" value="{{ r.pn|plain if r.pn is not none else '' }}" title="{{ _('Тариф месяца; по умолчанию — как в предыдущем месяце') }}"></td>
       <td class="night c">{{ money(r.sn) if r.sn is not none else '' }}</td>
-      <td class="c">{{ num(r.total_kwh) if r.total_kwh is not none else '' }}</td>
+      <td class="c">{{ num(r.total_kwh) if r.total_kwh is not none else '' }}{% if r.over %}<div class="over" title="{{ _('Сверх лимита — по повышенной цене; лимит делится между днём и ночью пропорционально расходу') }}">{{ _("сверх") }} {{ num(r.limit) }}: {{ num(r.over) }}</div>{% elif r.tiered and r.total_kwh is not none and not r.low %}<div class="over muted">{{ _("без льготы") }}</div>{% endif %}</td>
       <td class="c"><b>{{ money(r.sum) if r.sum is not none else '' }}</b></td>
       <td class="pay c"><input name="paid_{{ r.period }}" inputmode="decimal" value="{{ r.paid|plain if r.paid is not none else '' }}" placeholder="—">
         <input class="dt pdate" name="pdate_{{ r.period }}" value="{{ r.paid_date|dmy if r.paid_date else '' }}" placeholder="{{ _('дата') }}"></td>
@@ -80,11 +84,20 @@ main { max-width: none; }
     <label>🌙 {{ _("Ночь, грн/кВт·год") }}<input name="t_night" id="t_night" inputmode="decimal" value="{{ tn|plain if tn is not none else '' }}" style="width:120px"></label>
     <button type="button" class="sm ghost" onclick="const d=parseFloat(document.getElementById('t_day').value.replace(',', '.')); if(!isNaN(d)) document.getElementById('t_night').value=(Math.round(d*50)/100).toString().replace('.', ',')">{{ _("ночь = ½ дня") }}</button>
     <label>{{ _("Действует с месяца") }}<input type="month" name="from_period" value="{{ cur }}" style="width:auto"></label>
+    <div class="tier">
+      <label>{{ _("Лимит, кВт·год/мес") }}<input name="t_limit" inputmode="decimal" value="{{ tcur.limit_kwh|plain if tcur and tcur.limit_kwh else '' }}" placeholder="{{ _('нет') }}" style="width:110px"></label>
+      <label>☀ {{ _("Сверх лимита, день") }}<input name="t_day2" inputmode="decimal" value="{{ tcur.day2|plain if tcur and tcur.day2 is not none else '' }}" style="width:110px"></label>
+      <label>🌙 {{ _("Сверх лимита, ночь") }}<input name="t_night2" inputmode="decimal" value="{{ tcur.night2|plain if tcur and tcur.night2 is not none else '' }}" style="width:110px"></label>
+      <label class="check" style="padding-bottom:9px"><input type="checkbox" name="t_heating" value="1" {{ 'checked' if tcur and tcur.heating_only }}> {{ _("льгота только октябрь–апрель") }}</label>
+      <span class="muted" style="flex-basis:100%">{{ _("Для тарифа «Для электроотопления»: цены выше — до лимита, здесь — сверх лимита. Лимит делится между днём и ночью пропорционально расходу. Вне сезона — цены сверх лимита на весь расход. Оставьте лимит пустым для обычного тарифа.") }}</span>
+    </div>
     <button class="sm">{{ _("Сохранить тариф") }}</button>
   </form>
   {% if tariffs %}<div class="tablewrap" style="margin-top:10px"><table>
-    <thead><tr><th>{{ _("С месяца") }}</th><th class="n">☀ {{ _("День") }}</th><th class="n">🌙 {{ _("Ночь") }}</th></tr></thead>
-    <tbody>{% for t in tariffs %}<tr><td>{{ period_label(t.from_period) }}</td><td class="n">{{ money(t.day) if t.day is not none else '—' }}</td><td class="n">{{ money(t.night) if t.night is not none else '—' }}</td></tr>{% endfor %}</tbody>
+    <thead><tr><th>{{ _("С месяца") }}</th><th class="n">☀ {{ _("День") }}</th><th class="n">🌙 {{ _("Ночь") }}</th><th class="n">{{ _("Лимит") }}</th><th class="n">☀ {{ _("сверх") }}</th><th class="n">🌙 {{ _("сверх") }}</th><th>{{ _("Сезон") }}</th></tr></thead>
+    <tbody>{% for t in tariffs %}<tr><td>{{ period_label(t.from_period) }}</td><td class="n">{{ money(t.day) if t.day is not none else '—' }}</td><td class="n">{{ money(t.night) if t.night is not none else '—' }}</td>
+      <td class="n">{{ num(t.limit_kwh) if t.limit_kwh else '—' }}</td><td class="n">{{ money(t.day2) if t.limit_kwh and t.day2 is not none else '—' }}</td><td class="n">{{ money(t.night2) if t.limit_kwh and t.night2 is not none else '—' }}</td>
+      <td>{{ _("октябрь–апрель") if t.limit_kwh and t.heating_only else ('' if not t.limit_kwh else _("весь год")) }}</td></tr>{% endfor %}</tbody>
   </table></div>{% endif %}
 </div>
 {% endblock %}
