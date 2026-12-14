@@ -13,7 +13,7 @@ main { max-width: none; }
 .ggrid input:hover { border-color: var(--line); } .ggrid input:focus { background: var(--bg); border-color: var(--accent); }
 .ggrid tr.curp td { background-image: linear-gradient(color-mix(in srgb, var(--accent) 7%, transparent), color-mix(in srgb, var(--accent) 7%, transparent)); }
 .ggrid td.neg { color: var(--warn); font-weight: 600; }
-.gm { display: grid; grid-template-columns: 1.2fr 1.1fr 1fr 0.9fr 0.9fr 0.9fr 0.45fr auto; gap: 6px; margin-top: 6px; align-items: center; }
+.gm { display: grid; grid-template-columns: 1.2fr 1.1fr 1.1fr 1fr 0.9fr 0.9fr 0.9fr 0.45fr auto; gap: 6px; margin-top: 6px; align-items: center; }
 .gm.head { margin-top: 0; font-size: 11.5px; color: var(--muted); }
 .gm input { min-width: 0; }
 .ggrid td.pay input { width: 86px; }
@@ -21,11 +21,19 @@ main { max-width: none; }
 .gbal { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-bottom: 14px; }
 .gbal .kpi b.debt { color: var(--warn); }
 .gbal .kpi b.plus { color: #2e9e66; }
+.ggrid th.ng, .ggrid td.ng { background: color-mix(in srgb, #3b6fd8 7%, transparent); }
+.ggrid td.ng small { display: block; font-size: 11px; color: var(--muted); line-height: 1.25; }
+.ggrid td.ng small .neg { color: var(--warn); font-weight: 600; }
+dialog.pd { border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--fg); padding: 18px 20px; max-width: 620px; width: 94vw; }
+dialog.pd::backdrop { background: rgb(0 0 0 / .45); }
+dialog.pd table { width: 100%; margin: 10px 0; } dialog.pd td, dialog.pd th { padding: 6px 8px; }
+dialog.pd .links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 @media (max-width: 900px) { .gm { grid-template-columns: 1fr 1fr; } .gm.head { display: none; } }
 </style>
 {% endblock %}
 {% block content %}
 <div class="row"><h1 style="margin:0">🔥 {{ _("Газ") }} <span class="muted" style="font-weight:400">· {{ site_name }}</span></h1><span class="spacer"></span>
+  {% if ms %}<button type="button" class="sm" onclick="document.getElementById('pdlg').showModal()">📤 {{ _("Передать показания") }}</button>{% endif %}
   <form method="get" class="row" style="gap:6px"><span class="muted">{{ _("Период") }}:</span>
     <select name="months" onchange="this.form.submit()" style="width:auto">{% for m in (6, 12, 24, 36) %}<option value="{{ m }}" {{ 'selected' if months == m }}>{{ m }} {{ _("мес.") }}</option>{% endfor %}</select></form></div>
 <p class="muted">{{ _("Показания газовых счётчиков на конец месяца; расход — от предыдущего показания (или начального), сумма — расход всех счётчиков × цена газа месяца.") }}</p>
@@ -48,20 +56,25 @@ main { max-width: none; }
   </div>
   {% endfor %}
 </div>
+{% if S.naftogaz_enabled == '1' and not ngm %}<p class="muted">🧾 {{ _("Чтобы видеть данные Нафтогаза в таблице, привяжите лицевые счета кабинета к счётчикам на странице Нафтогаза (или впишите номер лицевого счёта у счётчика ниже).") }} <a href="{{ url_for('naftogaz.page') }}">{{ _("Нафтогаз") }} →</a></p>{% endif %}
 <form method="post" class="card" style="padding:0;overflow:auto">
 <table class="ggrid">
   <thead>
     <tr><th rowspan="2">{{ _("Месяц") }}</th>
-      {% for m in ms %}<th class="z" colspan="4">{{ m.name }}{% if m.account_no %} <span class="muted" style="font-weight:400">{{ _("о/с") }} {{ m.account_no }}</span>{% endif %}{% if m.serial %} <span class="muted" style="font-weight:400">№{{ m.serial }}</span>{% endif %}</th>{% endfor %}
+      {% for m in ms %}<th class="z" colspan="{{ 5 if m.id in ngm else 4 }}">{{ m.name }}{% if m.account_no %} <span class="muted" style="font-weight:400">{{ _("о/с") }} {{ m.account_no }}</span>{% endif %}{% if m.serial %} <span class="muted" style="font-weight:400">№{{ m.serial }}</span>{% endif %}</th>{% endfor %}
       <th class="c first" rowspan="2">{{ _("Всего, м³") }}</th><th class="c" rowspan="2">{{ _("цена") }}</th><th class="c" rowspan="2">{{ _("Сумма, грн") }}</th><th class="c pay" rowspan="2">{{ _("Оплачено, грн") }}</th></tr>
-    <tr>{% for m in ms %}<th class="c first">{{ _("показание") }}</th><th class="c">{{ _("м³") }}</th><th class="c">{{ _("грн") }}</th><th class="c pay">{{ _("оплачено") }}</th>{% endfor %}</tr>
+    <tr>{% for m in ms %}<th class="c first">{{ _("показание") }}</th><th class="c">{{ _("м³") }}</th><th class="c">{{ _("грн") }}</th><th class="c pay">{{ _("оплачено") }}</th>{% if m.id in ngm %}<th class="c ng" title="{{ _("Начислено в кабинете Нафтогаза; ниже — оплата и баланс по кабинету (− долг)") }}">🧾 {{ _("Нафтогаз") }}</th>{% endif %}{% endfor %}</tr>
   </thead>
   <tbody>{% for r in rows %}
     <tr class="{{ 'curp' if r.period == cur }}"><td><b>{{ period_label(r.period) }}</b></td>
       {% for x in r.cells %}<td class="c first"><input name="v_{{ x.m.id }}_{{ r.period }}" inputmode="decimal" value="{{ x.v|plain }}" placeholder="—"></td>
         <td class="c {{ 'neg' if x.cons is not none and x.cons < 0 }}">{{ num(x.cons) if x.cons is not none else '' }}</td>
         <td class="c">{{ money(x.sum) if x.sum is not none else '' }}</td>
-        <td class="c pay"><input name="p_{{ x.m.id }}_{{ r.period }}" inputmode="decimal" value="{{ x.pay|plain }}" placeholder="—"></td>{% endfor %}
+        <td class="c pay"><input name="p_{{ x.m.id }}_{{ r.period }}" inputmode="decimal" value="{{ x.pay|plain }}" placeholder="—"></td>
+        {% if x.m.id in ngm %}{% set b = x.ng %}<td class="c ng"{% if b %} title="{{ _("Тариф") }}: {{ b.tariff or '—' }}{% if b.price is not none %}, {{ b.price }} {{ _("грн/м³") }}{% endif %}&#10;{{ _("Показание облгаза") }}: {{ b.reading|plain or '—' }}&#10;{{ _("Объём для расчёта") }}: {{ b.volume|plain or '—' }} м³{% if b.status %}&#10;{{ b.status }}{% endif %}"{% endif %}>
+          {% if b %}{% if b.accrued is not none and (b.accrued or not b.status) %}<b>{{ money(b.accrued) }}</b>{% elif b.status %}<small>{{ b.status|truncate(26, True, '…') }}</small>{% endif %}
+            <small>{% if b.payment %}{{ _("опл.") }} {{ money(b.payment) }}{% if b.balance is not none %} · {% endif %}{% endif %}{% if b.balance is not none %}<span class="{{ 'neg' if b.balance < 0 }}">{{ _("бал.") }} {{ money(b.balance) }}</span>{% endif %}</small>
+          {% endif %}</td>{% endif %}{% endfor %}
       <td class="c first">{{ num(r.total) if r.total is not none else '' }}</td>
       <td class="c muted">{{ money(r.price) if r.price is not none else '' }}</td>
       <td class="c"><b>{{ money(r.sum) if r.sum is not none else '' }}</b></td>
@@ -75,11 +88,12 @@ main { max-width: none; }
 <div class="card">
   <h2 style="margin-top:0">{{ _("Счётчики газа") }}</h2>
   <p class="muted" style="margin-top:-6px">{{ _("Старт учёта: месяц, показание и баланс на начало этого месяца (+ переплата, − долг). Дальше баланс = стартовый − начислено (расход × цена) + оплачено.") }}</p>
-  <div class="gm head"><span>{{ _("Название") }}</span><span>{{ _("Лицевой счёт") }}</span><span>{{ _("Номер счётчика") }}</span><span>{{ _("Старт: месяц") }}</span><span>{{ _("Старт: показание") }}</span><span>{{ _("Старт: баланс, грн") }}</span><span>{{ _("Порядок") }}</span><span></span></div>
+  <div class="gm head"><span>{{ _("Название") }}</span><span>{{ _("Лицевой счёт") }}</span><span>{{ _("Л/с оператора ГРМ") }}</span><span>{{ _("Номер счётчика") }}</span><span>{{ _("Старт: месяц") }}</span><span>{{ _("Старт: показание") }}</span><span>{{ _("Старт: баланс, грн") }}</span><span>{{ _("Порядок") }}</span><span></span></div>
   {% for m in ms %}
   <form method="post" class="gm"><input type="hidden" name="action" value="meter"><input type="hidden" name="meter_id" value="{{ m.id }}">
     <input name="name" value="{{ m.name }}" placeholder="{{ _("Название") }}">
     <input name="account_no" value="{{ m.account_no or '' }}" placeholder="{{ _("Лицевой счёт") }}" title="{{ _("Лицевой счёт") }}">
+    <input name="grm_account" value="{{ m.grm_account or '' }}" placeholder="{{ _("10 цифр, Газмережі") }}" title="{{ _("Л/с оператора ГРМ") }}">
     <input name="serial" value="{{ m.serial or '' }}" placeholder="{{ _("Номер счётчика") }}" title="{{ _("Номер счётчика") }}">
     <input type="month" name="start_period" value="{{ m.start_period or '' }}" placeholder="2026-12" title="{{ _("Старт: месяц") }}">
     <input name="initial" inputmode="decimal" value="{{ m.initial|plain }}" placeholder="{{ _("показание") }}" title="{{ _("Старт: показание") }}">
@@ -92,6 +106,7 @@ main { max-width: none; }
   <form method="post" class="gm"><input type="hidden" name="action" value="meter">
     <input name="name" placeholder="{{ _("Котёл, плита, баня…") }}" required>
     <input name="account_no" placeholder="{{ _("Лицевой счёт") }}">
+    <input name="grm_account" placeholder="{{ _("10 цифр, Газмережі") }}">
     <input name="serial" placeholder="{{ _("Номер счётчика") }}">
     <input type="month" name="start_period" value="{{ cur }}">
     <input name="initial" inputmode="decimal" placeholder="{{ _("показание") }}">
@@ -100,6 +115,33 @@ main { max-width: none; }
     <button class="sm">＋ {{ _("Добавить") }}</button>
   </form>
 </div>
+
+{% if ms %}
+<dialog class="pd" id="pdlg">
+  <div class="row"><h2 style="margin:0">📤 {{ _("Передать показания") }}</h2><span class="spacer"></span>
+    <button type="button" class="sm ghost" onclick="this.closest('dialog').close()">✕</button></div>
+  <p class="muted" style="margin:8px 0 0">{{ _("С 28.11.2026 Нафтогаз не принимает показания (в кабинете my.gas.ua кнопка ведёт лишь на приложение «Куб»). Их передают оператору газораспределительной сети — для ваших счетов это Газмережі (Киевский филиал); нужен его лицевой счёт за распределение газа (10 цифр).") }}</p>
+  <table><thead><tr><th>{{ _("Счётчик") }}</th><th>{{ _("Л/с оператора ГРМ") }}</th><th>{{ _("Месяц") }}</th><th class="n">{{ _("Показание") }}</th><th></th></tr></thead>
+    <tbody>{% for x in latest %}<tr><td>{{ x.m.name }}{% if x.m.serial %} <span class="muted">№{{ x.m.serial }}</span>{% endif %}</td>
+      <td>{% if x.m.grm_account %}<b>{{ x.m.grm_account }}</b> <button type="button" class="sm ghost" onclick="pdCopy({{ x.m.grm_account|tojson }}, this)" title="{{ _("Копировать") }}">⧉</button>{% else %}<span class="muted">{{ _("не задан") }}</span>{% endif %}</td>
+      <td>{{ period_label(x.period) if x.period else '—' }}</td>
+      <td class="n"><b>{{ x.value|plain if x.value is not none else '—' }}</b></td>
+      <td>{% if x.value is not none %}<button type="button" class="sm ghost" onclick="pdCopy({{ (x.value|plain)|string|tojson }}, this)" title="{{ _("Копировать") }}">⧉</button>{% endif %}</td></tr>{% endfor %}</tbody></table>
+  {% set all_txt %}{% for x in latest if x.value is not none %}{{ x.m.name }}{% if x.m.grm_account %} ({{ x.m.grm_account }}){% endif %}: {{ x.value|plain }}{{ "\n" if not loop.last }}{% endfor %}{% endset %}
+  <div class="row" style="gap:8px"><button type="button" class="sm" onclick="pdCopy({{ all_txt|tojson }}, this)">⧉ {{ _("Копировать все") }}</button>
+    <span class="muted">{{ _("Лицевые счета ГРМ — в карточках счётчиков внизу страницы.") }}</span></div>
+  <div class="links">{% for t, u in grm_links %}<a class="btn sm ghost" href="{{ u }}" target="_blank" rel="noopener">{{ _(t) }} ↗</a>{% endfor %}</div>
+</dialog>
+<script>
+function pdCopy(t, btn) {
+  const ta = document.createElement('textarea'); ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+  (btn.closest('dialog') || document.body).appendChild(ta); ta.select(); let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) {}
+  ta.remove(); if (!ok && navigator.clipboard) navigator.clipboard.writeText(t).catch(() => {});
+  const o = btn.textContent; btn.textContent = '✓'; setTimeout(() => btn.textContent = o, 1200);
+}
+</script>
+{% endif %}
 
 {% if can('settings') %}
 <div class="card">

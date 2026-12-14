@@ -34,7 +34,12 @@ CREATE TABLE IF NOT EXISTS gas_payments (
 );
 """
 # нові колонки лічильника: особовий рахунок і старт обліку (місяць, баланс на його початок)
-METER_COLS = {"account_no": "TEXT", "start_period": "TEXT", "start_balance": "REAL"}
+METER_COLS = {"account_no": "TEXT", "start_period": "TEXT", "start_balance": "REAL",
+              "grm_account": "TEXT"}          # особовий рахунок за розподіл газу (оператор ГРМ — Газмережі тощо)
+# куди передавати показники: з 28.11.2026 Нафтогаз їх не приймає — лише оператор ГРМ (для Газмереж)
+GRM_LINKS = (("Газмережі — личный кабинет", "https://grmu.com.ua/"),
+             ("Telegram-бот @mygrmu_bot", "https://t.me/mygrmu_bot"),
+             ("Приложение «Куб»", "https://kub.energy/download"))
 # лічильники, що створюються один раз в об'єкті (номери, показники й баланс користувач вписує сам)
 DEFAULT_METERS = {"strakh": ("Дім", "Баня", "Гостьовий")}
 
@@ -125,6 +130,34 @@ def naftogaz_balances(db=None):
         "SELECT gas_meter_id, balance, checked_at FROM ng_accounts WHERE gas_meter_id IS NOT NULL AND balance IS NOT NULL")}
 
 
+def naftogaz_bills(db=None):
+    """Дані кабінету Нафтогазу по місяцях для прив'язаних лічильників: {(meter_id, period): рядок ng_bills}."""
+    db = db or get_db()
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='ng_bills'").fetchone():
+        return {}
+    return {(r["gas_meter_id"], r["period"]): r for r in db.execute(
+        "SELECT a.gas_meter_id, b.* FROM ng_bills b JOIN ng_accounts a ON a.id=b.acc_id WHERE a.gas_meter_id IS NOT NULL")}
+
+
+def linked_meters(db=None):
+    """Лічильники, до яких прив'язано особовий рахунок у кабінеті Нафтогазу."""
+    db = db or get_db()
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='ng_accounts'").fetchone():
+        return set()
+    return {r[0] for r in db.execute("SELECT gas_meter_id FROM ng_accounts WHERE gas_meter_id IS NOT NULL")}
+
+
+def latest_readings(ms, db=None):
+    """Для передачі оператору ГРМ: останній вписаний показник кожного лічильника (місяць, значення)."""
+    db = db or get_db()
+    out = []
+    for m in ms:
+        r = db.execute("SELECT period, value FROM gas_readings WHERE meter_id=? AND value IS NOT NULL "
+                       "ORDER BY period DESC LIMIT 1", (m["id"],)).fetchone()
+        out.append({"m": m, "period": r["period"] if r else None, "value": r["value"] if r else None})
+    return out
+
+
 def prev_reading(m, period, db=None):
     """Показник, від якого рахується витрата місяця: попередній показник; з місяця старту обліку —
     стартовий показник замість старіших записів."""
@@ -180,18 +213,18 @@ def page():
             sp = f.get("start_period") or None
             if sp and not re.fullmatch(r"\d{4}-\d{2}", sp):
                 abort(400)
-            extra = ((f.get("account_no") or "").strip(), sp, sbal)
+            extra = ((f.get("account_no") or "").strip(), sp, sbal, (f.get("grm_account") or "").strip() or None)
             if f.get("delete") and mid:
                 db.execute("UPDATE gas_meters SET active=0 WHERE id=?", (mid,))
                 log("Газовый счётчик отключён", name)
             elif mid:
                 db.execute("UPDATE gas_meters SET name=?, serial=?, initial=?, sort=?, account_no=?, start_period=?, "
-                           "start_balance=? WHERE id=?",
+                           "start_balance=?, grm_account=? WHERE id=?",
                            (name or "—", (f.get("serial") or "").strip(), ini, f.get("sort", type=int) or 100) + extra + (mid,))
                 log("Газовый счётчик изменён", name)
             elif name:
-                db.execute("INSERT INTO gas_meters(name, serial, initial, sort, account_no, start_period, start_balance) "
-                           "VALUES (?,?,?,?,?,?,?)",
+                db.execute("INSERT INTO gas_meters(name, serial, initial, sort, account_no, start_period, start_balance, "
+                           "grm_account) VALUES (?,?,?,?,?,?,?,?)",
                            (name, (f.get("serial") or "").strip(), ini, f.get("sort", type=int) or 100) + extra)
                 log("Газовый счётчик добавлен", name)
             flash(_("Сохранено"))
@@ -242,6 +275,7 @@ def page():
     ms = meters(db)
     vals = {(r["meter_id"], r["period"]): r["value"] for r in db.execute("SELECT * FROM gas_readings")}
     pays = {(r["meter_id"], r["period"]): r["amount"] for r in db.execute("SELECT * FROM gas_payments")}
+    ngb, ngm = naftogaz_bills(db), linked_meters(db)
     rows = []
     for per in periods:
         price, _f = price_for(per, db)
@@ -255,7 +289,7 @@ def page():
             pay = pays.get((m["id"], per))
             if pay is not None:
                 paid = calc.r2((paid or 0) + pay)
-            cells.append({"m": m, "v": v, "cons": cons, "pay": pay,
+            cells.append({"m": m, "v": v, "cons": cons, "pay": pay, "ng": ngb.get((m["id"], per)),
                           "sum": calc.r2(cons * price) if cons is not None and price is not None else None})
         rows.append({"period": per, "cells": cells, "total": tot, "price": price, "paid": paid,
                      "sum": calc.r2(tot * price) if tot is not None and price is not None else None})
@@ -264,6 +298,7 @@ def page():
     cur_price, cur_from = price_for(this_month(), db)
     return render_template("home_gas.html", ms=ms, rows=rows, months=months, cur=this_month(), tariffs=tariffs,
                            cur_price=cur_price, cur_from=cur_from, bal=balances(ms, db), ngbal=naftogaz_balances(db),
+                           ngm=ngm, latest=latest_readings(ms, db), grm_links=GRM_LINKS,
                            year={"y": periods[0][:4], "m3": calc.r2(sum(r["total"] or 0 for r in year)),
                                  "sum": calc.r2(sum(r["sum"] or 0 for r in year))},
                            last=next((r for r in rows if r["sum"] is not None), None))
