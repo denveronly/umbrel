@@ -288,12 +288,34 @@ def clean_cookie(raw):
     if m:
         s = m.group(1)
     else:
+        hd = _header_cookies(s)
+        if hd:
+            return hd
         fx = _firefox_cookies(s)
         if fx:
             return fx
     s = re.sub(r"^\s*cookie\s*:\s*", "", s, flags=re.I)           # прибрати префікс «Cookie:»
     parts = [p.strip() for p in s.replace("\n", ";").split(";") if "=" in p]
     return "; ".join(parts)
+
+
+def _header_cookies(s):
+    """Скопійовані з DevTools заголовки (запиту — рядок «Cookie:», відповіді — рядки «Set-Cookie:», або обидва).
+       Set-Cookie новіші, тож переважають. -> рядок Cookie або "" (якщо таких рядків немає)."""
+    jar = {}
+    lines = s.splitlines()
+    for line in lines:                                          # спершу відповідь (новіші значення)
+        m = re.match(r"\s*set-cookie\s*:\s*([^=;\s]+)=([^;]*)", line, re.I)
+        if m and m.group(2).strip() and m.group(2).strip() != "deleted":
+            jar.setdefault(m.group(1), m.group(2).strip())
+    for line in lines:                                          # потім запит
+        m = re.match(r"\s*cookie\s*:\s*(.+)", line, re.I)
+        if m:
+            for p in m.group(1).split(";"):
+                if "=" in p:
+                    k, v = p.strip().split("=", 1)
+                    jar.setdefault(k, v)
+    return "; ".join(f"{k}={v}" for k, v in jar.items()) if jar else ""
 
 
 _FX_ATTRS = {"expires", "path", "samesite", "httponly", "secure", "domain", "value", "max-age", "partitioned", "priority"}

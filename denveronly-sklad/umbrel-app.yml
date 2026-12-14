@@ -4,7 +4,7 @@ name: Склады
 tagline: Аренда складов, показания счётчиков и ежемесячные акты
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/icon.png
 category: finance
-version: "1.75.0"
+version: "1.75.1"
 port: 60085
 description: >-
   Учёт складской базы: план территории со складами, арендаторы и договоры,
@@ -31,9 +31,8 @@ gallery:
   - https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/2.jpg
   - https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/3.jpg
 releaseNotes: >-
-  Нафтогаз: сесія кабінету (живе ~2 год) тепер підтримується — програма звертається до кабінету кожні 20 хвилин
-  і зберігає оновлену cookie; якщо сесія таки закінчиться — одне сповіщення в Telegram. Cookie можна вставляти й
-  у форматі вкладки «Cookies» Firefox. Також з 1.74.0: одна cookie на весь кабінет із кількома особовими рахунками.
+  Нафтогаз: у поле cookie можна вставляти й скопійовані з Firefox заголовки — запиту (рядок Cookie) та/або
+  відповіді (рядки Set-Cookie). З 1.75.0: сесія кабінету підтримується живою (звернення кожні 20 хв).
 dependencies: []
 path: ""
 defaultUsername: ""
