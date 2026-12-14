@@ -287,9 +287,48 @@ def clean_cookie(raw):
         re.search(r"""(?:-b|--cookie)\s+['"]([^'"]+)['"]""", s, re.I)
     if m:
         s = m.group(1)
+    else:
+        fx = _firefox_cookies(s)
+        if fx:
+            return fx
     s = re.sub(r"^\s*cookie\s*:\s*", "", s, flags=re.I)           # прибрати префікс «Cookie:»
     parts = [p.strip() for p in s.replace("\n", ";").split(";") if "=" in p]
     return "; ".join(parts)
+
+
+_FX_ATTRS = {"expires", "path", "samesite", "httponly", "secure", "domain", "value", "max-age", "partitioned", "priority"}
+
+
+def _firefox_cookies(s):
+    """Вкладка «Cookies» запиту у Firefox DevTools (скопійована як текст):
+         laravel_session  /  value "…"   (cookie відповіді — новіші)   і   name "value"   (cookie запиту).
+       -> рядок заголовка Cookie або "" (якщо це не такий формат). Перша згадка імені виграє (відповідь новіша)."""
+    if "=" in s.split("\n", 1)[0] and '"' not in s.split("\n", 1)[0]:
+        return ""                                                   # звичайний «name=v; …»
+    jar, pending = {}, None
+    for line in s.splitlines():
+        t = line.strip()
+        if not t:
+            continue
+        m = re.fullmatch(r'([\w\-.]+)\s*:?\s+"(.*)"', t)
+        if m:
+            name, val = m.group(1), m.group(2)
+            if name.lower() == "value" and pending:
+                jar.setdefault(pending, val)
+                pending = None
+            elif name.lower() not in _FX_ATTRS:
+                jar.setdefault(name, val)
+            continue
+        if re.fullmatch(r"[\w\-.]+", t) and t.lower() not in _FX_ATTRS and t.lower() not in ("true", "false"):
+            pending = t                                             # ім'я cookie відповіді; значення — у рядку value
+    if "laravel_session" not in jar:
+        return ""
+    return "; ".join(f"{k}={v}" for k, v in jar.items())
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
 
 
 class Cabinet:
@@ -298,22 +337,49 @@ class Cabinet:
     def __init__(self, cookie, base=DEFAULT_URL):
         self.base = base.rstrip("/")
         self.cookie = clean_cookie(cookie)
+        self.cookie_changed = False
         self.pages = {}
         self.status = None
 
+    def _take_cookies(self, headers):
+        """Set-Cookie з відповіді -> оновити свою cookie (кабінет продовжує сесію й змінює її значення)."""
+        jar = dict(p.split("=", 1) for p in self.cookie.split("; ") if "=" in p)
+        changed = False
+        for sc in headers.get_all("Set-Cookie") or []:
+            nv = sc.split(";", 1)[0]
+            if "=" not in nv:
+                continue
+            k, v = (x.strip() for x in nv.split("=", 1))
+            if not v or v == "deleted" or re.search(r"max-age=0|expires=Thu, 01 Jan 1970", sc, re.I):
+                changed |= jar.pop(k, None) is not None
+            elif jar.get(k) != v:
+                jar[k] = v
+                changed = True
+        if changed:
+            self.cookie = "; ".join(f"{k}={v}" for k, v in jar.items())
+            self.cookie_changed = True
+
     def get(self, path, binary=False, keep_errors=True):
         url = urllib.parse.urljoin(self.base + "/", path)
-        h = {"User-Agent": UA, "Accept-Language": "uk-UA,uk;q=0.9", "Cookie": self.cookie,
-             "Accept": "application/pdf,*/*" if binary else "text/html,application/xhtml+xml,*/*;q=0.8"}
-        req = urllib.request.Request(url, headers=h)
-        try:
-            with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-                raw, final, self.status = r.read(), r.geturl(), r.status
-                ctype = r.headers.get("Content-Type", "")
-        except urllib.error.HTTPError as e:
-            if not keep_errors:
-                raise
-            raw, final, ctype, self.status = e.read(), url, e.headers.get("Content-Type", ""), e.code
+        opener = urllib.request.build_opener(_NoRedirect)
+        for _hop in range(6):                       # редиректи вручну, щоб не губити Set-Cookie проміжних відповідей
+            h = {"User-Agent": UA, "Accept-Language": "uk-UA,uk;q=0.9", "Cookie": self.cookie,
+                 "Accept": "application/pdf,*/*" if binary else "text/html,application/xhtml+xml,*/*;q=0.8"}
+            try:
+                with opener.open(urllib.request.Request(url, headers=h), timeout=TIMEOUT) as r:
+                    self._take_cookies(r.headers)
+                    raw, final, self.status = r.read(), r.geturl(), r.status
+                    ctype = r.headers.get("Content-Type", "")
+                break
+            except urllib.error.HTTPError as e:
+                self._take_cookies(e.headers)
+                if e.code in (301, 302, 303, 307, 308) and e.headers.get("Location"):
+                    url = urllib.parse.urljoin(url, e.headers["Location"])
+                    continue
+                if not keep_errors:
+                    raise
+                raw, final, ctype, self.status = e.read(), url, e.headers.get("Content-Type", ""), e.code
+                break
         if binary:
             return final, raw, ctype
         cs = re.search(r"charset=([\w-]+)", ctype)
@@ -433,6 +499,57 @@ def shared_url():
     return (settings().get("naftogaz_url") or DEFAULT_URL).rstrip("/")
 
 
+def save_cookie(cab, acc_id=None, db=None):
+    """Кабінет оновив cookie (сесія Laravel ковзна, значення змінюється) — зберегти нове значення."""
+    if not cab or not cab.cookie_changed or not cab.cookie:
+        return
+    if acc_id:
+        (db or get_db()).execute("UPDATE ng_accounts SET cookie=? WHERE id=?", (vault.encrypt(cab.cookie), acc_id))
+    else:
+        set_setting("naftogaz_cookie", vault.encrypt(cab.cookie))
+    cab.cookie_changed = False
+
+
+KEEPALIVE_MIN = 20       # сесія кабінету живе ~2 год від останнього запиту — «пінгуємо» частіше
+
+
+def keepalive():
+    """Підтримати сесії кабінету живими (спільна cookie й власні cookie рахунків). Протухла — одне сповіщення."""
+    ensure_schema()
+    db = get_db()
+    targets = []
+    if shared_cookie():
+        targets.append((None, shared_cookie(), shared_url(), _("Кабинет")))
+    for a in db.execute("SELECT id, name, cookie, url FROM ng_accounts WHERE cookie IS NOT NULL AND cookie<>''").fetchall():
+        targets.append((a["id"], vault.decrypt(a["cookie"]), a["url"] or DEFAULT_URL, a["name"]))
+    for acc_id, cookie, url, name in targets:
+        cab = Cabinet(cookie, url)
+        try:
+            cab.check()
+            save_cookie(cab, acc_id, db)
+            if acc_id:
+                db.execute("UPDATE ng_accounts SET cookie_expired=0 WHERE id=?", (acc_id,))
+            else:
+                set_setting("naftogaz_cookie_expired", "0")
+        except CookieExpired:
+            was = (db.execute("SELECT cookie_expired FROM ng_accounts WHERE id=?", (acc_id,)).fetchone()[0] if acc_id
+                   else settings().get("naftogaz_cookie_expired") == "1")
+            if acc_id:
+                db.execute("UPDATE ng_accounts SET cookie_expired=1 WHERE id=?", (acc_id,))
+            else:
+                set_setting("naftogaz_cookie_expired", "1")
+            if not was:
+                try:
+                    tg_send(config(), f"⚠️ <b>Нафтогаз</b>: сесія кабінету закінчилась ({_esc(name)}) — увійдіть у my.gas.ua "
+                                      f"і вставте нову cookie в налаштуваннях модуля.")
+                except Exception:  # noqa
+                    pass
+        except Exception:  # noqa — мережа / Cloudflare: спробуємо наступного разу
+            pass
+    set_setting("naftogaz_keepalive_at", datetime.now().isoformat(timespec="seconds"))
+    db.commit()
+
+
 def discover(db):
     """Знайти рахунки кабінету за спільною cookie й додати відсутні; прив'язати до лічильника газу з тим самим
     особовим рахунком. -> (кількість знайдених, кількість доданих)."""
@@ -467,6 +584,7 @@ def discover(db):
                 cab.switch(active["pa_id"])            # повернути рахунок, що був активним у браузері
             except Exception:  # noqa
                 pass
+        save_cookie(cab)
     db.commit()
     return len(found), added
 
@@ -526,6 +644,7 @@ def sync_account(acc, c, db, first=False, cab=None):
     try:
         if cookie:
             data, _cab = fetch(cookie, base=acc["url"] or DEFAULT_URL, years=_years(c))
+            save_cookie(_cab, acc["id"], db)
         elif acc["pa_id"] and (cab or shared_cookie()):
             cab = cab or Cabinet(shared_cookie(), shared_url())
             data, _cab = fetch(None, years=_years(c), cab=cab, pa_id=acc["pa_id"], number=acc["account_no"])
@@ -610,6 +729,7 @@ def sync(kind="manual"):
                     cab.switch(restore["pa_id"])
                 except Exception:  # noqa
                     pass
+            save_cookie(cab)
         if first and n:
             set_setting("naftogaz_initialized", "1")
             msgs.append((None, f"✅ <b>Нафтогаз підключено</b>: рахунків {n}, заборгованість {money(total_debt)} грн"))
@@ -673,6 +793,14 @@ def _scheduler(app):
                 try:
                     with app.app_context(), using_site(site):
                         c = config()
+                        s = settings()
+                        if s.get("naftogaz_cookie") or c["enabled"]:
+                            last = s.get("naftogaz_keepalive_at")
+                            if not last or datetime.now() - datetime.fromisoformat(last) >= timedelta(minutes=KEEPALIVE_MIN):
+                                try:
+                                    keepalive()
+                                except Exception:  # noqa
+                                    pass
                         if not c["enabled"]:
                             continue
                         st = json.loads(settings().get("naftogaz_status") or "{}")
