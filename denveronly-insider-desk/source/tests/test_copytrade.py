@@ -4,7 +4,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config, copytrade, db
+from app import config, copytrade, db, net
 
 W = "0x" + "ab" * 20
 TOK = "1234567890"
@@ -1501,37 +1501,34 @@ def test_what_the_whale_holds_is_asked_once_a_look_and_ahead_of_the_buys(setup, 
 # --- 1.12.2: Polymarket's network keeps every answer for 5 minutes -----------------------------
 
 def test_every_question_copybot_asks_is_one_polymarket_cannot_answer_from_its_store(monkeypatch):
-    asked = []
+    asked, urls = [], []
 
     async def data_api(v2, v1, params, v1_params=None):
         asked.append((v2, dict(params), v1_params))
         return []
-    monkeypatch.setattr(copytrade, "_data_api", data_api)
-    asyncio.run(copytrade._read_feed(W))
-    asyncio.run(copytrade._open_positions(W, "0xc1", False))
-    (path, params, v1), (_, pos, _) = asked[0], asked[1]
-    assert path == "/v2/trades" and params["user"] == W and params["_"].isdigit() and len(params["_"]) == 13 and v1["_"].isdigit()
-    assert pos["_"].isdigit() and pos["condition"] == "0xc1"
-
-    urls = []
 
     class Answer:
         def json(self):
             return []
 
     async def get(url, params=None, **kw):
-        urls.append((url, dict(params) if isinstance(params, dict) else params))
+        urls.append((url, dict(params)))
         return Answer()
-    monkeypatch.setattr(copytrade.net, "get", get)
+    monkeypatch.setattr(copytrade, "_data_api", data_api)
+    monkeypatch.setattr(copytrade.net, "get", get)                        # nothing here may reach the network
+    asyncio.run(copytrade._read_feed(W))
+    asyncio.run(copytrade._open_positions(W, "0xc1", False))
+    (path, params, v1), (_, pos, _) = asked[0], asked[1]
+    assert path == "/v2/trades" and params["user"] == W and params["_"].isdigit() and len(params["_"]) == 13 and v1["_"].isdigit()
+    assert pos["_"].isdigit() and pos["condition"] == "0xc1"
     db.run("INSERT INTO copy_trades(ts,mode,wallet,whale_uid,side,token_id,condition_id,outcome,title,usd,shares,price,status) "
            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", (db.now(), "dry", W, "u1", "BUY", TOK, "0xc1", "NAVI", "t", 20, 40, 0.5, "dry"))
     asyncio.run(copytrade.refresh_prices())
     asyncio.run(copytrade.price_now({"condition_id": "0xC1", "token_id": TOK}))
-    asyncio.run(copytrade._v2_rows("/v2/positions", {"user": W}))
-    assert len(urls) >= 4
-    for url, params in urls:                                              # prices (twice: open and closed), the price now, positions
-        stamp = dict(params)["_"]
-        assert stamp.isdigit() and len(stamp) == 13, url
+    assert [u.rsplit("/", 1)[-1] for u, _ in urls] == ["positions", "markets", "markets", "markets"]   # mergeable shares, prices open and closed, the price now
+    for url, params in urls:
+        assert params["_"].isdigit() and len(params["_"]) == 13, url
+    assert net._client is None
 
 
 def test_other_desks_keep_using_polymarkets_stored_answers(monkeypatch):
