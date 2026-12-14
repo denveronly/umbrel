@@ -17,7 +17,7 @@ from urllib.parse import quote
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
-from . import __version__, auth, config, copytrade, db, deep, llm, marks, net, scoring, wallets
+from . import __version__, auth, config, copystream, copytrade, db, deep, llm, marks, net, scoring, wallets
 from .bots import brief, chain, congress, convergence, form4, hyper, results, whales
 
 WEB = os.path.join(os.path.dirname(__file__), "web")
@@ -117,6 +117,8 @@ async def lifespan(app: FastAPI):
     tasks = []
     if os.environ.get("DESK_NO_BOTS") != "1":
         tasks = [asyncio.create_task(_loop(d, 2 + i * 3)) for i, d in enumerate(DESKS)]
+        copystream.on_trade = BY_NAME["copy"].kick.set   # a copied wallet's trade heard live: look now, not at the next turn
+        tasks.append(asyncio.create_task(copystream.run()))
         db.log("desk", f"Insider Desk {__version__} started")
     yield
     for t in tasks:

@@ -4,7 +4,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config, copytrade, db
+from app import config, copystream, copytrade, db, net
 
 W = "0x" + "ab" * 20
 TOK = "1234567890"
@@ -55,6 +55,8 @@ def setup(monkeypatch):
     feed, fake, sent = Feed(), Fake(), []
     monkeypatch.setattr(copytrade, "_api", feed)
     copytrade._looked.clear()
+    copystream._heard.clear(), copystream.state.update(messages=0, heard=0, last_heard=0), copystream.pending()
+    copystream._wanted = (0.0, frozenset())
 
     async def trader():
         return fake
@@ -1168,7 +1170,7 @@ def test_a_new_copybot_is_off_in_dry_run_and_has_every_setting_again():
     assert copytrade.bots() == [1] and config.get("copy2_enabled") is False and config.get("copy3_mode") == "dry_run"
     groups = {f["group"] for f in config.public()}
     assert {"CopyBot", "CopyBot 2", "CopyBot 3"} <= groups
-    ours = {f["key"] for f in config.public() if f["group"] == "CopyBot"} - {"copy_bots", "copy_interval_s", "copy_price_interval_s"}
+    ours = {f["key"] for f in config.public() if f["group"] == "CopyBot"} - set(copytrade.SHARED)
     twos = {f["key"] for f in config.public() if f["group"] == "CopyBot 2"}
     assert twos == {copytrade.numbered(k, 2) for k in ours} and "copy2_pct" in twos and "polymarket2_private_key" in twos
     with pytest.raises(ValueError, match="Relayer API key"):
@@ -1496,3 +1498,210 @@ def test_what_the_whale_holds_is_asked_once_a_look_and_ahead_of_the_buys(setup, 
     run()
     assert order == ["holds 0xc1", "holds 0xc555", "buy", "buy", "buy", "buy"]   # two CopyBots, two markets: two questions, asked first
     assert copytrade._pos is None and copytrade._feed is None
+
+
+# --- 1.12.2: the live stream, and the clock ---------------------------------------------------
+
+def said(i, wallet=W, side="BUY", usd=200_000.0, price=0.5, tok=TOK, ago=1, kind="trades"):
+    """One message of Polymarket's live stream, spelled as the stream spells it."""
+    return json.dumps({"topic": "activity", "type": kind, "timestamp": db.now() * 1000, "payload": {
+        "proxyWallet": "0x" + wallet[2:].upper(), "side": side, "asset": tok, "conditionId": "0xc1" if tok == TOK else f"0xc{tok}",
+        "outcome": "NAVI", "outcomeIndex": 0, "size": usd / price, "price": price, "timestamp": db.now() - ago,
+        "transactionHash": f"0xTX{i}", "title": "Counter-Strike: NAVI vs FURIA", "slug": "navi", "eventSlug": "navi-furia", "name": "navi"}})
+
+
+def listed(i, **kw):
+    """The same fill as the Data API v2 lists it later: other field names, another spelling of the hash."""
+    t = trade(i, **kw)
+    return {"proxy_wallet": W, "side": t["side"], "token_id": t["asset"], "condition_id": t["conditionId"], "outcome": "NAVI",
+            "size": t["size"], "price": t["price"], "timestamp": t["timestamp"], "transaction_hash": f"0xtx{i}", "title": t["title"],
+            "slug": "navi", "event_slug": "navi-furia"}
+
+
+def test_a_buy_heard_on_the_live_stream_is_copied_at_once_and_never_twice(setup):
+    feed, fake, _ = setup
+    run()
+    woke = []
+    copystream.on_trade = lambda: woke.append(1)
+    try:
+        assert copystream.take("PONG") == 0 and copystream.take(said(1, wallet=W2)) == 0     # somebody else's trade
+        assert copystream.take(said(1)) == 1 and woke == [1]              # ours: CopyBot is woken
+        assert copystream.take(said(1, kind="orders_matched")) == 0       # the same fill said a second way
+    finally:
+        copystream.on_trade = None
+    run()                                                                 # Polymarket's feed does not list it yet
+    row = last_row()
+    assert len(fake.calls) == 1 and row["status"] == "dry" and "heard live 1 s after the trade" in row["reason"]
+    feed.trades = [dict(listed(1), proxyWallet=W)]                        # minutes later the feed lists it, spelled its own way
+    run(), run()
+    assert len(fake.calls) == 1 and db.one("SELECT COUNT(*) AS n FROM copy_trades")["n"] == 1
+    assert copystream.heard(W) == []                                      # and the heard copy is done with
+    st = copytrade.view()["stream"]
+    assert st["heard"] == 1 and st["on"] is True
+
+
+def test_two_copybots_each_copy_a_buy_heard_live(setup):
+    feed, fake, _ = setup
+    second_bot(copy2_wallets=f"Navi={W}", copy2_sizing="fixed", copy2_fixed_usd=3)
+    run()
+    copystream.take(said(1))
+    run()
+    assert sorted(c[2] for c in fake.calls) == [3, 20]
+    feed.trades = [dict(listed(1), proxyWallet=W)]
+    run()
+    assert len(fake.calls) == 2
+
+
+def test_sales_are_not_taken_from_the_live_stream(setup):
+    feed, fake, _ = setup
+    bought(feed)
+    assert copystream.take(said(2, side="SELL", usd=100_000)) == 1
+    run()
+    assert copytrade.held_shares(TOK) == 40                               # what the whale still holds may not be listed yet
+    feed.trades.append(trade(2, side="SELL", usd=100_000))
+    feed.left = 200_000.0
+    run()
+    assert copytrade.held_shares(TOK) == 20                               # the feed lists the sale: sold as before
+
+
+def test_a_look_woken_by_the_stream_does_not_wait_for_a_slow_feed(setup, monkeypatch):
+    feed, fake, _ = setup
+    run()
+    api = copytrade._api
+
+    async def slow(v2, v1, params, v1_params=None):
+        if "trades" in v2 and "condition" not in params:
+            await asyncio.sleep(5)
+        return await api(v2, v1, params, v1_params)
+    monkeypatch.setattr(copytrade, "_api", slow)
+    monkeypatch.setattr(copytrade, "HEARD_WAIT", 0.05)
+    copystream.take(said(1))
+
+    async def go():
+        note = await asyncio.wait_for(copytrade.run_once(), 2)
+        await copytrade.drain()
+        return note
+    note = asyncio.run(go())
+    assert len(fake.calls) == 1 and "not read" not in note                # acted on what was heard, nothing reported as broken
+
+
+def test_the_stream_is_ignored_when_switched_off_or_before_the_wallets_first_look(setup):
+    feed, fake, _ = setup
+    copystream.take(said(1))
+    run()                                                                 # the first look at a wallet copies nothing
+    feed.trades = [dict(listed(1), proxyWallet=W)]
+    run()
+    assert fake.calls == []
+    config.set_many({"copy_stream": False})
+    copystream.take(said(2, tok="555"))
+    run()
+    assert fake.calls == []
+
+
+class FakeSocket:
+    def __init__(self, lines, then_hang=True):
+        self.lines, self.sent, self.closed, self.then_hang = list(lines), [], False, then_hang
+
+    async def send(self, text):
+        self.sent.append(text)
+
+    async def recv(self):
+        if self.lines:
+            return self.lines.pop(0)
+        if self.then_hang:
+            await asyncio.sleep(60)
+        raise ConnectionError("closed")
+
+    async def close(self):
+        self.closed = True
+
+
+def test_the_listener_subscribes_reconnects_when_the_stream_goes_quiet_and_stops_when_copying_stops(setup, monkeypatch):
+    feed, fake, _ = setup
+    run()
+    filler = json.dumps({"topic": "activity", "type": "trades", "payload": {"proxyWallet": W2, "asset": "1"}})
+    sockets = []
+
+    async def connect():
+        if len(sockets) == 1:
+            sockets.append(None)
+            raise OSError("no route")                                     # one failed attempt in between
+        sockets.append(FakeSocket([filler] * 150 + [said(len(sockets) + 1, tok=str(700 + len(sockets)))]))
+        return sockets[-1]
+    monkeypatch.setattr(copystream, "connect", connect)
+    monkeypatch.setattr(copystream, "SILENCE", 0.15)
+    monkeypatch.setattr(copystream, "PING_EVERY", 0.05)
+    monkeypatch.setattr(copystream, "RETRY", (0.01, 0.01, 0.01, 0.01))
+    monkeypatch.setattr(copystream, "AGAIN", 0.01)
+
+    async def go():
+        task = asyncio.create_task(copystream.run())
+        await asyncio.sleep(0.9)
+        real = [s for s in sockets if s]
+        assert len(real) >= 2 and all(json.loads(s.sent[0]) == copystream.SUBSCRIBE for s in real)   # quiet: connected again
+        assert real[0].closed and copystream.state["state"] == "connected" and copystream.state["heard"] >= 2
+        assert all("PING" not in s.sent for s in real[:2])                # no PINGs until connections keep dying young
+        config.set_many({"copy_enabled": False})
+        await asyncio.sleep(0.4)
+        n = len(sockets)
+        assert copystream.state["state"] == "off"
+        await asyncio.sleep(0.3)
+        assert len(sockets) == n                                          # nothing to copy: not connected
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(go())
+    assert len({t["token_id"] for t in copystream.heard(W)}) >= 2      # each connection said one of our trades
+
+
+def test_a_clock_that_runs_fast_does_not_make_every_trade_late(setup, monkeypatch):
+    feed, fake, _ = setup
+    run()
+    monkeypatch.setitem(net._ahead, "data-api.polymarket.com", 190.0)     # this machine is 3 min 10 s ahead of Polymarket
+    assert copytrade.clock_ahead() == 190.0 and copytrade.view()["clock_ahead"] == 190
+    feed.trades = [trade(1, usd=200_000, ts=db.now() - 195)]              # made 5 s ago by Polymarket's clock
+    run()
+    assert len(fake.calls) == 1 and last_row()["status"] == "dry"
+    monkeypatch.setitem(net._ahead, "data-api.polymarket.com", 2.0)       # a couple of seconds is how exact the measure is
+    assert copytrade.clock_ahead() == 0.0
+
+
+def test_the_clock_difference_is_read_from_polymarkets_answers():
+    import httpx
+    import time as clock
+    from email.utils import formatdate
+    net._ahead.pop("x.test", None)
+    r = httpx.Response(200, headers={"date": formatdate(clock.time() - 200, usegmt=True)})
+    net._clock("x.test", r, clock.time())
+    assert 198 < net.ahead("x.test") < 201
+    net._clock("x.test", httpx.Response(200), clock.time())               # no Date header: nothing learnt, nothing broken
+    assert 198 < net.ahead("x.test") < 201
+
+
+def test_the_listener_talks_to_a_real_websocket_server(setup, monkeypatch):
+    from websockets.asyncio.server import serve
+    feed, fake, _ = setup
+    run()
+    got = []
+
+    async def stream(ws):
+        got.append(json.loads(await ws.recv()))                           # the subscription comes first
+        await ws.send(said(1))
+        for _ in range(120):
+            await ws.send(json.dumps({"topic": "activity", "type": "trades", "payload": {"proxyWallet": W2, "asset": "1", "size": 1}}))
+        await asyncio.sleep(30)
+
+    async def go():
+        async with serve(stream, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            monkeypatch.setattr(copystream, "URL", f"ws://127.0.0.1:{port}")
+            task = asyncio.create_task(copystream.run())
+            for _ in range(100):
+                await asyncio.sleep(0.02)
+                if copystream.state["heard"]:
+                    break
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(go())
+    assert got == [copystream.SUBSCRIBE] and copystream.state["state"] == "connected" and [t["token_id"] for t in copystream.heard(W)] == [TOK]
+    run()
+    assert len(fake.calls) == 1

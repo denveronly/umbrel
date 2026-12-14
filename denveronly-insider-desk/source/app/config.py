@@ -191,6 +191,11 @@ FIELDS: list[Field] = [
     Field("copy_interval_s", 10, "int", "Look for new whale trades every (seconds)", "CopyBot",
           "One request per copied wallet each time. Polymarket allows 200 trade requests per 10 seconds, so 10 seconds "
           "is far inside the limit even with dozens of wallets.", lo=5, hi=600),
+    Field("copy_stream", True, "bool", "Hear trades live", "CopyBot",
+          "Listens to Polymarket's live stream of all trades (the one its own activity ticker uses) and acts on a copied "
+          "wallet's buy within a second or two, instead of when the slower feed above lists it. The feed is still read: "
+          "sells come from it, and so does everything when the stream is down. The CopyBot tab says whether the stream "
+          "is connected. For all CopyBots."),
     Field("copy_price_interval_s", 10, "int", "Re-read prices of your open bets every (seconds)", "CopyBot",
           "Keeps the balance, profit and graph current. One request per 20 open markets each time (Polymarket allows 300 "
           "per 10 seconds). Your real cash in live mode is re-read once a minute.", lo=5, hi=3600),
@@ -259,7 +264,7 @@ def _more_copybots() -> list[Field]:
     out = []
     for n in (2, 3):
         for f in FIELDS:
-            if f.group != "CopyBot" or f.key in ("copy_bots", "copy_interval_s", "copy_price_interval_s"):
+            if f.group != "CopyBot" or f.key in ("copy_bots", "copy_interval_s", "copy_price_interval_s", "copy_stream"):
                 continue
             head, _, tail = f.key.partition("_")
             text = f.help.replace("Settings > CopyBot", f"Settings > CopyBot {n}")

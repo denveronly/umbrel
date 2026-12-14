@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import ssl
 import time
+from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 
 import httpx
@@ -44,6 +45,23 @@ class Blocked(HttpError):
 _client: httpx.AsyncClient | None = None
 _last: dict[str, float] = {}
 _locks: dict[str, asyncio.Lock] = {}
+_ahead: dict[str, float] = {}   # host -> seconds this machine's clock is ahead of that server's
+
+
+def _clock(host: str, r: httpx.Response, sent: float) -> None:
+    """Every answer carries the server's time (the Date header, in whole seconds). Compared with this machine's
+    clock it says how far the two are apart: a trade's age is only right when both clocks agree."""
+    try:
+        theirs = parsedate_to_datetime(r.headers["date"]).timestamp() + 0.5
+    except Exception:
+        return
+    off = (sent + time.time()) / 2 - theirs
+    _ahead[host] = off if host not in _ahead else _ahead[host] * 0.8 + off * 0.2
+
+
+def ahead(host: str) -> float:
+    """Seconds this machine's clock runs ahead of the host's (0 until the host has answered once)."""
+    return _ahead.get(host, 0.0)
 
 
 def new_client(**kw) -> httpx.AsyncClient:
@@ -87,11 +105,13 @@ async def request(method: str, url: str, *, retries: int = 2, ok: tuple[int, ...
     last: Exception | None = None
     for attempt in range(retries + 1):
         await _pace(host)
+        sent = time.time()
         try:
             r = await c.request(method, url, **kw)
         except httpx.HTTPError as e:
             last = e
         else:
+            _clock(host, r, sent)
             if r.status_code in ok:
                 return r
             if r.status_code in (401, 403):

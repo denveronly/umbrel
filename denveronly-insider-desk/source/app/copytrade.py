@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Iterator, Protocol
 
-from . import config, db, net
+from . import config, copystream, db, net
 from .bots import brief, whales
 from .bots.whales import _api, _f, _pick, norm_trade, unwrap
 
@@ -51,7 +51,7 @@ KEY = re.compile(r"(?:0x)?[0-9a-fA-F]{64}")
 #              CopyBot 2, so every query that asks for its mode already sees only its own bot
 #   notes      kv keys and the seen-list get "#2" (K, _seen)
 MAX_BOTS = 3
-SHARED = ("copy_interval_s", "copy_price_interval_s", "copy_bots")
+SHARED = ("copy_interval_s", "copy_price_interval_s", "copy_bots", "copy_stream")
 ACCOUNT = ("polymarket_private_key", "polymarket_wallet", "polymarket_relayer_key", "polymarket_relayer_address")
 _bot: ContextVar[int] = ContextVar("copybot", default=1)
 
@@ -173,6 +173,22 @@ async def drain() -> None:
     """Wait until everything started with _later is finished (tests, and anyone who needs the books settled)."""
     while _bg:
         await asyncio.gather(*list(_bg), return_exceptions=True)
+
+
+CLOCK_OFF = 5           # this machine's clock is taken as wrong when it differs from Polymarket's by more than this
+
+
+def clock_ahead() -> float:
+    """Seconds this machine's clock is ahead of Polymarket's (0 when they agree to within a few seconds).
+    A trade's time is Polymarket's; on a clock that runs 3 minutes fast every trade would look 3 minutes old."""
+    from urllib.parse import urlsplit
+    off = net.ahead(urlsplit(str(config.get("polymarket_api"))).netloc)
+    return off if abs(off) >= CLOCK_OFF else 0.0
+
+
+def _now() -> int:
+    """Now, by Polymarket's clock: what a trade's age is counted from."""
+    return int(round(time.time() - clock_ahead())) if clock_ahead() else db.now()
 
 
 class Stopped(RuntimeError):
@@ -385,11 +401,32 @@ def norm(row: dict[str, Any], wallet: str) -> dict[str, Any] | None:
     if not t or t["side"] not in ("BUY", "SELL"):
         return None
     t["token_id"] = str(_pick(row, "asset", "asset_id", "token_id", "tokenId", default=""))
+    t["tx"] = str(_pick(row, "transaction_hash", "transactionHash", "tx_hash", default="")).lower()
     return t if t["token_id"] else None
 
 
+def fill_key(t: dict[str, Any]) -> str:
+    """Names a fill the same way whether the live stream or the Data API said it (their rows are not spelled alike)."""
+    return f"fill:{t.get('tx') or t['ts']}:{t['token_id']}:{t['side']}"
+
+
+def same_fill(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    return fill_key(a) == fill_key(b)
+
+
+def watched() -> set[str]:
+    """Every wallet a switched-on CopyBot copies or still follows out: what the live stream listens for."""
+    out: set[str] = set()
+    for n in bots():
+        if config.get(numbered("copy_enabled", n)):
+            with use(n):
+                out |= {w for _, w in follow_list()} | {w for _, w in unwinding()}
+    return out
+
+
 FEED_WAIT = 15          # one wallet's feed may take this long to answer before the look goes on without it
-_feed: dict[str, Any] | None = None   # one look's answers (a list, or the error), so two CopyBots on one wallet ask once
+HEARD_WAIT = 2          # a look started by the live stream waits only this long: the trade it is about is already known
+_feed: dict[str, Any] | None = None   # one look's answers (a list, the error, or None = not waited for), so two CopyBots on one wallet ask once
 _looked: dict[tuple[int, str], int] = {}   # when each CopyBot last read each wallet's feed: says who was late
 
 
@@ -405,24 +442,49 @@ async def _read_feed(wallet: str) -> list[dict[str, Any]]:
     return sorted((t for t in (norm(r, wallet) for r in rows) if t), key=lambda t: t["ts"])
 
 
-async def read_feeds(wallets: list[str]) -> None:
-    """Ask Polymarket for every wallet's trades at the same moment, so the last wallet is not looked at later than the first."""
+async def read_feeds(wallets: list[str], hurry: bool = False) -> None:
+    """Ask Polymarket for every wallet's trades at the same moment, so the last wallet is not looked at later than the first.
+    hurry: the live stream has just said a trade. The feed is given a moment only, and a wallet whose answer is not
+    there by then is simply not waited for (its heard trades are acted on; the next look reads its feed again)."""
     assert _feed is not None
-    got = await asyncio.gather(*(_read_feed(w) for w in wallets), return_exceptions=True)
-    for w, rows in zip(wallets, got):
-        if isinstance(rows, asyncio.CancelledError):
-            raise rows
-        _feed[w] = TimeoutError(f"no answer in {FEED_WAIT} s") if isinstance(rows, asyncio.TimeoutError) else rows
+    asks = [asyncio.ensure_future(_read_feed(w)) for w in wallets]
+    if asks:
+        await asyncio.wait(asks, timeout=HEARD_WAIT if hurry else None)
+    for w, ask in zip(wallets, asks):
+        if not ask.done():
+            ask.cancel()
+            _feed[w] = None   # not waited for
+            continue
+        e = ask.exception()
+        _feed[w] = ask.result() if e is None else TimeoutError(f"no answer in {FEED_WAIT} s") if isinstance(e, asyncio.TimeoutError) else e
+
+
+async def wallet_feed(wallet: str) -> tuple[list[dict[str, Any]], bool]:
+    """A wallet's latest trades, oldest first, and whether Polymarket's feed answered (False = only what the live
+    stream said). Buys the stream said that the feed does not list yet are among them, marked `live`."""
+    if _feed is None:
+        listed: Any = await _read_feed(wallet)
+    else:
+        if wallet not in _feed:
+            await read_feeds([wallet])
+        listed = _feed[wallet]
+    # Only buys are taken from the stream. A sale is sized from what the whale still holds, and Polymarket's list
+    # of its positions may not show a sale heard a second ago: sales wait for the feed, as they always did.
+    live = [t for t in copystream.heard(wallet) if t["side"] == "BUY"] if config.get("copy_stream") else []
+    if isinstance(listed, BaseException):
+        if not live:
+            raise listed
+        listed = None
+    known = {fill_key(t) for t in listed or []}
+    for t in live:
+        if fill_key(t) in known:
+            copystream.forget(wallet, fill_key(t))   # listed now: every CopyBot has it from the feed from here on
+    out = [dict(t) for t in listed or []] + [t for t in live if fill_key(t) not in known]
+    return sorted(out, key=lambda t: t["ts"]), listed is not None
 
 
 async def whale_trades(wallet: str) -> list[dict[str, Any]]:
-    if _feed is None:
-        return await _read_feed(wallet)
-    if wallet not in _feed:
-        await read_feeds([wallet])
-    if isinstance(_feed[wallet], BaseException):
-        raise _feed[wallet]
-    return [dict(t) for t in _feed[wallet]]
+    return (await wallet_feed(wallet))[0]
 
 
 def _market(cond: str, **more: Any) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -1158,10 +1220,10 @@ QUEUE_GRACE = 60        # a trade seen in time is still copied if its turn came 
 
 
 async def _handle(t: dict[str, Any], tr: Trader, whale_name: str, sell_only: bool) -> dict[str, Any]:
-    age, limit = db.now() - t["ts"], int(cfg("copy_max_age_s"))
+    age, limit = _now() - t["ts"], int(cfg("copy_max_age_s"))
     # Late or not is decided at the moment the bot saw the trade: waiting its turn behind other trades of the
     # same look must not turn a trade seen in time into a late one.
-    late = int(t.get("seen_ts") or db.now()) - t["ts"] > limit or age > limit + QUEUE_GRACE
+    late = int(t.get("seen_ts") or _now()) - t["ts"] > limit or age > limit + QUEUE_GRACE
     if t["side"] == "BUY":
         result = await _buy(t, tr, age, late, sell_only)
     else:
@@ -1195,7 +1257,7 @@ def _ago(s: int) -> str:
 
 def _why_late(t: dict[str, Any]) -> str:
     """Who was late: Polymarket's feed (the bot looked after the trade and it was not listed yet) or the bot itself."""
-    seen, prev = int(t.get("seen_ts") or db.now()), t.get("prev_look")
+    seen, prev = int(t.get("seen_ts") or _now()), t.get("prev_look")
     if not prev:
         return "CopyBot had only just started looking at this wallet"
     if prev - t["ts"] >= 2:
@@ -1291,7 +1353,8 @@ async def _buy(t: dict[str, Any], tr: Trader, age: int, late: bool, sell_only: b
             return {"skip": f"not enough {'dry-run ' if not is_live() else ''}balance: {brief.money(cash)} left"}
         usd = math.floor(cash)
     result = await tr.buy(t["token_id"], usd, min(0.99, t["price"] + slip), ref)
-    note = "; ".join(x for x in (note, late_note) if x)
+    quick = f"heard live {_ago(max(0, int(t.get('seen_ts') or _now()) - t['ts']))} after the trade" if t.get("live") and not late_note else ""
+    note = "; ".join(x for x in (note, late_note, quick) if x)
     if note and result.get("ok") and not result.get("reason"):
         result["reason"] = note
     return result
@@ -1552,7 +1615,7 @@ async def run_once() -> str | None:
 
     _feed, _pos = {}, {}
     try:
-        await read_feeds(sorted({w for follow, gone in plans.values() for _, w in follow + gone}))
+        await read_feeds(sorted({w for follow, gone in plans.values() for _, w in follow + gone}), hurry=copystream.pending())
         got = await asyncio.gather(*(one(n) for n in on), return_exceptions=True)
     finally:
         _feed = _pos = None   # questions still out are left to finish: somebody may be waiting for one
@@ -1596,36 +1659,43 @@ async def _copy(follow: list[tuple[str, str]], gone: list[tuple[str, str]]) -> s
     # answered (game times, what the whale holds) can all be asked at once, ahead of their turn.
     for name, wallet, sell_only in [(n, w, False) for n, w in follow] + [(n, w, True) for n, w in gone]:
         try:
-            trades = await whale_trades(wallet)
+            trades, listed = await wallet_feed(wallet)
         except net.Blocked:
             raise
         except Exception as e:   # one wallet's feed failing must not stop the others
             down.append(f"{name}: {type(e).__name__}: {e}"[:200])
             continue
-        seen_ts, prev_look = db.now(), _looked.get((bot(), wallet))
-        _looked[(bot(), wallet)] = seen_ts
+        seen_ts, prev_look = _now(), _looked.get((bot(), wallet))
         base_key = K(f"copy_baseline:{wallet}")
+        if listed:
+            _looked[(bot(), wallet)] = seen_ts
+        elif not db.kv_get(base_key):
+            continue   # never looked at this wallet's feed yet: what it did before is not known, so nothing is copied
         if not db.kv_get(base_key):
             # First look at this wallet: everything it did before now is history, not something to copy.
             for t in trades:
                 db.mark_seen(_seen(), t["uid"])
+                if t.get("live"):
+                    db.mark_seen(_seen(), fill_key(t))
             db.kv_set(base_key, db.now())
             _log(f"now copying {name} ({wallet[:10]}…), {kind()} mode")
             continue
         late, fresh = 0, []
         for t in trades:
-            if db.is_seen(_seen(), t["uid"]):
+            if db.is_seen(_seen(), t["uid"]) or db.is_seen(_seen(), fill_key(t)):
                 continue
-            old = db.now() - t["ts"] > max_age
+            old = _now() - t["ts"] > max_age
             if t["side"] == "BUY":
                 db.mark_seen(_seen(), t["uid"])   # a buy is tried once and never again, whatever happens next
+                if t.get("live"):
+                    db.mark_seen(_seen(), fill_key(t))   # nor when the feed lists it later, spelled its own way
                 if cfg("copy_sells") and other_side(t):
                     fresh.append(t)   # buying the other side of what you hold is the whale getting out, however late
                 elif sell_only:
                     continue
                 elif old:
                     late += 1  # made while copying was off or the feed lagged: never chase it
-                    if db.now() - t["ts"] <= LATE_SHOWN:
+                    if _now() - t["ts"] <= LATE_SHOWN:
                         fresh.append(t)   # not bought, but written down as skipped so the list says why
                 else:
                     fresh.append(t)
@@ -1875,7 +1945,8 @@ def view(limit: int = 50) -> dict[str, Any]:
             "fail_streak": _fails(), "trades": rows, "held": held, "portfolio": p, "history": history(m),
             "dry_balance": float(cfg("copy_dry_balance")),
             "unwinding": [{"name": n, "wallet": w, "open": len(_open_by_wallet(m).get(w, ()))} for n, w in unwinding()],
-            "blocked": blocked(), "interval_s": int(cfg("copy_interval_s")), "price_interval_s": int(cfg("copy_price_interval_s"))}
+            "blocked": blocked(), "interval_s": int(cfg("copy_interval_s")), "price_interval_s": int(cfg("copy_price_interval_s")),
+            "stream": {**copystream.status(), "on": bool(config.get("copy_stream"))}, "clock_ahead": round(clock_ahead())}
 
 
 def summary() -> list[dict[str, Any]]:
