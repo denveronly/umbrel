@@ -4,7 +4,7 @@ name: Insider Desk
 tagline: Desks that read insider, Congress, whale and crypto moves and ping Telegram
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.12.0"
+version: "1.12.1"
 port: 60088
 description: >-
   Insider Desk watches public record feeds around the clock and pings Telegram
@@ -67,6 +67,9 @@ releaseNotes: >-
   1.12.0: more than one CopyBot. "+ Add a CopyBot" gives CopyBot 2 and 3 their own tab, wallets,
   settings, balance and graph, on their own Polymarket account or CopyBot 1's. "Copy this wallet"
   asks which CopyBot it goes to. New CopyBots start switched off, in dry run.
+  1.12.1: CopyBot is faster: all wallets are read at once, CopyBot 2 no longer waits for CopyBot 1,
+  and prices and Telegram no longer hold up the next look. A "too late" line says who was late,
+  Polymarket's feed or the bot. New tick (off): still copy a late buy if the price has not moved.
 dependencies: []
 path: ""
 defaultUsername: ""
