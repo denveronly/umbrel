@@ -32,6 +32,8 @@ class Desk:
     interval: Callable[[], int]
     enabled: Callable[[], bool] = lambda: True
     timeout: int = 900
+    retry_floor: float = 60.0        # after an error, wait at least this long before the next run
+    retry_cap: float = 6 * 3600.0    # and, error after error, never longer than this
     kick: asyncio.Event = field(default_factory=asyncio.Event)
     running: bool = False
     next_ts: float = 0.0
@@ -52,7 +54,8 @@ DESKS = [
     Desk("rank", "Wallet Ranker", "Win rate, ROI and copy profit of every followed Polymarket wallet (Polymarket tab)",
          wallets.rank_run_once, lambda: config.get("rank_interval_s"), lambda: config.get("rank_enabled"), timeout=1800),
     Desk("copy", "CopyBot", "Copies the buys and sells of the wallets you chose (Settings > CopyBot)",
-         copytrade.run_once, lambda: config.get("copy_interval_s"), copytrade.any_enabled, timeout=300),
+         copytrade.run_once, lambda: config.get("copy_interval_s"), copytrade.any_enabled, timeout=300,
+         retry_floor=10.0, retry_cap=60.0),   # a copy made minutes late is a copy not made: one bad answer must not pause the looking
     Desk("convergence", "Convergence", "Scores every survivor out of 100; Claude makes the judgement calls",
          convergence.run_once, lambda: 20, timeout=1800),
     Desk("brief", "Brief", "Five-line Telegram alerts and the daily digest", brief.run_once, lambda: 60),
@@ -89,8 +92,10 @@ async def _loop(d: Desk, delay: float) -> None:
                     db.log(d.name, msg, "error")
                 _state(d, last_error=msg)
                 # A refusal (403) means slow right down; other errors retry sooner.
-                floor = 900.0 if isinstance(e, net.Blocked) else 60.0
-                backoff = min(6 * 3600.0, max(floor, backoff * 2))
+                if isinstance(e, net.Blocked):
+                    backoff = min(6 * 3600.0, max(900.0, backoff * 2))
+                else:
+                    backoff = min(d.retry_cap, max(d.retry_floor, backoff * 2))
             finally:
                 d.running = False
         wait = max(float(d.interval()), backoff) * random.uniform(1.0, 1.1)

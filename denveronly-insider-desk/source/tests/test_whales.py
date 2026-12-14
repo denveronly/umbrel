@@ -74,7 +74,7 @@ async def test_run_once_filters_and_clusters(monkeypatch):
         W[2]: [row(W[2], 200), row(W[2], 100, title="Bitcoin Up or Down - 5m", cond="0xc3")],
     }
 
-    async def fake_api(v2, v1, params):
+    async def fake_api(v2, v1, params, v1_params=None):
         if "leaderboard" in v2:
             return [{"rank": i + 1, "proxy_wallet": w, "user_name": f"whale{i}", "pnl": 1e6 - i, "volume": 5e6}
                     for i, w in enumerate(W[:3])]

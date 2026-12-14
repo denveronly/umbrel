@@ -261,8 +261,9 @@ async def run_once() -> str | None:
         nonlocal failures
         async with sem:
             try:
-                return [t for t in (norm_trade(r, wallet) for r in await _api(
-                    "/v2/trades", "/trades", {"user": wallet, "limit": 50, "takerOnly": "false"})) if t]
+                return [t for t in (norm_trade(r, wallet) for r in await _api(   # v2 and v1 name "makers too" differently
+                    "/v2/trades", "/trades", {"user": wallet, "limit": 50, "taker_only": "false"},
+                    v1_params={"user": wallet, "limit": 50, "takerOnly": "false"})) if t]
             except net.Blocked:
                 raise
             except Exception:

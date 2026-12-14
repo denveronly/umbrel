@@ -24,6 +24,7 @@ import html
 import json
 import math
 import re
+import time
 from datetime import datetime, timezone
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -139,6 +140,39 @@ def _log(text: str, level: str = "info") -> None:
 
 def any_enabled() -> bool:
     return any(config.get(numbered("copy_enabled", n)) for n in bots())
+
+
+_locks: dict[Any, tuple[Any, asyncio.Lock]] = {}
+_bg: set[asyncio.Task[Any]] = set()
+
+
+def _lock(name: Any) -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    held = _locks.get(name)
+    if held is None or held[0] is not loop:
+        held = _locks[name] = (loop, asyncio.Lock())
+    return held[1]
+
+
+def _busy() -> asyncio.Lock:
+    """One decision at a time per CopyBot. Copying trades, following exits and the Sell button run side by side
+    since 1.12.1, and each reads the ledger, places an order and writes the ledger: two of them on one position
+    must not overlap (the same shares sold twice, or a buy slipping past a limit)."""
+    return _lock(bot())
+
+
+def _later(work: Any) -> asyncio.Task[Any]:
+    """Do it without making the copying wait (a Telegram alert, prices). The task keeps this CopyBot."""
+    task = asyncio.create_task(work)
+    _bg.add(task)
+    task.add_done_callback(lambda done: (_bg.discard(done), done.cancelled() or done.exception()))
+    return task
+
+
+async def drain() -> None:
+    """Wait until everything started with _later is finished (tests, and anyone who needs the books settled)."""
+    while _bg:
+        await asyncio.gather(*list(_bg), return_exceptions=True)
 
 
 class Stopped(RuntimeError):
@@ -313,6 +347,11 @@ async def live_client() -> Any:
     wallet_id = _account_id()
     if wallet_id in _clients:
         return _clients[wallet_id]
+    async with _lock("client"):   # two CopyBots on one account, trading at the same moment, make one client
+        return _clients.get(wallet_id) or await _new_client(key, wallet, wallet_id)
+
+
+async def _new_client(key: str, wallet: str, wallet_id: tuple[str, str]) -> Any:
     try:
         from polymarket import AsyncSecureClient  # heavy (eth libraries): only loaded for live trading
     except ImportError as e:
@@ -349,22 +388,47 @@ def norm(row: dict[str, Any], wallet: str) -> dict[str, Any] | None:
     return t if t["token_id"] else None
 
 
-_feed: dict[str, list[dict[str, Any]]] | None = None   # one look's answers, so two CopyBots on one wallet ask once
+FEED_WAIT = 15          # one wallet's feed may take this long to answer before the look goes on without it
+_feed: dict[str, Any] | None = None   # one look's answers (a list, or the error), so two CopyBots on one wallet ask once
+_looked: dict[tuple[int, str], int] = {}   # when each CopyBot last read each wallet's feed: says who was late
+
+
+def _all(**more: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Trades the wallet made as taker and as maker, asked the way each Data API generation names it: v2 leaves the
+    maker side (the whale's limit orders that got filled) out unless told `taker_only=false`, v1 `takerOnly=false`."""
+    return {**more, "taker_only": "false"}, {**more, "takerOnly": "false"}
+
+
+async def _read_feed(wallet: str) -> list[dict[str, Any]]:
+    v2p, v1p = _all(user=wallet, limit=100)
+    rows = await asyncio.wait_for(_api("/v2/trades", "/trades", v2p, v1_params=v1p), FEED_WAIT)
+    return sorted((t for t in (norm(r, wallet) for r in rows) if t), key=lambda t: t["ts"])
+
+
+async def read_feeds(wallets: list[str]) -> None:
+    """Ask Polymarket for every wallet's trades at the same moment, so the last wallet is not looked at later than the first."""
+    assert _feed is not None
+    got = await asyncio.gather(*(_read_feed(w) for w in wallets), return_exceptions=True)
+    for w, rows in zip(wallets, got):
+        if isinstance(rows, asyncio.CancelledError):
+            raise rows
+        _feed[w] = TimeoutError(f"no answer in {FEED_WAIT} s") if isinstance(rows, asyncio.TimeoutError) else rows
 
 
 async def whale_trades(wallet: str) -> list[dict[str, Any]]:
-    if _feed is not None and wallet in _feed:
-        return [dict(t) for t in _feed[wallet]]
-    rows = await _api("/v2/trades", "/trades", {"user": wallet, "limit": 100, "takerOnly": "false"})
-    out = sorted((t for t in (norm(r, wallet) for r in rows) if t), key=lambda t: t["ts"])
-    if _feed is not None:
-        _feed[wallet] = [dict(t) for t in out]
-    return out
+    if _feed is None:
+        return await _read_feed(wallet)
+    if wallet not in _feed:
+        await read_feeds([wallet])
+    if isinstance(_feed[wallet], BaseException):
+        raise _feed[wallet]
+    return [dict(t) for t in _feed[wallet]]
 
 
 def _market(cond: str, **more: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     """The same question for both Data API generations: v2 names the market filter `condition`, v1 `market`."""
-    return {"condition": cond, **more}, {"market": cond, **more}
+    v2p, v1p = _all(**more)
+    return {"condition": cond, **v2p}, {"market": cond, **v1p}
 
 
 async def _v2_rows(path: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -372,10 +436,32 @@ async def _v2_rows(path: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     return unwrap((await net.get(str(config.get("polymarket_api")).rstrip("/") + path, params=params, retries=1)).json())
 
 
+_pos: dict[tuple[str, str], asyncio.Task[Any]] | None = None   # one look's questions about what a wallet holds in a market
+AHEAD = 60              # at most this many of them are asked ahead in one look
+
+
+def _ask_ahead(wallet: str, cond: str) -> asyncio.Task[Any] | None:
+    """Start asking what the wallet holds in a market, without waiting for the answer. Every new trade of a look
+    is asked about at once, so the trades are not held up one behind the other by Polymarket's answers."""
+    if _pos is None:
+        return None
+    key = (wallet.lower(), str(cond).lower())
+    if key not in _pos and len(_pos) < AHEAD:
+        _pos[key] = _later(_open_positions(wallet, cond, False))
+    return _pos.get(key)
+
+
 async def open_positions(wallet: str, cond: str | None = None, check: bool = False) -> tuple[dict[str, tuple[float, float | None]], bool]:
     """What a wallet holds now: {token id: (shares, average entry price)}, and whether that list is complete.
     Only a complete list can say that the wallet holds none of something.
     check: for a decision that sells. Raises if the answer may not be the whole truth about this market."""
+    asked = _ask_ahead(wallet, cond) if cond and not check else None
+    if asked is not None:
+        return await asyncio.shield(asked)   # the answer of this look, shared by every trade and CopyBot that needs it
+    return await _open_positions(wallet, cond, check)
+
+
+async def _open_positions(wallet: str, cond: str | None, check: bool) -> tuple[dict[str, tuple[float, float | None]], bool]:
     v2: dict[str, Any] = {"user": wallet, "status": "OPEN", "limit": 1000}
     v1: dict[str, Any] = {"user": wallet, "limit": 500, "sizeThreshold": 0.1}
     if cond:
@@ -748,7 +834,8 @@ async def upkeep(force: bool = False) -> str | None:
     if is_live() and str(cfg("polymarket_private_key")).strip():
         seen = db.kv_get(K("copy_live_cash"))
         if force or not isinstance(seen, dict) or db.now() - int(seen.get("ts") or 0) >= CASH_EVERY:
-            await read_live_cash()
+            async with _busy():   # not while a copy is being made: its order would be missing from the balance read
+                await read_live_cash()
     snapshot(force=force or bool(settled))
     return failed
 
@@ -787,7 +874,7 @@ async def manual_sell(token_id: str, seen_price: float | None = None) -> dict[st
     Dry run: sold at the latest Polymarket price. Live: a real market order that takes at most the
     slippage setting below the confirmed price; whatever does not fill stays yours and can be sold again.
     """
-    async with _selling:
+    async with _selling, _busy():
         return await _manual_sell(token_id, seen_price)
 
 
@@ -1026,7 +1113,7 @@ async def ingame_buys(t: dict[str, Any]) -> int:
         if not _own(r["whale_uid"]):
             minutes.add(r["whale_ts"] // 60)
     try:   # Polymarket's own list also has the buys from before the wallet was added
-        v2p, v1p = _market(str(t["condition_id"]), user=t["wallet"], limit=500, takerOnly="false")
+        v2p, v1p = _market(str(t["condition_id"]), user=t["wallet"], limit=500)
         for x in (norm(r, t["wallet"]) for r in await asyncio.wait_for(_api("/v2/trades", "/trades", v2p, v1_params=v1p), 8)):
             if x and x["side"] == "BUY" and x["token_id"] == t["token_id"] and tm["start_ts"] <= x["ts"] <= t["ts"]:
                 minutes.add(x["ts"] // 60)
@@ -1063,8 +1150,18 @@ def _now_price(token_id: str) -> float | None:
 
 async def handle(t: dict[str, Any], tr: Trader, whale_name: str, sell_only: bool = False) -> dict[str, Any]:
     """Decide on one new whale trade and act. Returns the row written to copy_trades."""
-    age = db.now() - t["ts"]
-    late = age > int(cfg("copy_max_age_s"))
+    async with _busy():
+        return await _handle(t, tr, whale_name, sell_only)
+
+
+QUEUE_GRACE = 60        # a trade seen in time is still copied if its turn came up to this much later
+
+
+async def _handle(t: dict[str, Any], tr: Trader, whale_name: str, sell_only: bool) -> dict[str, Any]:
+    age, limit = db.now() - t["ts"], int(cfg("copy_max_age_s"))
+    # Late or not is decided at the moment the bot saw the trade: waiting its turn behind other trades of the
+    # same look must not turn a trade seen in time into a late one.
+    late = int(t.get("seen_ts") or db.now()) - t["ts"] > limit or age > limit + QUEUE_GRACE
     if t["side"] == "BUY":
         result = await _buy(t, tr, age, late, sell_only)
     else:
@@ -1089,6 +1186,38 @@ async def handle(t: dict[str, Any], tr: Trader, whale_name: str, sell_only: bool
     return row
 
 
+LATE_OK = 600           # with "copy late buys" ticked, a buy seen up to this late is still made if the price held
+
+
+def _ago(s: int) -> str:
+    return f"{s // 60} min {s % 60} s" if s >= 60 else f"{s} s"
+
+
+def _why_late(t: dict[str, Any]) -> str:
+    """Who was late: Polymarket's feed (the bot looked after the trade and it was not listed yet) or the bot itself."""
+    seen, prev = int(t.get("seen_ts") or db.now()), t.get("prev_look")
+    if not prev:
+        return "CopyBot had only just started looking at this wallet"
+    if prev - t["ts"] >= 2:
+        return (f"Polymarket's feed listed it late: the bot looked {_ago(seen - prev)} earlier, "
+                f"{_ago(prev - t['ts'])} after the trade, and it was not listed yet")
+    return f"The bot's own look came late: the one before it was {_ago(seen - prev)} earlier"
+
+
+async def price_now(t: dict[str, Any]) -> float | None:
+    """What this outcome costs now (None = Polymarket did not say, or the market is closed)."""
+    try:
+        r = await asyncio.wait_for(net.get(f"{GAMMA}/markets", params=[("condition_ids", str(t["condition_id"]).lower())], retries=0), 6)
+        rows = r.json()
+        for m in (rows if isinstance(rows, list) else unwrap(rows)):
+            px = market_prices(m).get(t["token_id"]) if isinstance(m, dict) else None
+            if px and not px[1] and 0 < px[0] < 1:
+                return px[0]
+    except Exception:
+        pass
+    return None
+
+
 async def _buy(t: dict[str, Any], tr: Trader, age: int, late: bool, sell_only: bool) -> dict[str, Any]:
     slip = float(cfg("copy_slippage"))
     # The whale buying the other side of a market you hold from it is the whale getting out: the two sides
@@ -1100,8 +1229,17 @@ async def _buy(t: dict[str, Any], tr: Trader, age: int, late: bool, sell_only: b
             return hedge
     if sell_only:
         return {"skip": "this wallet was removed from CopyBot: only its sells are still followed"}
-    if late:   # a late buy is never chased
-        return {"skip": f"too late: the whale traded {age // 60} min {age % 60} s ago"}
+    ref, late_note = t["price"], ""
+    if late:   # a late buy is never chased, unless you ticked that it may be while the price is still there
+        why = f"too late: the whale traded {_ago(age)} ago. {_why_late(t)}"
+        if not cfg("copy_late_ok") or age > LATE_OK:
+            return {"skip": why}
+        now_px = await price_now(t)
+        if now_px is None:
+            return {"skip": why + ". The price now could not be read, so it was not bought late"}
+        if now_px > t["price"] + slip:
+            return {"skip": why + f". The price has moved from {t['price'] * 100:.1f}¢ to {now_px * 100:.1f}¢, past your worst price"}
+        ref, late_note = now_px, f"seen {_ago(age)} late, bought because the price is still {now_px * 100:.1f}¢"
     pattern = str(cfg("copy_exclude_regex")).strip()
     try:
         if pattern and re.search(pattern, t["title"] or ""):
@@ -1152,7 +1290,8 @@ async def _buy(t: dict[str, Any], tr: Trader, age: int, late: bool, sell_only: b
         if cash < MIN_ORDER_USD:
             return {"skip": f"not enough {'dry-run ' if not is_live() else ''}balance: {brief.money(cash)} left"}
         usd = math.floor(cash)
-    result = await tr.buy(t["token_id"], usd, min(0.99, t["price"] + slip), t["price"])
+    result = await tr.buy(t["token_id"], usd, min(0.99, t["price"] + slip), ref)
+    note = "; ".join(x for x in (note, late_note) if x)
     if note and result.get("ok") and not result.get("reason"):
         result["reason"] = note
     return result
@@ -1327,37 +1466,50 @@ async def follow_exits(force: bool = False) -> list[dict[str, Any]]:
         if db.now() - int(seen["ts"]) < EXIT_CONFIRM:
             continue
         tr = tr or await trader()
-        qty = lot(tok, m)["held"]
-        if is_live(m):
-            real = await tr.shares(tok)
-            if real is not None:
-                qty = min(qty, real)
-        if qty <= 0.01:
+        async with _busy():
+            sold = await _exit(x, tr, m, row, seen, tries)
+        if sold is None:
             continue
-        px = x["price"]
-        t = {"wallet": x["whales"][0]["wallet"], "uid": f"exit:{tok}:{db.now()}", "side": "SELL", "token_id": tok, "condition_id": row["cond"],
-             "outcome": x["outcome"], "title": x["title"], "slug": "", "event_slug": x["url"].rsplit("/", 1)[-1] if x["url"] else "",
-             "usd": 0.0, "price": px, "ts": db.now()}
-        who = ", ".join(w["name"] for w in x["whales"])
-        result = await tr.sell(tok, qty, max(0.01, px - float(cfg("copy_slippage"))), px)
-        if result.get("ok"):
-            if is_live(m) and live_cash() is not None:
-                db.kv_set(K("copy_live_cash"), {"usd": round(live_cash() + float(result.get("usd") or 0), 2), "ts": db.now()})
-            sold = _record(t, "dry" if not is_live(m) else "filled", f"{who} no longer holds this and no sale of it was copied "
-                           "(a missed or failed sale, or the shares were merged, moved or paid out): sold at the current price", result)
-            db.kv_set(key, {})
-            snapshot(force=True)
-        else:
-            sold = _record(t, "failed", f"{who} no longer holds this; selling yours failed: " + (result.get("error") or "order refused"))
-            db.kv_set(key, {"ts": seen["ts"], "tries": tries + 1})
         out.append(sold)
         _log(f"{sold['status']}: SELL {sold['title'][:60]} ({sold['reason']})", "error" if sold["status"] == "failed" else "info")
         if cfg("copy_telegram") and brief.configured():
             try:
-                await brief.send_html(card(sold, who), ("Open market", _url(t)))
+                await brief.send_html(card(sold, ", ".join(w["name"] for w in x["whales"])), ("Open market", _url(sold)))
             except Exception as e:
                 _log(f"Telegram alert not delivered: {e}", "warn")
     return out
+
+
+async def _exit(x: dict[str, Any], tr: Trader, m: str, row: Any, seen: dict[str, Any], tries: int) -> dict[str, Any] | None:
+    """Sell one position its whale left. Runs alone on this CopyBot's books: what is held is read here, not before."""
+    tok, key = x["token_id"], K(f"copy_exit:{x['token_id']}")
+    last = db.one("SELECT MAX(ts) AS ts FROM copy_trades WHERE token_id=? AND mode=? AND side='BUY' AND " + DONE, (tok, m))
+    if db.now() - int(last["ts"] or 0) < EXIT_GRACE:
+        return None   # a buy of it was copied while the whale was being asked about: it is in again
+    qty = lot(tok, m)["held"]
+    if is_live(m):
+        real = await tr.shares(tok)
+        if real is not None:
+            qty = min(qty, real)
+    if qty <= 0.01:
+        return None
+    px = x["price"]
+    t = {"wallet": x["whales"][0]["wallet"], "uid": f"exit:{tok}:{db.now()}", "side": "SELL", "token_id": tok, "condition_id": row["cond"],
+         "outcome": x["outcome"], "title": x["title"], "slug": "", "event_slug": x["url"].rsplit("/", 1)[-1] if x["url"] else "",
+         "usd": 0.0, "price": px, "ts": db.now()}
+    who = ", ".join(w["name"] for w in x["whales"])
+    result = await tr.sell(tok, qty, max(0.01, px - float(cfg("copy_slippage"))), px)
+    if result.get("ok"):
+        if is_live(m) and live_cash() is not None:
+            db.kv_set(K("copy_live_cash"), {"usd": round(live_cash() + float(result.get("usd") or 0), 2), "ts": db.now()})
+        sold = _record(t, "dry" if not is_live(m) else "filled", f"{who} no longer holds this and no sale of it was copied "
+                       "(a missed or failed sale, or the shares were merged, moved or paid out): sold at the current price", result)
+        db.kv_set(key, {})
+        snapshot(force=True)
+    else:
+        sold = _record(t, "failed", f"{who} no longer holds this; selling yours failed: " + (result.get("error") or "order refused"))
+        db.kv_set(key, {"ts": seen["ts"], "tries": tries + 1})
+    return sold
 
 
 _retries: dict[str, int] = {}   # sells whose handling broke, by trade id: tried again at the next look, a few times
@@ -1370,46 +1522,78 @@ def unwinding() -> list[tuple[str, str]]:
     return [(db.kv_get(K(f"copy_name:{w}")) or who.get(w, w[:8]), w) for w in _open_by_wallet(mode()) if w not in follow]
 
 
+SLOW_LOOK = 30          # a look that took longer than this is written to the log, with how long it took
+UPKEEP_WAIT = 240       # prices, exits and the balance of one CopyBot may take this long before they are given up on
+_upkeeps: dict[int, asyncio.Task[Any]] = {}
+
+
 async def run_once() -> str | None:
-    """One look for every CopyBot that is switched on. One bot failing does not stop the others."""
-    global _feed
+    """One look for every CopyBot that is switched on. One bot failing does not stop the others.
+
+    Built so that nothing makes a look late: every wallet's feed is asked for at the same moment, the CopyBots
+    work side by side (CopyBot 2 does not wait for CopyBot 1), and prices, exits and the balance are kept up
+    beside the looks instead of between them."""
+    global _feed, _pos
     on = [n for n in bots() if config.get(numbered("copy_enabled", n))]
-    notes: list[str] = []
-    errors: list[Exception] = []
-    _feed = {}
+    if not on:
+        return "every CopyBot is off"
+    began = time.monotonic()
+    plans: dict[int, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {}
+    for n in on:
+        with use(n):
+            plans[n] = (follow_list(), unwinding())
+
+    async def one(n: int) -> str:
+        with use(n):   # a task has its own copy of the context: this CopyBot stays this task's
+            follow, gone = plans[n]
+            if not follow and not gone:
+                return f"waiting: add a wallet to copy in Settings > {label()}"
+            return await _copy(follow, gone)
+
+    _feed, _pos = {}, {}
     try:
-        for n in on:
-            with use(n):
-                try:
-                    note = await _run_bot()
-                except net.Blocked:
-                    raise
-                except Exception as e:
-                    errors.append(e)
-                    note = f"{type(e).__name__}: {e}"[:200]
-                notes.append(note if on == [1] else f"{label()}: {note}")
+        await read_feeds(sorted({w for follow, gone in plans.values() for _, w in follow + gone}))
+        got = await asyncio.gather(*(one(n) for n in on), return_exceptions=True)
     finally:
-        _feed = None
+        _feed = _pos = None   # questions still out are left to finish: somebody may be waiting for one
+        _start_upkeep(on)   # beside the looks: reading prices must never make a copy late
+    notes, errors = [], []
+    for n, note in zip(on, got):
+        if isinstance(note, (net.Blocked, asyncio.CancelledError)):
+            raise note
+        if isinstance(note, BaseException):
+            errors.append(note)
+            note = f"{type(note).__name__}: {note}"[:200]
+        notes.append(note if on == [1] else f"{label(n)}: {note}")
+    took = time.monotonic() - began
+    if took > SLOW_LOOK:
+        db.log(NAME, f"this look took {took:.0f} s: trades made meanwhile are seen that much later", "warn")
     if errors and len(errors) == len(on):
         raise errors[0]
-    return " | ".join(notes) if notes else "every CopyBot is off"
+    return " | ".join(notes)
 
 
-async def _run_bot() -> str:
-    follow = follow_list()
-    gone = unwinding()
-    try:
-        if not follow and not gone:
-            return f"waiting: add a wallet to copy in Settings > {label()}"
-        return await _copy(follow, gone)
-    finally:
-        await upkeep()   # after the trades: reading prices must never make a copy late
+def _start_upkeep(on: list[int]) -> None:
+    async def keep_up() -> None:
+        try:
+            await asyncio.wait_for(upkeep(), UPKEEP_WAIT)
+        except Exception as e:
+            _log(f"prices and exits not kept up: {type(e).__name__}: {e}"[:300], "warn")
+
+    for n in on:
+        if n in _upkeeps and not _upkeeps[n].done():
+            continue   # the one before is still at it
+        with use(n):
+            _upkeeps[n] = _later(keep_up())   # each CopyBot's own, so one stuck answer holds up nobody else
 
 
 async def _copy(follow: list[tuple[str, str]], gone: list[tuple[str, str]]) -> str:
     tr: Trader | None = None
     done, down = 0, []
     max_age = int(cfg("copy_max_age_s"))
+    work: list[tuple[str, bool, list[dict[str, Any]]]] = []
+    # First every wallet's new trades are sorted out, then they are acted on: so the questions each one needs
+    # answered (game times, what the whale holds) can all be asked at once, ahead of their turn.
     for name, wallet, sell_only in [(n, w, False) for n, w in follow] + [(n, w, True) for n, w in gone]:
         try:
             trades = await whale_trades(wallet)
@@ -1418,6 +1602,8 @@ async def _copy(follow: list[tuple[str, str]], gone: list[tuple[str, str]]) -> s
         except Exception as e:   # one wallet's feed failing must not stop the others
             down.append(f"{name}: {type(e).__name__}: {e}"[:200])
             continue
+        seen_ts, prev_look = db.now(), _looked.get((bot(), wallet))
+        _looked[(bot(), wallet)] = seen_ts
         base_key = K(f"copy_baseline:{wallet}")
         if not db.kv_get(base_key):
             # First look at this wallet: everything it did before now is history, not something to copy.
@@ -1449,12 +1635,24 @@ async def _copy(follow: list[tuple[str, str]], gone: list[tuple[str, str]]) -> s
                 db.mark_seen(_seen(), t["uid"])
             else:
                 fresh.append(t)   # nothing to sell: written down as skipped, so the list says why
-        if fresh:   # game start times, for the "mid-game" mark and the end-date limit (one request, remembered)
-            try:
-                await asyncio.wait_for(whales._lookup_times(sorted({str(t["condition_id"]).lower() for t in fresh})), 8)
-            except Exception:
-                pass
-        for t in merge(fresh):
+        if late:
+            _log(f"{name}: {late} trade(s) older than {max_age} s not copied", "warn")
+        todo = merge(fresh)
+        for t in todo:
+            t["seen_ts"], t["prev_look"] = seen_ts, prev_look
+        if todo:
+            work.append((name, sell_only, todo))
+    conds = sorted({str(t["condition_id"]).lower() for _, _, todo in work for t in todo})
+    for _, _, todo in work:
+        for t in todo:
+            _ask_ahead(t["wallet"], str(t["condition_id"]))
+    if conds:   # game start times, for the "mid-game" mark and the end-date limit (one request, remembered)
+        try:
+            await asyncio.wait_for(whales._lookup_times(conds), 8)
+        except Exception:
+            pass
+    for name, sell_only, todo in work:
+        for t in todo:
             uids = t.get("uids") or [t["uid"]]
             try:
                 if tr is None:
@@ -1475,12 +1673,10 @@ async def _copy(follow: list[tuple[str, str]], gone: list[tuple[str, str]]) -> s
             _retries.pop(f"{bot()}:{uids[0]}", None)
             done += 1
             if row["status"] != "skipped" or cfg("copy_tell_skips"):
-                await _tell(row, t, name)
+                _later(_tell(row, t, name))   # Telegram takes a second a message: the next trade does not wait for it
             what = ", ".join(x for x in (brief.money(row["usd"]) if row["status"] in ("filled", "dry") else "", row["reason"]) if x)
             _log(f"{row['status']}: {row['side']} {row['title'][:60]} ({what})",
                    "error" if row["status"] == "failed" else "info")
-        if late:
-            _log(f"{name}: {late} trade(s) older than {max_age} s not copied", "warn")
     for line in down:
         _log(f"trade feed not read for {line}", "warn")
     if down and len(down) == len(follow) + len(gone):
@@ -1524,7 +1720,7 @@ async def detail(trade_id: int) -> dict[str, Any] | None:
     tm = _times(cond)
     source = "polymarket"
     try:
-        v2p, v1p = _market(cond, user=wallet, limit=500, takerOnly="false")
+        v2p, v1p = _market(cond, user=wallet, limit=500)
         rows = await _api("/v2/trades", "/trades", v2p, v1_params=v1p)
         trades = [t for t in (norm(r, wallet) for r in rows) if t and str(t["condition_id"]).lower() == cond]
     except Exception:
@@ -1569,7 +1765,7 @@ async def _whale_in(wallet: str, cond: str, token_id: str, ledger: list[Any]) ->
     """One wallet's own trades in one outcome: from Polymarket, else from what the bot saw of it."""
     source, partial, trades = "polymarket", False, []
     try:
-        v2p, v1p = _market(cond, user=wallet, limit=500, takerOnly="false")
+        v2p, v1p = _market(cond, user=wallet, limit=500)
         rows = await asyncio.wait_for(_api("/v2/trades", "/trades", v2p, v1_params=v1p), 10)
         partial = len(rows) >= 500
         trades = [t for t in (norm(r, wallet) for r in rows) if t and t["token_id"] == token_id]

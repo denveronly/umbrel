@@ -171,7 +171,12 @@ FIELDS: list[Field] = [
           "30 = only markets due to end within a month. 0 = no limit. Sells are always copied. If Polymarket gives no "
           "end date for a market, the buy is copied.", lo=0, hi=3650),
     Field("copy_max_age_s", 120, "int", "Don't copy trades older than (seconds)", "CopyBot",
-          "If the app was down or Polymarket's feed lagged, older trades are skipped instead of chased.", lo=20, hi=3600),
+          "If the app was down or Polymarket's feed lagged, older trades are skipped instead of chased. Each skipped "
+          "one says in the list who was late: Polymarket's feed or the bot.", lo=20, hi=3600),
+    Field("copy_late_ok", False, "bool", "Still copy a late buy if the price has not moved", "CopyBot",
+          "When Polymarket shows a whale's buy later than the limit above, the bot reads the price now. If it is still "
+          "inside your worst price (the whale's price plus the setting above), the buy is made, up to 10 minutes late; "
+          "if the price has run away, it is skipped as before. Off = a late buy is never made."),
     Field("copy_sells", True, "bool", "Copy sells too", "CopyBot",
           "When the whale sells part of a position mid-game, sell the same share of what the bot bought for you. "
           "It never sells positions you opened yourself."),

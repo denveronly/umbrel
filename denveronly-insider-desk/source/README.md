@@ -191,6 +191,14 @@ the whale (that is how quickly trades show up on Polymarket's public feed).
   once it buys again; if that list does not answer, the pieces the bot saw are added up. Change the percent, or
   switch to a fixed amount per buy, in Settings > CopyBot. Every buy in the list says how its size was worked
   out, and every buy that was not copied (too late, too small, sold by you) says why.
+* **Speed**: every 10 seconds (Settings > CopyBot) the bot asks Polymarket for the trades of all copied wallets at the
+  same moment, and all CopyBots act side by side: CopyBot 2 does not wait for CopyBot 1. Prices, the check whether a
+  whale left, the balance and Telegram messages are done beside the looking, never between two looks. A buy that
+  Polymarket shows later than 2 minutes after it was made is not bought and is listed as "too late", with who was
+  late: "Polymarket's feed listed it late" (the bot looked after the trade and it was not there yet) or "the bot's
+  own look came late". **Still copy a late buy if the price has not moved** (a tick, off by default) buys it anyway,
+  up to 10 minutes late, when the price now is still inside the whale's price plus your worst-price setting; in
+  dry run it is booked at the price now, not the whale's.
 * **Double dollar rule** (a tick in Settings > CopyBot, off by default): when the whale has bought the same outcome
   more than 4 times after the game started, your bet gets $1 on top of the percent; more than 6 times, $2; more
   than 8 times, $3. Buys within the same minute count as one. Percent sizing only, inside the per-bet and daily
@@ -228,7 +236,7 @@ the whale (that is how quickly trades show up on Polymarket's public feed).
   **↻ Refresh** re-reads the prices at once.
 * **Safety**: off and in dry-run mode by default (dry run simulates fills at the whale's price);
   per-bet and daily caps; never buys above 95¢; skips markets that end more than 30 days away; never pays more than the whale's price plus 3¢
-  (unfilled remainder is cancelled); trades older than 2 minutes are not chased; a Telegram
+  (unfilled remainder is cancelled); trades older than 2 minutes are not chased (unless you tick that they may be while the price holds); a Telegram
   message for every copied or failed trade; **Stop all copying** on the CopyBot tab; it switches
   itself off after 3 order failures in a row.
 * **Live mode** needs your Polymarket private key (64 hex characters; email accounts export it at reveal.magic.link/polymarket) and wallet address in Settings. A Relayer API key from Polymarket is optional and does not replace the private key. They are kept

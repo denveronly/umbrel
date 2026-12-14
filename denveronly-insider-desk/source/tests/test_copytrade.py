@@ -54,6 +54,7 @@ class Fake:
 def setup(monkeypatch):
     feed, fake, sent = Feed(), Fake(), []
     monkeypatch.setattr(copytrade, "_api", feed)
+    copytrade._looked.clear()
 
     async def trader():
         return fake
@@ -86,7 +87,11 @@ def setup(monkeypatch):
 
 
 def run():
-    return asyncio.run(copytrade.run_once())
+    async def look():
+        note = await copytrade.run_once()
+        await copytrade.drain()   # Telegram alerts, prices and exits are done beside the look: wait for them here
+        return note
+    return asyncio.run(look())
 
 
 def test_sizing_follows_denis_examples():
@@ -1198,7 +1203,7 @@ def test_two_copybots_on_one_wallet_both_copy_and_ask_polymarket_once(setup):
     feed.asked.clear()
     feed.trades = [trade(1, usd=170_000)]
     run()
-    assert [c[2] for c in fake.calls] == [17, 3] and feed.asked.count(W) == 1
+    assert sorted(c[2] for c in fake.calls) == [3, 17] and feed.asked.count(W) == 1   # side by side: either may be first
     feed.trades.append(trade(2, side="SELL", usd=85_000))                # the wallet sells: each bot sells its own shares
     run()
     with copytrade.use(2):
@@ -1248,7 +1253,8 @@ def test_sell_by_hand_and_start_over_touch_one_copybot_only(setup):
     run()
     assert copytrade.held_shares(TOK) == 80                              # CopyBot 1 tops up, CopyBot 2 stays out
     with copytrade.use(2):
-        assert copytrade.held_shares(TOK) == 0 and "you sold this by hand" in last_row()["reason"]
+        mine = db.one("SELECT * FROM copy_trades WHERE mode=? ORDER BY id DESC", (copytrade.mode(),))
+        assert copytrade.held_shares(TOK) == 0 and "you sold this by hand" in mine["reason"]
         assert copytrade.reset_dry() == 3 and copytrade.view()["trades"] == []
     assert copytrade.held_shares(TOK) == 80 and len(copytrade.view()["trades"]) == 2
 
@@ -1294,3 +1300,199 @@ def test_copybot_api_is_per_bot(setup, monkeypatch):
         assert config.get("copy2_enabled") is False and config.get("copy_enabled") is True
         assert c.delete(f"/api/copy/wallets/{W2}?bot=2", headers=h).json()["bots"][1]["wallets"] == []
         assert c.get("/api/copy?bot=9", headers=h).status_code == 404
+
+
+# --- 1.12.1: nothing may make a look late -----------------------------------------------------
+
+def test_copybot_2_does_not_wait_for_copybot_1s_prices_exits_or_telegram(setup, monkeypatch):
+    feed, fake, sent = setup
+    second_bot()
+    run()
+    feed.trades = [trade(1, usd=200_000), {**trade(2, usd=200_000, tok="555"), "proxyWallet": W2}]
+    stuck = []
+
+    async def go():
+        gate = asyncio.Event()
+
+        async def slow(*a, **k):
+            stuck.append(1)
+            await gate.wait()
+        monkeypatch.setattr(copytrade, "refresh_prices", slow)           # CopyBot 1's prices never answer
+        monkeypatch.setattr(copytrade.brief, "send_html", slow)          # and neither does Telegram
+        db.kv_set("copy_upkeep_ts", 0), db.kv_set("copy_prices_ts", 0)
+        await asyncio.wait_for(copytrade.run_once(), 2)                  # the look is over although both are stuck
+        await asyncio.sleep(0.01)
+        first = copytrade._upkeeps[1]
+        assert sorted(c[1] for c in fake.calls) == [TOK, "555"] and len(stuck) == 3 and not first.done()
+        feed.trades.append({**trade(3, usd=400_000, tok="555"), "proxyWallet": W2})
+        await asyncio.wait_for(copytrade.run_once(), 2)                  # and so is the next one, with the first upkeep still out
+        assert [c[1] for c in fake.calls][-1] == "555" and len(fake.calls) == 3
+        await asyncio.sleep(0.01)
+        assert copytrade._upkeeps[1] is first and copytrade._upkeeps[2].done()   # CopyBot 2's own upkeep went through                               # no second upkeep is piled on top of the stuck one
+        gate.set()
+        await copytrade.drain()
+        assert first.done() and not copytrade._bg
+    asyncio.run(go())
+
+
+def test_every_wallets_feed_is_asked_for_before_any_trade_is_handled(setup, monkeypatch):
+    feed, fake, _ = setup
+    config.set_many({"copy_wallets": f"Navi={W}, Furia={W2}"})
+    run()
+    feed.trades = [trade(1, usd=200_000), {**trade(2, usd=200_000, tok="555"), "proxyWallet": W2}]
+    order = []
+    api = copytrade._api
+
+    async def spy(v2, v1, params, v1_params=None):
+        if "trades" in v2 and "condition" not in params:
+            order.append(("feed", params["user"]))
+            assert params["taker_only"] == "false" and v1_params["takerOnly"] == "false"   # each API generation's own name
+            await asyncio.sleep(0.01)
+        return await api(v2, v1, params, v1_params)
+    monkeypatch.setattr(copytrade, "_api", spy)
+    buy = fake.buy
+
+    async def spy_buy(*a):
+        order.append(("buy", a[0]))
+        return await buy(*a)
+    fake.buy = spy_buy
+    run()
+    assert order == [("feed", W), ("feed", W2), ("buy", TOK), ("buy", "555")]
+
+
+def test_one_wallets_feed_hanging_costs_no_more_than_its_time_limit(setup, monkeypatch):
+    feed, fake, _ = setup
+    config.set_many({"copy_wallets": f"Navi={W}, Furia={W2}"})
+    run()
+    feed.trades = [trade(1, usd=200_000)]
+    api = copytrade._api
+
+    async def hang(v2, v1, params, v1_params=None):
+        if "trades" in v2 and params.get("user") == W2:
+            await asyncio.sleep(30)
+        return await api(v2, v1, params, v1_params)
+    monkeypatch.setattr(copytrade, "_api", hang)
+    monkeypatch.setattr(copytrade, "FEED_WAIT", 0.05)
+    note = asyncio.run(asyncio.wait_for(copytrade.run_once(), 2))
+    assert len(fake.calls) == 1 and "1 wallet feed(s) not read" in note
+
+
+def late_reason(feed, ts_ago=400):
+    feed.trades = [trade(9, usd=250_000, ts=db.now() - ts_ago, tok="999")]
+    run()
+    return db.one("SELECT * FROM copy_trades WHERE token_id='999' ORDER BY id DESC")
+
+
+def test_a_late_line_says_whether_polymarket_or_the_bot_was_late(setup):
+    feed, fake, _ = setup
+    run()
+    row = late_reason(feed)                                               # the bot looked a moment ago and it was not there
+    assert row["status"] == "skipped" and "Polymarket's feed listed it late: the bot looked 0 s earlier, 6 min 4" in row["reason"]
+    copytrade._looked[(1, W)] = db.now() - 500                           # no look since before the trade: the bot's doing
+    feed.trades = [trade(10, usd=250_000, ts=db.now() - 400, tok="998")]
+    run()
+    row = db.one("SELECT * FROM copy_trades WHERE token_id='998'")
+    assert "The bot's own look came late: the one before it was 8 min 2" in row["reason"]
+    assert fake.calls == []
+
+
+def test_a_trade_seen_in_time_is_not_late_because_it_waited_its_turn(setup):
+    feed, fake, _ = setup
+    run()
+    t = copytrade.norm(trade(1, usd=200_000, ts=db.now() - 150), W)
+    asyncio.run(copytrade.handle({**t, "seen_ts": db.now() - 50}, fake, "Navi"))     # seen at 100 s, its turn came at 150 s
+    assert len(fake.calls) == 1
+    t = copytrade.norm(trade(2, usd=200_000, ts=db.now() - 200, tok="555"), W)
+    row = asyncio.run(copytrade.handle({**t, "seen_ts": db.now() - 90}, fake, "Navi"))   # but not without end
+    assert len(fake.calls) == 1 and row["reason"].startswith("too late")
+
+
+def test_late_buys_are_made_only_when_ticked_and_the_price_held(setup, monkeypatch):
+    feed, fake, _ = setup
+    now_px = [0.52]
+
+    async def price_now(t):
+        return now_px[0]
+    monkeypatch.setattr(copytrade, "price_now", price_now)
+    run()
+    assert late_reason(feed)["status"] == "skipped" and fake.calls == []            # not ticked: never chased
+    config.set_many({"copy_late_ok": True})
+
+    def again(i, ts_ago=400):
+        feed.trades = [trade(i, usd=250_000, ts=db.now() - ts_ago, tok="999")]
+        run()
+        return db.one("SELECT * FROM copy_trades ORDER BY id DESC")
+    row = again(11)                                                       # whale paid 50¢, it is 52¢ now, worst price is 53¢
+    assert row["status"] == "dry" and row["price"] == 0.52 and "late, bought because the price is still 52.0¢" in row["reason"]
+    assert fake.calls[-1][3] == pytest.approx(0.53)                       # the order is still bounded by the whale's price
+    now_px[0] = 0.6
+    row = again(12)
+    assert row["status"] == "skipped" and "The price has moved from 50.0¢ to 60.0¢" in row["reason"]
+    now_px[0] = None
+    assert "could not be read" in again(13)["reason"]
+    now_px[0] = 0.5
+    assert again(14, ts_ago=900)["status"] == "skipped" and len(fake.calls) == 1    # over 10 minutes: never
+    assert config.get("copy2_late_ok") is False                           # every CopyBot has the tick, off
+
+
+def test_copying_and_selling_never_work_on_one_copybots_books_at_once(setup):
+    feed, fake, _ = setup
+    run()
+    t = copytrade.norm(trade(1, usd=200_000), W)
+
+    async def go():
+        lock = copytrade._busy()
+        await lock.acquire()                                             # an exit sale or the Sell button is at work
+        task = asyncio.create_task(copytrade.handle(t, fake, "Navi"))
+        await asyncio.sleep(0.02)
+        assert fake.calls == []                                          # the copy waits for it
+        lock.release()
+        await task
+        assert len(fake.calls) == 1
+        with copytrade.use(2):
+            assert copytrade._busy() is not lock                         # another CopyBot's books are its own
+    asyncio.run(go())
+
+
+def test_an_exit_sale_gives_way_to_a_buy_copied_meanwhile(setup):
+    feed, fake, _ = setup
+    bought(feed)
+    price(TOK, 0.4)
+    x = copytrade.portfolio()["held"][0]
+    row = {"cond": "0xc1"}
+    sold = asyncio.run(copytrade._exit(x, fake, "dry", row, {"ts": db.now() - 60}, 0))
+    assert sold is None and copytrade.held_shares(TOK) == 40             # bought seconds ago: the whale is in again
+    db.run("UPDATE copy_trades SET ts=ts-600")
+    sold = asyncio.run(copytrade._exit(x, fake, "dry", row, {"ts": db.now() - 60}, 0))
+    assert sold["status"] == "dry" and copytrade.held_shares(TOK) == 0
+
+
+def test_one_bad_answer_does_not_pause_the_looking_for_minutes():
+    from app import main
+    d = main.BY_NAME["copy"]
+    assert d.retry_floor <= 10 and d.retry_cap <= 60 and main.BY_NAME["whales"].retry_floor == 60
+
+
+def test_what_the_whale_holds_is_asked_once_a_look_and_ahead_of_the_buys(setup, monkeypatch):
+    feed, fake, _ = setup
+    second_bot(copy2_wallets=f"Navi={W}")
+    run()
+    feed.trades = [trade(1, usd=200_000), trade(2, usd=200_000, tok="555")]
+    order = []
+    api = copytrade._api
+
+    async def spy(v2, v1, params, v1_params=None):
+        if "positions" in v2:
+            order.append("holds " + params["condition"])
+            await asyncio.sleep(0.01)
+        return await api(v2, v1, params, v1_params)
+    monkeypatch.setattr(copytrade, "_api", spy)
+    buy = fake.buy
+
+    async def spy_buy(*a):
+        order.append("buy")
+        return await buy(*a)
+    fake.buy = spy_buy
+    run()
+    assert order == ["holds 0xc1", "holds 0xc555", "buy", "buy", "buy", "buy"]   # two CopyBots, two markets: two questions, asked first
+    assert copytrade._pos is None and copytrade._feed is None
