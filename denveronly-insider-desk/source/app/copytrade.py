@@ -32,7 +32,7 @@ from typing import Any, Iterator, Protocol
 
 from . import config, db, net
 from .bots import brief, whales
-from .bots.whales import _api, _f, _pick, norm_trade, unwrap
+from .bots.whales import _api as _data_api, _f, _pick, norm_trade, unwrap
 
 NAME = "copy"
 MIN_ORDER_USD = 1.0     # Polymarket's smallest market order
@@ -388,6 +388,26 @@ def norm(row: dict[str, Any], wallet: str) -> dict[str, Any] | None:
     return t if t["token_id"] else None
 
 
+def _fresh(params: dict[str, Any]) -> dict[str, Any]:
+    """The same question with a number of its own, so the answer is made now and not taken from a store.
+    Polymarket's network (CloudFront) keeps the answer to each Data API address for 5 minutes ("Cache-Control:
+    public, max-age=300"). CopyBot asks the same address again and again, so until 1.12.2 it was mostly handed
+    a list of trades up to 5 minutes old: more than a third of all buys came too late to copy. Measured on
+    Denis's Umbrel on 14 Dec 2026: the plain address gave a list 210 s old, the same one with `_=<now>` a fresh one."""
+    return {**params, "_": str(time.time_ns() // 1_000_000)}
+
+
+def _now_only() -> list[tuple[str, str]]:
+    """The same for Gamma, whose prices are kept for 5 minutes too: a price shown, sold at or compared with must be now's."""
+    return [("_", _fresh({})["_"])]
+
+
+async def _api(v2_path: str, v1_path: str, params: dict[str, Any], v1_params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Polymarket's Data API for CopyBot: always the answer of this moment (see _fresh). The other desks, which
+    are in no hurry, keep using whales._api and its stored answers."""
+    return await _data_api(v2_path, v1_path, _fresh(params), v1_params=None if v1_params is None else _fresh(v1_params))
+
+
 FEED_WAIT = 15          # one wallet's feed may take this long to answer before the look goes on without it
 _feed: dict[str, Any] | None = None   # one look's answers (a list, or the error), so two CopyBots on one wallet ask once
 _looked: dict[tuple[int, str], int] = {}   # when each CopyBot last read each wallet's feed: says who was late
@@ -433,7 +453,7 @@ def _market(cond: str, **more: Any) -> tuple[dict[str, Any], dict[str, Any]]:
 
 async def _v2_rows(path: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     """One extra question to the v2 Data API only (never switches the API generation the app uses)."""
-    return unwrap((await net.get(str(config.get("polymarket_api")).rstrip("/") + path, params=params, retries=1)).json())
+    return unwrap((await net.get(str(config.get("polymarket_api")).rstrip("/") + path, params=_fresh(params), retries=1)).json())
 
 
 _pos: dict[tuple[str, str], asyncio.Task[Any]] | None = None   # one look's questions about what a wallet holds in a market
@@ -557,7 +577,7 @@ async def refresh_prices() -> int:
             missing = [c for c in chunk if not any(v[2] == c for v in found.values())]
             if not missing:
                 break
-            r = await net.get(f"{GAMMA}/markets", params=[("condition_ids", c) for c in missing] + extra, retries=1)
+            r = await net.get(f"{GAMMA}/markets", params=[("condition_ids", c) for c in missing] + extra + _now_only(), retries=1)
             rows = r.json()
             for m in (rows if isinstance(rows, list) else unwrap(rows)):
                 if isinstance(m, dict):
@@ -1207,7 +1227,7 @@ def _why_late(t: dict[str, Any]) -> str:
 async def price_now(t: dict[str, Any]) -> float | None:
     """What this outcome costs now (None = Polymarket did not say, or the market is closed)."""
     try:
-        r = await asyncio.wait_for(net.get(f"{GAMMA}/markets", params=[("condition_ids", str(t["condition_id"]).lower())], retries=0), 6)
+        r = await asyncio.wait_for(net.get(f"{GAMMA}/markets", params=[("condition_ids", str(t["condition_id"]).lower())] + _now_only(), retries=0), 6)
         rows = r.json()
         for m in (rows if isinstance(rows, list) else unwrap(rows)):
             px = market_prices(m).get(t["token_id"]) if isinstance(m, dict) else None

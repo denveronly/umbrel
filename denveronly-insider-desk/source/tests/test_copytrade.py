@@ -1496,3 +1496,44 @@ def test_what_the_whale_holds_is_asked_once_a_look_and_ahead_of_the_buys(setup, 
     run()
     assert order == ["holds 0xc1", "holds 0xc555", "buy", "buy", "buy", "buy"]   # two CopyBots, two markets: two questions, asked first
     assert copytrade._pos is None and copytrade._feed is None
+
+
+# --- 1.12.2: Polymarket's network keeps every answer for 5 minutes -----------------------------
+
+def test_every_question_copybot_asks_is_one_polymarket_cannot_answer_from_its_store(monkeypatch):
+    asked = []
+
+    async def data_api(v2, v1, params, v1_params=None):
+        asked.append((v2, dict(params), v1_params))
+        return []
+    monkeypatch.setattr(copytrade, "_data_api", data_api)
+    asyncio.run(copytrade._read_feed(W))
+    asyncio.run(copytrade._open_positions(W, "0xc1", False))
+    (path, params, v1), (_, pos, _) = asked[0], asked[1]
+    assert path == "/v2/trades" and params["user"] == W and params["_"].isdigit() and len(params["_"]) == 13 and v1["_"].isdigit()
+    assert pos["_"].isdigit() and pos["condition"] == "0xc1"
+
+    urls = []
+
+    class Answer:
+        def json(self):
+            return []
+
+    async def get(url, params=None, **kw):
+        urls.append((url, dict(params) if isinstance(params, dict) else params))
+        return Answer()
+    monkeypatch.setattr(copytrade.net, "get", get)
+    db.run("INSERT INTO copy_trades(ts,mode,wallet,whale_uid,side,token_id,condition_id,outcome,title,usd,shares,price,status) "
+           "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", (db.now(), "dry", W, "u1", "BUY", TOK, "0xc1", "NAVI", "t", 20, 40, 0.5, "dry"))
+    asyncio.run(copytrade.refresh_prices())
+    asyncio.run(copytrade.price_now({"condition_id": "0xC1", "token_id": TOK}))
+    asyncio.run(copytrade._v2_rows("/v2/positions", {"user": W}))
+    assert len(urls) >= 4
+    for url, params in urls:                                              # prices (twice: open and closed), the price now, positions
+        stamp = dict(params)["_"]
+        assert stamp.isdigit() and len(stamp) == 13, url
+
+
+def test_other_desks_keep_using_polymarkets_stored_answers(monkeypatch):
+    from app.bots import whales
+    assert copytrade._data_api is whales._api and copytrade._api is not whales._api
