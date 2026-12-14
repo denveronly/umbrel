@@ -4,7 +4,7 @@ name: Склады
 tagline: Аренда складов, показания счётчиков и ежемесячные акты
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/icon.png
 category: finance
-version: "1.71.4"
+version: "1.72.0"
 port: 60085
 description: >-
   Учёт складской базы: план территории со складами, арендаторы и договоры,
@@ -31,7 +31,9 @@ gallery:
   - https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/2.jpg
   - https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/3.jpg
 releaseNotes: >-
-  Дім: оплата, дата оплати й борг; тариф у кожному місяці переходить на наступні.
+  Газ (Страхолісся): лічильники Дім, Баня, Гостьовий створюються одразу; у лічильника — особовий рахунок і
+  старт обліку (місяць, показник, баланс: + переплата / − борг). У таблиці по кожному лічильнику — сума за місяць
+  і «оплачено»; зверху — поточний баланс кожного (і баланс з кабінету Нафтогазу, якщо прив'язано).
 dependencies: []
 path: ""
 defaultUsername: ""

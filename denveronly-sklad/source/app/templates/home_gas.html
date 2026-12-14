@@ -2,6 +2,7 @@
 {% block title %}{{ _("Газ") }}{% endblock %}
 {% block head %}
 <style>
+main { max-width: none; }
 .ggrid { border-collapse: separate; border-spacing: 0; font-size: 13px; width: 100%; }
 .ggrid th, .ggrid td { padding: 5px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .ggrid th { font-size: 11.5px; text-transform: none; letter-spacing: 0; }
@@ -12,7 +13,15 @@
 .ggrid input:hover { border-color: var(--line); } .ggrid input:focus { background: var(--bg); border-color: var(--accent); }
 .ggrid tr.curp td { background-image: linear-gradient(color-mix(in srgb, var(--accent) 7%, transparent), color-mix(in srgb, var(--accent) 7%, transparent)); }
 .ggrid td.neg { color: var(--warn); font-weight: 600; }
-.gm { display: grid; grid-template-columns: 1.4fr 1fr 0.8fr 0.5fr auto; gap: 6px; margin-top: 6px; align-items: center; }
+.gm { display: grid; grid-template-columns: 1.2fr 1.1fr 1fr 0.9fr 0.9fr 0.9fr 0.45fr auto; gap: 6px; margin-top: 6px; align-items: center; }
+.gm.head { margin-top: 0; font-size: 11.5px; color: var(--muted); }
+.gm input { min-width: 0; }
+.ggrid td.pay input { width: 86px; }
+.ggrid th.pay, .ggrid td.pay { background: color-mix(in srgb, #2e9e66 7%, transparent); }
+.gbal { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.gbal .kpi b.debt { color: var(--warn); }
+.gbal .kpi b.plus { color: #2e9e66; }
+@media (max-width: 900px) { .gm { grid-template-columns: 1fr 1fr; } .gm.head { display: none; } }
 </style>
 {% endblock %}
 {% block content %}
@@ -29,21 +38,34 @@
 </div>
 
 {% if ms %}
+<div class="gbal">
+  {% for m in ms %}{% set b = bal[m.id] %}{% set ng = ngbal.get(m.id) %}
+  <div class="kpi"><small class="muted">🔥 {{ m.name }}{% if m.account_no %} · {{ _("о/с") }} {{ m.account_no }}{% endif %}</small>
+    {% if b %}<b class="{{ 'debt' if b.balance < 0 else 'plus' if b.balance > 0 }}">{{ money(b.balance) }} {{ _("грн") }}</b>
+      <small class="muted">{{ _("долг") if b.balance < 0 else _("переплата") if b.balance > 0 else _("без долга") }} · {{ _("с") }} {{ period_label(b.from) }}: {{ _("начислено") }} {{ money(b.accrued) }}, {{ _("оплачено") }} {{ money(b.paid) }}</small>
+    {% else %}<b class="muted">—</b><small class="muted">{{ _("впишите стартовый месяц и баланс ниже") }}</small>{% endif %}
+    {% if ng %}<small class="muted">{{ _("в кабинете Нафтогаза") }}: <b>{{ money(ng.balance) }}</b></small>{% endif %}
+  </div>
+  {% endfor %}
+</div>
 <form method="post" class="card" style="padding:0;overflow:auto">
 <table class="ggrid">
   <thead>
     <tr><th rowspan="2">{{ _("Месяц") }}</th>
-      {% for m in ms %}<th class="z" colspan="2">{{ m.name }}{% if m.serial %} <span class="muted" style="font-weight:400">№{{ m.serial }}</span>{% endif %}</th>{% endfor %}
-      <th class="c first" rowspan="2">{{ _("Всего, м³") }}</th><th class="c" rowspan="2">{{ _("цена") }}</th><th class="c" rowspan="2">{{ _("Сумма, грн") }}</th></tr>
-    <tr>{% for m in ms %}<th class="c first">{{ _("показание") }}</th><th class="c">{{ _("расход") }}</th>{% endfor %}</tr>
+      {% for m in ms %}<th class="z" colspan="4">{{ m.name }}{% if m.account_no %} <span class="muted" style="font-weight:400">{{ _("о/с") }} {{ m.account_no }}</span>{% endif %}{% if m.serial %} <span class="muted" style="font-weight:400">№{{ m.serial }}</span>{% endif %}</th>{% endfor %}
+      <th class="c first" rowspan="2">{{ _("Всего, м³") }}</th><th class="c" rowspan="2">{{ _("цена") }}</th><th class="c" rowspan="2">{{ _("Сумма, грн") }}</th><th class="c pay" rowspan="2">{{ _("Оплачено, грн") }}</th></tr>
+    <tr>{% for m in ms %}<th class="c first">{{ _("показание") }}</th><th class="c">{{ _("м³") }}</th><th class="c">{{ _("грн") }}</th><th class="c pay">{{ _("оплачено") }}</th>{% endfor %}</tr>
   </thead>
   <tbody>{% for r in rows %}
     <tr class="{{ 'curp' if r.period == cur }}"><td><b>{{ period_label(r.period) }}</b></td>
       {% for x in r.cells %}<td class="c first"><input name="v_{{ x.m.id }}_{{ r.period }}" inputmode="decimal" value="{{ x.v|plain }}" placeholder="—"></td>
-        <td class="c {{ 'neg' if x.cons is not none and x.cons < 0 }}">{{ num(x.cons) if x.cons is not none else '' }}</td>{% endfor %}
+        <td class="c {{ 'neg' if x.cons is not none and x.cons < 0 }}">{{ num(x.cons) if x.cons is not none else '' }}</td>
+        <td class="c">{{ money(x.sum) if x.sum is not none else '' }}</td>
+        <td class="c pay"><input name="p_{{ x.m.id }}_{{ r.period }}" inputmode="decimal" value="{{ x.pay|plain }}" placeholder="—"></td>{% endfor %}
       <td class="c first">{{ num(r.total) if r.total is not none else '' }}</td>
       <td class="c muted">{{ money(r.price) if r.price is not none else '' }}</td>
-      <td class="c"><b>{{ money(r.sum) if r.sum is not none else '' }}</b></td></tr>
+      <td class="c"><b>{{ money(r.sum) if r.sum is not none else '' }}</b></td>
+      <td class="c pay">{{ money(r.paid) if r.paid is not none else '' }}</td></tr>
   {% endfor %}</tbody>
 </table>
 <div class="row" style="padding:10px 12px"><span class="spacer"></span><button>{{ _("Сохранить") }}</button></div>
@@ -52,11 +74,16 @@
 
 <div class="card">
   <h2 style="margin-top:0">{{ _("Счётчики газа") }}</h2>
+  <p class="muted" style="margin-top:-6px">{{ _("Старт учёта: месяц, показание и баланс на начало этого месяца (+ переплата, − долг). Дальше баланс = стартовый − начислено (расход × цена) + оплачено.") }}</p>
+  <div class="gm head"><span>{{ _("Название") }}</span><span>{{ _("Лицевой счёт") }}</span><span>{{ _("Номер счётчика") }}</span><span>{{ _("Старт: месяц") }}</span><span>{{ _("Старт: показание") }}</span><span>{{ _("Старт: баланс, грн") }}</span><span>{{ _("Порядок") }}</span><span></span></div>
   {% for m in ms %}
   <form method="post" class="gm"><input type="hidden" name="action" value="meter"><input type="hidden" name="meter_id" value="{{ m.id }}">
     <input name="name" value="{{ m.name }}" placeholder="{{ _("Название") }}">
-    <input name="serial" value="{{ m.serial or '' }}" placeholder="{{ _("Номер счётчика") }}">
-    <input name="initial" inputmode="decimal" value="{{ m.initial|plain }}" placeholder="{{ _("Начальное показание") }}" title="{{ _("Начальное показание") }}">
+    <input name="account_no" value="{{ m.account_no or '' }}" placeholder="{{ _("Лицевой счёт") }}" title="{{ _("Лицевой счёт") }}">
+    <input name="serial" value="{{ m.serial or '' }}" placeholder="{{ _("Номер счётчика") }}" title="{{ _("Номер счётчика") }}">
+    <input type="month" name="start_period" value="{{ m.start_period or '' }}" placeholder="2026-12" title="{{ _("Старт: месяц") }}">
+    <input name="initial" inputmode="decimal" value="{{ m.initial|plain }}" placeholder="{{ _("показание") }}" title="{{ _("Старт: показание") }}">
+    <input name="start_balance" inputmode="decimal" value="{{ m.start_balance|plain }}" placeholder="{{ _("− долг / + переплата") }}" title="{{ _("Старт: баланс, грн") }}">
     <input name="sort" type="number" value="{{ m.sort }}" title="{{ _("Порядок") }}">
     <span class="row" style="gap:4px"><button class="sm ghost">✓</button>
       <button class="sm danger" name="delete" value="1" onclick="return confirm({{ _('Отключить счётчик? Показания останутся в базе.')|tojson }})">×</button></span>
@@ -64,8 +91,11 @@
   {% endfor %}
   <form method="post" class="gm"><input type="hidden" name="action" value="meter">
     <input name="name" placeholder="{{ _("Котёл, плита, баня…") }}" required>
+    <input name="account_no" placeholder="{{ _("Лицевой счёт") }}">
     <input name="serial" placeholder="{{ _("Номер счётчика") }}">
-    <input name="initial" inputmode="decimal" placeholder="{{ _("Начальное показание") }}">
+    <input type="month" name="start_period" value="{{ cur }}">
+    <input name="initial" inputmode="decimal" placeholder="{{ _("показание") }}">
+    <input name="start_balance" inputmode="decimal" placeholder="{{ _("− долг / + переплата") }}">
     <input name="sort" type="number" value="{{ (ms|length + 1) * 10 }}">
     <button class="sm">＋ {{ _("Добавить") }}</button>
   </form>
