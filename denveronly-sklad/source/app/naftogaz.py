@@ -409,8 +409,10 @@ class Cabinet:
 
     @staticmethod
     def _is_login(final, html):
+        # кабінет без сесії віддає на /home (200, без редиректу) сторінку «Увійти / Зареєструватися»
         return "/login" in urllib.parse.urlsplit(final).path or bool(
-            re.search(r'name="phone"[^>]*>\s*<[^>]*name="password"|Увійдіть в особистий кабінет', html, re.I))
+            re.search(r'name="phone"[^>]*>\s*<[^>]*name="password"|Увійдіть в особистий кабінет'
+                      r'|user-unauthenticated-form|class="[^"]*\bauth-view\b|Зареєстровані в особистому кабінеті', html, re.I))
 
     def account_list(self, html=None):
         """Рахунки кабінету з меню перемикача: [{"pa_id", "number", "active"}]."""
@@ -576,8 +578,18 @@ def discover(db):
     """Знайти рахунки кабінету за спільною cookie й додати відсутні; прив'язати до лічильника газу з тим самим
     особовим рахунком. -> (кількість знайдених, кількість доданих)."""
     cab = Cabinet(shared_cookie(), shared_url())
-    cab.check()
+    try:
+        cab.check()
+    except CookieExpired:
+        set_setting("naftogaz_cookie_expired", "1")
+        db.commit()
+        raise
     found = cab.account_list()
+    if not found:
+        html = cab.pages.get("home", "")
+        title = re.sub(r"\s+", " ", (re.search(r"<title>([^<]*)", html) or [None, ""])[1]).strip()
+        raise LoginError(f"кабінет відкрився, але меню особових рахунків не знайдено (HTTP {cab.status}, "
+                         f"сторінка «{title[:80]}», {len(html)} байт)")
     active = next((a for a in found if a["active"]), None)
     meters = {}
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='gas_meters'").fetchone():
