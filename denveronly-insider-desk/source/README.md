@@ -192,7 +192,9 @@ the whale (that is how quickly trades show up on Polymarket's public feed).
   switch to a fixed amount per buy, in Settings > CopyBot. Every buy in the list says how its size was worked
   out, and every buy that was not copied (too late, too small, sold by you) says why.
 * **Speed**: every 10 seconds (Settings > CopyBot) the bot asks Polymarket for the trades of all copied wallets at the
-  same moment, and all CopyBots act side by side: CopyBot 2 does not wait for CopyBot 1. Prices, the check whether a
+  same moment. Polymarket's network keeps the answer to each address for 5 minutes, so every question carries a
+  number of its own and gets the list as it is now (until 1.12.2 the bot was often handed a list minutes old, and
+  the same went for the prices of open bets). All CopyBots act side by side: CopyBot 2 does not wait for CopyBot 1. Prices, the check whether a
   whale left, the balance and Telegram messages are done beside the looking, never between two looks. A buy that
   Polymarket shows later than 2 minutes after it was made is not bought and is listed as "too late", with who was
   late: "Polymarket's feed listed it late" (the bot looked after the trade and it was not there yet) or "the bot's
