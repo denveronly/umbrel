@@ -25,6 +25,7 @@
     python naftogaz.py --fetch '<cookie>' [рік ...]      # жива перевірка cookie: зайти і зібрати
 """
 import http.cookiejar
+import html as htmlmod
 import json
 import re
 import urllib.error
@@ -417,6 +418,22 @@ class Cabinet:
     def account_list(self, html=None):
         """Рахунки кабінету з меню перемикача: [{"pa_id", "number", "active"}]."""
         html = html if html is not None else self.pages.get("home", "")
+        # сервер віддає список як JSON у пропсі Vue: <personal-accounts-dropdown personal_accounts="[…]"
+        # current_personal_account_id="…">; готове меню з посиланнями з'являється лише після JS у браузері
+        m = re.search(r'\spersonal_accounts="([^"]*)"', html)
+        if m:
+            try:
+                items = json.loads(htmlmod.unescape(m.group(1)))
+            except ValueError:
+                items = []
+            cur = re.search(r'\scurrent_personal_account_id="(\d+)"', html)
+            cur = cur.group(1) if cur else None
+            out = [{"pa_id": str(it["id"]), "number": str(it.get("personal_account_number") or "").strip(),
+                    "active": str(it["id"]) == cur}
+                   for it in items if isinstance(it, dict) and it.get("id")]
+            out = [a for a in out if a["number"]]
+            if out:
+                return out
         out = []
         for m in re.finditer(r'<a class="dropdown-item\s*(active)?\s*"\s+href="[^"]*change-active-account\?personal_account_id=(\d+)"'
                              r'[^>]*>\s*<div[^>]*>\s*<div>\s*(\d{5,})\s*</div>', html):

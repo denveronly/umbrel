@@ -4,7 +4,7 @@ name: Склады
 tagline: Аренда складов, показания счётчиков и ежемесячные акты
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/icon.png
 category: finance
-version: "1.75.2"
+version: "1.75.3"
 port: 60085
 description: >-
   Учёт складской базы: план территории со складами, арендаторы и договоры,
@@ -31,9 +31,8 @@ gallery:
   - https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/2.jpg
   - https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/3.jpg
 releaseNotes: >-
-  Нафтогаз: недійсна сесія тепер розпізнається (кабінет без входу віддає головну зі сторінкою «Увійти» без
-  переадресації) — замість «0 особових рахунків» програма пише, що cookie недійсна. Cookie можна вставляти
-  із заголовків запиту/відповіді Firefox; сесія підтримується живою (звернення кожні 20 хв).
+  Нафтогаз: особові рахунки кабінету тепер знаходяться — список береться з даних сторінки (компонент меню
+  рахунків), як його віддає сервер my.gas.ua. Недійсна сесія розпізнається; сесія підтримується живою.
 dependencies: []
 path: ""
 defaultUsername: ""
