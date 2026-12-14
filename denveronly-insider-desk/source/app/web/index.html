@@ -392,7 +392,7 @@ table.bets a { text-decoration: none; } table.bets a:hover { text-decoration: un
   .deep .pc { grid-template-columns: 1fr; } .actions { flex-wrap: wrap; }
   nav.tabs { margin-left: 0; flex: 1 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }   /* the tabs scroll sideways, the page does not */
   nav.tabs::-webkit-scrollbar { display: none; } nav.tabs button { flex: none; padding: 6px 9px; white-space: nowrap; }
-  .bar > .grow { display: none; } #open-wallet { white-space: nowrap; flex: none; padding: 6px 8px; } .bar .gear { flex: none; }
+  .bar > .grow, .copyhead > .grow { display: none; } #open-wallet { white-space: nowrap; flex: none; padding: 6px 8px; } .bar .gear { flex: none; }
   .brand small, .brand .name { display: none; }
   .bar { gap: 8px; padding: 0 10px; }
 }
@@ -558,6 +558,8 @@ async function api(path, opts = {}) {
   const init = { method: opts.method || "GET", headers: {} };
   if (init.method !== "GET") init.headers["X-Desk"] = "1";
   if (opts.body !== undefined) { init.headers["Content-Type"] = "application/json"; init.body = JSON.stringify(opts.body); }
+  // every CopyBot call is about the CopyBot whose tab is open, unless it names one itself
+  if (path.startsWith("/api/copy") && path !== "/api/copy/bots" && copyBot > 1 && !/[?&]bot=/.test(path)) path += (path.includes("?") ? "&" : "?") + "bot=" + copyBot;
   const r = await fetch(path, init);
   if (r.status === 401 && path !== "/api/logout") {  // signed out (or the session ran out): back to the login page
     location.href = "/login?next=" + encodeURIComponent(location.pathname + location.search);
@@ -593,8 +595,9 @@ let view = "signals";
 function show(v) {
   view = v;
   for (const b of document.querySelectorAll("nav.tabs button")) {
-    b.setAttribute("aria-selected", String(b.dataset.view === v));
-    if (b.dataset.view === v && b.scrollIntoView) b.scrollIntoView({ block: "nearest", inline: "nearest" });   // phone: the tabs scroll sideways
+    const on = b.dataset.view === v && (v !== "copy" || +(b.dataset.bot || 1) === copyBot);   // one tab per CopyBot
+    b.setAttribute("aria-selected", String(on));
+    if (on && b.scrollIntoView) b.scrollIntoView({ block: "nearest", inline: "nearest" });   // phone: the tabs scroll sideways
   }
   for (const name of ["signals", "liked", "poly", "copy", "system"]) $("view-" + name).hidden = name !== v;
   if (v === "liked") loadLiked();
@@ -603,7 +606,7 @@ function show(v) {
   if (v === "system") { loadOverview(); loadLog(); }
   history.replaceState(null, "", v === "signals" ? location.pathname : "#" + v);
 }
-for (const b of document.querySelectorAll("nav.tabs button")) b.addEventListener("click", () => show(b.dataset.view));
+for (const b of document.querySelectorAll("nav.tabs button")) b.addEventListener("click", () => (b.dataset.view === "copy" ? selectBot(1) : show(b.dataset.view)));
 
 // --- overview: header pulse, setup line, system page ---------------------------------------
 const REASONS = {
@@ -1019,20 +1022,26 @@ function renderLiked(d) {
 const COPY_STATUS = { filled: ["ok", "Copied"], dry: ["warn", "Dry run"], failed: ["bad", "Failed"], skipped: ["", "Skipped"] };
 let copyTest = null;
 function renderCopy(d) {
-  $("copydot").className = "dot " + (d.enabled ? (d.mode === "live" ? "bad" : "warn") : "");
-  $("copydot").title = d.enabled ? (d.mode === "live" ? "Copying with real money" : "Copying in dry run") : "CopyBot is off";
+  const me = d.label || "CopyBot", more = (d.bots || []).length > 1;
   const sizing = d.sizing === "fixed" ? `${money(d.fixed_usd)} per buy` : `${d.pct}% of all the whale has in an outcome, rounded up to whole dollars` + (d.ingame_bonus ? ", up to $3 more when it keeps buying in-game" : "");
   $("copy-head").replaceChildren(
     h("span", { class: "big" }, d.enabled ? (d.mode === "live" ? h("span", { class: "live" }, "● LIVE: copying with real money") : "● Dry run: simulating, no money moves")
-      : "CopyBot is off"),
-    h("span", { class: "muted", style: "font-size:12px" }, sizing + ` · at most ${money(d.max_bet)} a bet, ${money(d.daily_cap)} a day`),
+      : me + " is off"),
+    h("span", { class: "muted", style: "font-size:12px" }, (more && d.enabled ? me + " · " : "") + sizing + ` · at most ${money(d.max_bet)} a bet, ${money(d.daily_cap)} a day`
+      + (d.bot > 1 ? (d.own_account ? " · its own Polymarket account" : " · trades from CopyBot 1's Polymarket account") : "")),
     h("span", { class: "grow" }),
+    (d.bots || []).length < 3 ? h("button", { type: "button", class: "ghost", title: "One more CopyBot with a tab of its own: other wallets, its own settings, balance and graph. It starts switched off, in dry run.",
+      onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        try { await api("/api/settings", { method: "PUT", body: { copy_bots: d.bots.length + 1 } }); setBots((await api("/api/copy/bots")).bots); selectBot(d.bots.length + 1); }
+        catch (err) { e.currentTarget.textContent = "Could not add: " + err.message; }
+      } }, "＋ Add a CopyBot") : "",
     h("button", { type: "button", onclick: testCopy, title: "Asks Polymarket whether this Umbrel may trade, signs in with your key and reads your cash" }, "Test connection"),
-    h("button", { type: "button", onclick: () => openSettings("CopyBot") }, "CopyBot settings"),
+    h("button", { type: "button", onclick: () => openSettings(botLabel()) }, me + " settings"),
     d.enabled ? h("button", { type: "button", class: "kill", onclick: async (e) => {
       e.currentTarget.disabled = true;
       try { await api("/api/copy/stop", { method: "POST" }); } finally { loadCopy(); }
-    } }, "⛔ Stop all copying") : "",
+    } }, more ? "⛔ Stop " + me : "⛔ Stop all copying") : "",
     copyTest ? h("div", { style: "flex-basis:100%;font-size:13px", class: copyTest.ok ? "" : "down" }, copyTestText(copyTest)) : "");
   const today = d.trades.filter((t) => t.ts >= Date.now() / 1000 - 86400);
   const p = d.portfolio, dry = d.mode === "dry";
@@ -1093,7 +1102,7 @@ function renderCopy(d) {
     "Removed, but still watched for sells until the positions copied from them are closed: "
     + d.unwinding.map((w) => `${w.name} (${w.open} position${w.open === 1 ? "" : "s"})`).join(", ") + "."));
   if (!d.enabled && d.wallets.length) $("copy-wallets").prepend(h("p", { style: "margin:0 0 8px;font-size:12px;color:var(--warning)" },
-    "CopyBot is off, so these wallets are not being copied yet. Turn it on in ", h("a", { href: "#", onclick: (e) => { e.preventDefault(); openSettings("CopyBot"); } }, "CopyBot settings"), "."));
+    botLabel() + " is off, so these wallets are not being copied yet. Turn it on in ", h("a", { href: "#", onclick: (e) => { e.preventDefault(); openSettings(botLabel()); } }, botLabel() + " settings"), "."));
   const pt = d.portfolio.checked_ts;
   if (!$("copy-refresh").disabled) {
     $("copy-held-sub").textContent = d.refresh_error ? "Polymarket did not answer, prices are from " + ago(pt) : d.held.length ? (pt ? "prices " + ago(pt) : "no prices yet") : "";
@@ -1273,7 +1282,7 @@ function renderDryRow(d) {
   });
   row.replaceChildren("Dry-run starting balance $", inp,
     h("button", { type: "button", onclick: async () => {
-      try { await api("/api/settings", { method: "PUT", body: { copy_dry_balance: inp.value } }); msg.textContent = "Saved."; inp.blur(); row.replaceChildren(); loadCopy(); }
+      try { await api("/api/settings", { method: "PUT", body: { [botKey("copy_dry_balance")]: inp.value } }); msg.textContent = "Saved."; inp.blur(); row.replaceChildren(); loadCopy(); }
       catch (e) { msg.textContent = e.message; msg.className = "down"; }
     } }, "Save"), reset, msg);
 }
@@ -1405,34 +1414,91 @@ async function testCopy(e) {
   b.disabled = false; loadCopy();
 }
 let copyState = null;
-const isCopied = (w) => !!copyState && copyState.wallets.some((x) => x.wallet === String(w).toLowerCase());
-async function loadCopy() {
-  try { copyState = await api("/api/copy"); renderCopy(copyState); if (poly && view === "poly") renderPoly();
-    for (const b of document.querySelectorAll("[data-copybtn]")) if (!b.disabled) b.repaint(); } catch (e) { /* retried */ }
+// Up to three CopyBots, each with a tab of its own. copyBot = the one whose tab is open; copyBots = all of them in short.
+let copyBot = 1, copyBots = [{ bot: 1, label: "CopyBot", enabled: false, live: false, wallets: [] }];
+const botLabel = (n = copyBot) => (n === 1 ? "CopyBot" : "CopyBot " + n);
+const botKey = (k, n = copyBot) => (n === 1 ? k : k.replace(/^(copy|polymarket)_/, `$1${n}_`));   // CopyBot 2's settings: copy2_…, polymarket2_…
+const copiedBy = (w) => copyBots.filter((b) => b.wallets.some((x) => x.wallet === String(w).toLowerCase())).map((b) => b.bot);
+const isCopied = (w) => copiedBy(w).length > 0;
+function setBots(list) {
+  // a tab for every CopyBot after the first, and the dot on each: off, dry run or live
+  if (!Array.isArray(list) || !list.length) return;
+  copyBots = list;
+  const nav = document.querySelector("nav.tabs");
+  for (const b of [...nav.querySelectorAll("button[data-bot]")]) if (!list.some((x) => x.bot === +b.dataset.bot)) b.remove();
+  let after = nav.querySelector('button[data-view="copy"]:not([data-bot])');
+  for (const x of list) {
+    let b = x.bot === 1 ? after : nav.querySelector(`button[data-bot="${x.bot}"]`);
+    if (!b) {
+      b = h("button", { role: "tab", "data-view": "copy", "data-bot": String(x.bot), "aria-selected": "false", onclick: () => selectBot(x.bot) },
+        x.label + " ", h("span", { class: "dot", id: "copydot" + x.bot }));
+      after.after(b);
+    }
+    after = b;
+    const dot = $(x.bot === 1 ? "copydot" : "copydot" + x.bot);
+    dot.className = "dot " + (x.enabled ? (x.live ? "bad" : "warn") : "");
+    dot.title = x.enabled ? (x.live ? "Copying with real money" : "Copying in dry run") : x.label + " is off";
+  }
+  if (!list.some((x) => x.bot === copyBot)) selectBot(1);   // the open CopyBot no longer exists
+  for (const b of document.querySelectorAll("[data-copybtn]")) b.repaint();
 }
-async function addCopy(wallet, name) {
-  copyState = { ...(copyState || { wallets: [] }), ...(await api("/api/copy/wallets", { method: "POST", body: { wallet, name } })) };
+function selectBot(n) {
+  if (n !== copyBot) {   // another CopyBot: nothing of the previous one may stay on the screen
+    copyBot = n; copyState = null; copyTest = null;
+    for (const x of [copyOpen, copyDetails, heldOpen, heldDetails, walletOpen, walletAll]) x.clear();
+    for (const id of ["copy-head", "copy-kpis", "copy-dry", "copy-eq", "copy-trades", "copy-wallets", "copy-held", "copy-sold"]) $(id).replaceChildren();
+    $("copy-head").append(h("span", { class: "muted" }, "Loading " + botLabel(n) + "…"));
+  }
+  show("copy");
+}
+async function loadCopy() {
+  const n = copyBot;
+  try {
+    const d = await api("/api/copy");
+    if (n !== copyBot) return;   // the person moved to another CopyBot while this was on its way
+    copyState = d; setBots(d.bots); renderCopy(d); if (poly && view === "poly") renderPoly();
+  } catch (e) { /* retried */ }
+}
+// n: which CopyBot (the open one when left out)
+async function addCopy(wallet, name, n = copyBot) {
+  setBots((await api("/api/copy/wallets?bot=" + n, { method: "POST", body: { wallet, name } })).bots);
   await loadCopy();
 }
-async function removeCopy(wallet) { await api("/api/copy/wallets/" + wallet, { method: "DELETE" }); await loadCopy(); }
+async function removeCopy(wallet, n = copyBot) { setBots((await api("/api/copy/wallets/" + wallet + "?bot=" + n, { method: "DELETE" })).bots); await loadCopy(); }
 function copyButton(wallet, name) {
-  // Shows whether CopyBot already copies this wallet; one click adds or removes it.
-  const b = h("button", { type: "button", style: "font-size:13px" });
-  const paint = () => {
-    const on = isCopied(wallet);
-    b.textContent = on ? "✓ In CopyBot · remove" : "⧉ Copy this wallet";
-    b.title = on ? "CopyBot copies this wallet's new buys and sells. Click to stop copying it."
-      : "Add to CopyBot: its new buys and sells get copied (dry run until you switch to live, and only once CopyBot is on)";
-    b.setAttribute("aria-pressed", String(on));
+  // Shows whether a CopyBot already copies this wallet; one click adds or removes it. With more than one CopyBot it asks which.
+  const wrap = h("span", { style: "display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap" });
+  let asking = false, failed = "";
+  const flip = async (n, btn) => {
+    btn.disabled = true; failed = "";
+    try { if (copiedBy(wallet).includes(n)) await removeCopy(wallet, n); else await addCopy(wallet, name, n); asking = false; }
+    catch (err) { failed = "Could not change " + botLabel(n) + ": " + err.message; }
+    paint();
   };
-  b.addEventListener("click", async () => {
-    b.disabled = true;
-    try { if (isCopied(wallet)) await removeCopy(wallet); else await addCopy(wallet, name); paint(); }
-    catch (err) { b.textContent = "Could not add: " + err.message; }
-    b.disabled = false;
-  });
-  paint(); b.dataset.copybtn = "1"; b.repaint = paint;
-  return b;
+  const paint = () => {
+    const by = copiedBy(wallet), many = copyBots.length > 1, kids = [];
+    if (!many) {
+      const on = by.includes(1);
+      kids.push(h("button", { type: "button", style: "font-size:13px", "aria-pressed": String(on), onclick: (e) => flip(1, e.currentTarget),
+        title: on ? "CopyBot copies this wallet's new buys and sells. Click to stop copying it."
+          : "Add to CopyBot: its new buys and sells get copied (dry run until you switch to live, and only once CopyBot is on)" },
+        on ? "✓ In CopyBot · remove" : "⧉ Copy this wallet"));
+    } else if (!asking) {
+      kids.push(h("button", { type: "button", style: "font-size:13px", "aria-expanded": "false", onclick: () => { asking = true; paint(); },
+        title: "Choose which CopyBot copies this wallet's new buys and sells" },
+        by.length ? "✓ In " + by.map((n) => botLabel(n)).join(", ") + " · change" : "⧉ Copy this wallet"));
+    } else {
+      kids.push(h("span", { class: "muted", style: "font-size:13px" }, "Which CopyBot?"),
+        ...copyBots.map((x) => h("button", { type: "button", style: "font-size:13px", "aria-pressed": String(by.includes(x.bot)), onclick: (e) => flip(x.bot, e.currentTarget),
+          title: by.includes(x.bot) ? x.label + " copies this wallet. Click to stop." : "Copy this wallet with " + x.label + (x.enabled ? "" : " (it is off now)") },
+          by.includes(x.bot) ? "✓ " + x.label + " · remove" : x.label)),
+        h("button", { type: "button", class: "ghost", style: "font-size:13px", onclick: () => { asking = false; paint(); } }, "Done"));
+    }
+    if (failed) kids.push(h("span", { class: "down", style: "font-size:12px" }, failed));
+    wrap.replaceChildren(...kids);
+  };
+  paint(); wrap.dataset.copybtn = "1"; wrap.repaint = paint;
+  return wrap;
 }
 
 // --- login (Settings > Login) -------------------------------------------------------
@@ -1479,11 +1545,13 @@ async function openSettings(only) {
   only = typeof only === "string" ? only : "";
   settingsMeta = await api("/api/settings");
   const groups = {};
-  for (const s of settingsMeta) if (!only || s.group === only) (groups[s.group] ||= []).push(s);
+  const nBots = (settingsMeta.find((s) => s.key === "copy_bots") || {}).value || 1;
+  const spare = (g) => { const m = /^CopyBot (\d)$/.exec(g); return !!m && +m[1] > nBots; };   // settings of a CopyBot that does not exist yet
+  for (const s of settingsMeta) if (only ? s.group === only : !spare(s.group)) (groups[s.group] ||= []).push(s);
   $("settings-title").textContent = only ? only + " settings" : "Settings";
   $("settings-all").hidden = !only;
   for (const id of ["test-claude", "test-digest"]) $(id).hidden = !!only;
-  $("test-copy").hidden = only !== "CopyBot";
+  $("test-copy").hidden = !/^CopyBot/.test(only);   // tests the account of the CopyBot whose settings these are
   $("settings-body").replaceChildren(...Object.entries(groups).map(([name, list]) =>
     h("fieldset", {}, h("legend", {}, name), list.map((s) => {
       const id = "set-" + s.key;
@@ -1522,8 +1590,11 @@ async function saveSettings() {
     else if (String(el.value) !== String(s.value)) body[s.key] = el.value;
   }
   if (!Object.keys(body).length) { say("Nothing changed."); return true; }
-  if (body.copy_mode === "live" && !confirm("Switch CopyBot to LIVE? From now on copied trades spend real money from your Polymarket account, "
-    + "within your per-bet and daily limits.")) { delete body.copy_mode; $("set-copy_mode").value = "dry_run"; }
+  for (const n of [1, 2, 3]) {
+    const k = botKey("copy_mode", n);
+    if (body[k] === "live" && !confirm("Switch " + botLabel(n) + " to LIVE? From now on its copied trades spend real money from your Polymarket account, "
+      + "within its per-bet and daily limits.")) { delete body[k]; $("set-" + k).value = "dry_run"; }
+  }
   if (!Object.keys(body).length) return true;
   await api("/api/settings", { method: "PUT", body });
   if ("ui" in body) { location.reload(); return true; }  // the other design is served on the next load
@@ -1746,7 +1817,8 @@ function renderPoly() {
       const r = w.resolved, l = w.last_30d, c = w.copy_30d;
       return h("tr", { onclick: () => openWallet(w.wallet), title: w.wallet },
         h("td", { class: "wn" }, (w.followed ? "🐋 " : "") + (w.name || short(w.wallet)),
-          isCopied(w.wallet) ? h("span", { class: "pill", style: "margin-left:6px;font-size:11px", title: "CopyBot copies this wallet" }, "⧉ CopyBot") : null),
+          isCopied(w.wallet) ? h("span", { class: "pill", style: "margin-left:6px;font-size:11px", title: copiedBy(w.wallet).map((n) => botLabel(n)).join(" and ") + " copies this wallet" },
+            "⧉ " + copiedBy(w.wallet).map((n) => botLabel(n)).join(", ")) : null),
         h("td", { class: "r muted" }, w.followed ? "#" + w.followed.rank : "–"),
         h("td", { class: "muted" }, w.main_kind || "–"),
         h("td", { class: "r" }, fmt(r.n)),
@@ -1779,11 +1851,12 @@ $("kinds").replaceChildren(...KINDS.map(([k, label]) => h("button", { type: "but
 for (const [id, key] of [["f-line", "line"], ["f-liked", "liked"], ["f-noise", "noise"]]) {
   $(id).addEventListener("click", () => { filt[key] = !filt[key]; filt.limit = 60; $(id).setAttribute("aria-pressed", String(filt[key])); loadSignals(); });
 }
-$("open-settings").addEventListener("click", () => openSettings(view === "copy" ? "CopyBot" : ""));
+$("open-settings").addEventListener("click", () => openSettings(view === "copy" ? botLabel() : ""));
 $("settings-all").addEventListener("click", () => openSettings(""));
 action($("test-copy"), async () => {
   copyTest = await api("/api/copy/test", { method: "POST" }); loadCopy();
-  if (copyTest.wallet && $("set-polymarket_wallet")) { $("set-polymarket_wallet").value = copyTest.wallet; settingsMeta = await api("/api/settings"); }
+  const wk = "set-" + (copyTest.own_account === false ? "polymarket_wallet" : botKey("polymarket_wallet"));
+  if (copyTest.wallet && $(wk)) { $(wk).value = copyTest.wallet; settingsMeta = await api("/api/settings"); }
   return copyTestText(copyTest); }, () => "Asking Polymarket and signing in…");
 $("setup-open").addEventListener("click", openSettings);
 for (const id of ["save", "save-top"]) $(id).addEventListener("click", async () => { try { await saveSettings(); } catch (e) { say("Not saved: " + e.message, "err"); } });

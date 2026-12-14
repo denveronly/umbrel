@@ -676,7 +676,10 @@ let settingsMeta = [];
 async function openSettings() {
   settingsMeta = await api("/api/settings");
   const groups = {};
-  for (const s of settingsMeta) (groups[s.group] ||= []).push(s);
+  // CopyBot 2 and 3 exist only once "Number of CopyBots" says so (their tabs are in the new design)
+  const nBots = (settingsMeta.find((s) => s.key === "copy_bots") || {}).value || 1;
+  const spare = (g) => { const m = /^CopyBot (\d)$/.exec(g); return !!m && +m[1] > nBots; };
+  for (const s of settingsMeta) if (!spare(s.group)) (groups[s.group] ||= []).push(s);
   $("settings-body").replaceChildren(...Object.entries(groups).map(([name, items]) =>
     h("fieldset", {}, h("legend", {}, name), items.map((s) => {
       const id = "set-" + s.key;
@@ -698,13 +701,16 @@ async function saveSettings() {
   const body = {};
   for (const s of settingsMeta) {
     const el = $("set-" + s.key);
+    if (!el) continue;   // not shown
     if (s.kind === "bool") { if (el.checked !== s.value) body[s.key] = el.checked; }
     else if (s.kind === "secret") { if (el.value.trim()) body[s.key] = el.value.trim(); }
     else if (String(el.value) !== String(s.value)) body[s.key] = el.value;
   }
   if (!Object.keys(body).length) { $("msg").textContent = "Nothing changed."; return true; }
-  if (body.copy_mode === "live" && !confirm("Switch CopyBot to LIVE? From now on copied trades spend real money from your Polymarket account, "
-    + "within your per-bet and daily limits.")) { delete body.copy_mode; $("set-copy_mode").value = "dry_run"; }
+  for (const [k, who] of [["copy_mode", "CopyBot"], ["copy2_mode", "CopyBot 2"], ["copy3_mode", "CopyBot 3"]]) {
+    if (body[k] === "live" && !confirm("Switch " + who + " to LIVE? From now on its copied trades spend real money from your Polymarket account, "
+      + "within its per-bet and daily limits.")) { delete body[k]; $("set-" + k).value = "dry_run"; }
+  }
   if (!Object.keys(body).length) return true;
   await api("/api/settings", { method: "PUT", body });
   if ("ui" in body) { location.reload(); return true; }  // the other design is served on the next load

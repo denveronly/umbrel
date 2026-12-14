@@ -146,6 +146,11 @@ CREATE TABLE IF NOT EXISTS copy_blocked (condition_id TEXT PRIMARY KEY, title TE
 CREATE TABLE IF NOT EXISTS copy_block (
   token_id TEXT PRIMARY KEY, condition_id TEXT, title TEXT, outcome TEXT, ts INTEGER NOT NULL
 );
+-- Since 1.12.0 there can be more than one CopyBot: the list is kept per bot (copy_block's rows move here at start).
+CREATE TABLE IF NOT EXISTS copy_blocks (
+  bot INTEGER NOT NULL, token_id TEXT NOT NULL, condition_id TEXT, title TEXT, outcome TEXT, ts INTEGER NOT NULL,
+  PRIMARY KEY (bot, token_id)
+);
 CREATE TABLE IF NOT EXISTS copy_equity (
   id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, mode TEXT NOT NULL,
   equity REAL NOT NULL, cash REAL, positions REAL NOT NULL, pnl REAL NOT NULL
@@ -209,6 +214,9 @@ def _migrate(c: sqlite3.Connection) -> None:
                       (r["token_id"], b["condition_id"], b["title"], r["outcome"], b["ts"]))
         if sold:
             c.execute("DELETE FROM copy_blocked WHERE condition_id=?", (b["condition_id"],))
+    c.execute("INSERT OR IGNORE INTO copy_blocks(bot,token_id,condition_id,title,outcome,ts) "
+              "SELECT 1, token_id, condition_id, title, outcome, ts FROM copy_block")
+    c.execute("DELETE FROM copy_block")
 
 
 def conn() -> sqlite3.Connection:

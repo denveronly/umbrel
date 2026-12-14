@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -122,6 +122,10 @@ FIELDS: list[Field] = [
     Field("copy_enabled", False, "bool", "CopyBot on", "CopyBot",
           "Copies every new buy and sell of the wallets below with your own money (or pretends to, in dry run). "
           "Off by default. Stop all copying on the CopyBot tab switches this off at once."),
+    Field("copy_bots", 1, "int", "Number of CopyBots", "CopyBot",
+          "1 to 3. Every extra CopyBot gets its own tab, wallets, settings, balance and graph, and trades from a Polymarket "
+          "account of its own or from this one's. New ones start switched off and in dry run. Lowering the number stops "
+          "the extra ones; their trades are kept and come back when you raise it again.", lo=1, hi=3),
     Field("copy_mode", "dry_run", "choice", "Mode", "CopyBot",
           "dry_run: nothing is sent to Polymarket; trades are simulated at the whale's price so you can see what "
           "would happen. live: real orders with real money from your Polymarket account.",
@@ -243,6 +247,26 @@ FIELDS: list[Field] = [
           "Not needed for the free plan."),
 ]
 
+
+def _more_copybots() -> list[Field]:
+    """CopyBot 2 and 3 have every CopyBot setting again under their own names (copy_pct -> copy2_pct), in their own
+    group. Only how often to look and the number of bots are shared. A blank private key = CopyBot 1's account."""
+    out = []
+    for n in (2, 3):
+        for f in FIELDS:
+            if f.group != "CopyBot" or f.key in ("copy_bots", "copy_interval_s", "copy_price_interval_s"):
+                continue
+            head, _, tail = f.key.partition("_")
+            text = f.help.replace("Settings > CopyBot", f"Settings > CopyBot {n}")
+            if f.key == "polymarket_private_key":
+                text = (f"Leave blank and CopyBot {n} trades from CopyBot 1's Polymarket account (the three fields below are then "
+                        f"not used). Fill it in to give CopyBot {n} an account of its own. " + text)
+            out.append(replace(f, key=f"{head}{n}_{tail}", group=f"CopyBot {n}", help=text,
+                               label=f.label.replace("CopyBot on", f"CopyBot {n} on")))
+    return out
+
+
+FIELDS += _more_copybots()
 BY_KEY: dict[str, Field] = {f.key: f for f in FIELDS}
 
 
@@ -313,13 +337,14 @@ def _coerce(f: Field, raw: Any) -> Any:
             return clean_telegram_token(raw)
         if f.key == "telegram_chat_id":
             return clean_telegram_chat(raw)
-        if f.key in ("polymarket_private_key", "polymarket_wallet", "copy_wallets", "polymarket_relayer_key",
-                     "polymarket_relayer_address"):
+        base = re.sub(r"^(copy|polymarket)[2-9]_", r"\1_", f.key)   # CopyBot 2 and 3 have the same settings under their own names
+        if base in ("polymarket_private_key", "polymarket_wallet", "copy_wallets", "polymarket_relayer_key",
+                    "polymarket_relayer_address"):
             from . import copytrade
             return {"polymarket_private_key": copytrade.clean_key, "polymarket_wallet": copytrade.clean_address,
                     "polymarket_relayer_key": copytrade.clean_relayer_key,
                     "polymarket_relayer_address": copytrade.clean_address,
-                    "copy_wallets": copytrade.clean_follow}[f.key](raw)
+                    "copy_wallets": copytrade.clean_follow}[base](raw)
         v = str(raw).strip()
         if f.kind == "choice" and v not in f.choices:
             raise ValueError(f"{f.key}: must be one of {', '.join(f.choices)}")

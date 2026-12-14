@@ -19,11 +19,14 @@ def trade(i, side="BUY", usd=170000.0, price=0.5, ts=None, tok=TOK, title="Count
 
 class Feed:
     def __init__(self):
-        self.trades, self.left, self.pos = [], None, None
+        self.trades, self.left, self.pos, self.asked, self.down = [], None, None, [], set()
 
     async def __call__(self, v2, v1, params, v1_params=None):
         if "trades" in v2:
             who = str(params.get("user", "")).lower()
+            self.asked.append(who)
+            if who in self.down:
+                raise RuntimeError("feed down")
             return [t for t in self.trades if not who or t["proxyWallet"].lower() == who]
         if self.pos is not None:   # what Polymarket lists as the wallet's positions (shares and average price)
             return [{"asset": k, "size": sh, "avgPrice": avg} for k, (sh, avg) in self.pos.items()]
@@ -1065,7 +1068,7 @@ def test_old_market_blocks_move_to_the_outcome_that_was_sold(setup):
     run()
     price(TOK, 0.6)
     asyncio.run(copytrade.manual_sell(TOK))
-    db.run("DELETE FROM copy_block")                                     # as 1.11.3 left it: the market is blocked
+    db.run("DELETE FROM copy_blocks")                                     # as 1.11.3 left it: the market is blocked
     db.run("INSERT INTO copy_blocked(condition_id,title,ts) VALUES('0xc1','NAVI vs FURIA',1)")
     db.run("INSERT INTO copy_blocked(condition_id,title,ts) VALUES('0xother','No sale on record',2)")
     db._migrate(db.conn())
@@ -1106,10 +1109,11 @@ def test_a_position_list_one_fill_behind_does_not_shrink_the_bet(setup):
 
 def test_double_dollar_rule_adds_a_dollar_past_4_6_and_8_in_game_buys(setup):
     feed, fake, _ = setup
-    start = db.now() - 3600
+    minute = db.now() // 60 * 60 - 720          # every buy sits in a minute of its own, whatever second the test runs at
+    start = minute - 3600
     db.run("INSERT INTO market_times(condition_id,start_ts,start_kind,end_ts,checked_ts) VALUES('0xc1',?,?,?,?)",
            (start, "game", db.now() + 7200, db.now()))
-    config.set_many({"copy_ingame_bonus": True})
+    config.set_many({"copy_ingame_bonus": True, "copy_max_age_s": 3600})
     run()
     feed.pos = {TOK: (100_000, 0.5)}                                     # the whale has $50K in it all along: $5 at 0.01%
     feed.trades = [trade(0, usd=20_000, ts=start - 600)]                 # bought before the game: does not count
@@ -1118,11 +1122,8 @@ def test_double_dollar_rule_adds_a_dollar_past_4_6_and_8_in_game_buys(setup):
         db.mark_seen("copy", copytrade.norm(t, W)["uid"])
     expect = {4: 5, 5: 6, 6: 6, 7: 7, 8: 7, 9: 8, 10: 8}                 # in-game buys so far -> dollars in the bet
     for n in range(4, 11):
-        feed.trades.append(trade(n, usd=300, ts=db.now() - 5 + n))
-        feed.trades.append(trade(100 + n, usd=200, ts=db.now() - 5 + n)) # a second fill of the same order is not another buy
-        for t in feed.trades[:-2]:                                       # keep the earlier buys in different minutes
-            if t["timestamp"] > start + 600:
-                t["timestamp"] -= 60
+        feed.trades.append(trade(n, usd=300, ts=minute + 60 * n + 5))
+        feed.trades.append(trade(100 + n, usd=200, ts=minute + 60 * n + 8))   # a second fill of the same order is not another buy
         run()
         assert spent() == expect[n], (n, spent(), last_row()["reason"])
     assert "plus $3 for its 9 in-game buys" in db.one("SELECT reason FROM copy_trades WHERE status='dry' ORDER BY id DESC")["reason"]
@@ -1147,3 +1148,149 @@ def test_double_dollar_rule_is_off_unless_ticked_and_needs_a_game(setup):
     feed.trades.append(trade(11, usd=300, ts=db.now() - 2))
     run()
     assert spent() == 6 and "plus $3 for its 1" in last_row()["reason"] and "in-game buys, capped at $6 a bet" in last_row()["reason"]   # the per-bet cap holds
+
+
+# --- 1.12.0: more than one CopyBot ----------------------------------------------------------------------------
+
+W2 = "0x" + "cd" * 20
+
+
+def second_bot(**more):
+    config.set_many({"copy_bots": 2, "copy2_enabled": True, "copy2_wallets": f"Furia={W2}", "copy2_dry_balance": 500, **more})
+
+
+def test_a_new_copybot_is_off_in_dry_run_and_has_every_setting_again():
+    assert copytrade.bots() == [1] and config.get("copy2_enabled") is False and config.get("copy3_mode") == "dry_run"
+    groups = {f["group"] for f in config.public()}
+    assert {"CopyBot", "CopyBot 2", "CopyBot 3"} <= groups
+    ours = {f["key"] for f in config.public() if f["group"] == "CopyBot"} - {"copy_bots", "copy_interval_s", "copy_price_interval_s"}
+    twos = {f["key"] for f in config.public() if f["group"] == "CopyBot 2"}
+    assert twos == {copytrade.numbered(k, 2) for k in ours} and "copy2_pct" in twos and "polymarket2_private_key" in twos
+    with pytest.raises(ValueError, match="Relayer API key"):
+        config.set_many({"polymarket3_private_key": "01a2706b-4c80-7c0a-b67a-8d0000016194"})
+    with pytest.raises(ValueError):
+        config.set_many({"copy_bots": 4})
+
+
+def test_each_copybot_keeps_its_own_wallets_sizes_and_books(setup):
+    feed, fake, sent = setup
+    second_bot(copy2_pct=0.1)
+    run()
+    feed.trades = [trade(1, usd=170_000), {**trade(2, usd=50_000, tok="555"), "proxyWallet": W2}]
+    note = run()
+    assert note.startswith("CopyBot: dry · 1 wallet(s) · 1 new trade(s)") and " | CopyBot 2: dry · 1 wallet(s) · 1 new trade(s)" in note
+    one = copytrade.view()
+    with copytrade.use(2):
+        two = copytrade.view()
+        assert copytrade.mode() == "dry:2" and copytrade.held_shares("555") == 100 and copytrade.held_shares(TOK) == 0
+    assert (one["label"], [t["token_id"] for t in one["trades"]], one["portfolio"]["cash"]) == ("CopyBot", [TOK], 100000 - 17)
+    assert (two["label"], [t["token_id"] for t in two["trades"]], two["portfolio"]["cash"]) == ("CopyBot 2", ["555"], 450)   # 0.1% of $50K
+    assert two["mode"] == "dry" and two["trades"][0]["mode"] == "dry" and len(two["history"]) >= 1
+    assert copytrade.held_shares(TOK) == 34 and copytrade.held_shares("555") == 0
+    assert any("CopyBot 2 dry run: would copy" in x for x in sent) and any("🧪 CopyBot dry run: would copy" in x for x in sent)
+    assert [b["label"] for b in one["bots"]] == ["CopyBot", "CopyBot 2"] and one["bots"][1]["wallets"][0]["wallet"] == W2
+
+
+def test_two_copybots_on_one_wallet_both_copy_and_ask_polymarket_once(setup):
+    feed, fake, _ = setup
+    second_bot(copy2_wallets=f"Navi={W}", copy2_sizing="fixed", copy2_fixed_usd=3)
+    run()
+    feed.asked.clear()
+    feed.trades = [trade(1, usd=170_000)]
+    run()
+    assert [c[2] for c in fake.calls] == [17, 3] and feed.asked.count(W) == 1
+    feed.trades.append(trade(2, side="SELL", usd=85_000))                # the wallet sells: each bot sells its own shares
+    run()
+    with copytrade.use(2):
+        assert copytrade.held_shares(TOK) == 0 and copytrade.portfolio()["bets"] == 1
+    assert copytrade.held_shares(TOK) == 0 and [c[0] for c in fake.calls] == ["BUY", "BUY", "SELL", "SELL"]
+
+
+def test_a_copybot_that_is_off_or_not_counted_does_not_trade(setup):
+    feed, fake, _ = setup
+    second_bot(copy2_enabled=False)
+    run()
+    feed.trades = [{**trade(1, tok="555"), "proxyWallet": W2}]
+    assert "CopyBot 2" not in run() and fake.calls == []
+    config.set_many({"copy2_enabled": True, "copy_bots": 1})             # switched on, but the number of CopyBots says one
+    assert "CopyBot 2" not in run() and fake.calls == [] and not copytrade.any_enabled() is False
+    config.set_many({"copy_enabled": False})
+    assert copytrade.any_enabled() is False
+    config.set_many({"copy_bots": 2})
+    assert copytrade.any_enabled() is True and run().startswith("CopyBot 2: ")
+
+
+def test_one_copybot_failing_does_not_stop_the_other(setup):
+    feed, fake, _ = setup
+    second_bot()
+    run()
+    feed.down = {W}                                                      # CopyBot 1's only wallet cannot be read
+    feed.trades = [{**trade(1, tok="555"), "proxyWallet": W2}]
+    note = run()
+    assert "CopyBot: RuntimeError" in note and "CopyBot 2: dry · 1 wallet(s) · 1 new trade(s)" in note and len(fake.calls) == 1
+    feed.down = {W, W2}
+    with pytest.raises(RuntimeError):                                    # nothing worked: the desk shows the error as before
+        run()
+
+
+def test_sell_by_hand_and_start_over_touch_one_copybot_only(setup):
+    feed, fake, _ = setup
+    second_bot(copy2_wallets=f"Navi={W}")
+    run()
+    feed.trades = [trade(1, usd=200_000)]
+    run()
+    price(TOK, 0.6)
+    with copytrade.use(2):
+        asyncio.run(copytrade.manual_sell(TOK))
+        assert copytrade.is_blocked(TOK) and [b["key"] for b in copytrade.blocked()] == [TOK] and copytrade.held_shares(TOK) == 0
+    assert not copytrade.is_blocked(TOK) and copytrade.blocked() == [] and copytrade.held_shares(TOK) == 40
+    feed.trades.append(trade(2, usd=200_000))
+    run()
+    assert copytrade.held_shares(TOK) == 80                              # CopyBot 1 tops up, CopyBot 2 stays out
+    with copytrade.use(2):
+        assert copytrade.held_shares(TOK) == 0 and "you sold this by hand" in last_row()["reason"]
+        assert copytrade.reset_dry() == 3 and copytrade.view()["trades"] == []
+    assert copytrade.held_shares(TOK) == 80 and len(copytrade.view()["trades"]) == 2
+
+
+def test_a_copybot_trades_from_copybot_1s_account_until_it_has_a_key_of_its_own(setup):
+    config.set_many({"copy_bots": 2, "polymarket_private_key": "11" * 32, "polymarket_wallet": "0x" + "aa" * 20})
+    first = copytrade._account_id()
+    with copytrade.use(2):
+        assert not copytrade.own_account() and copytrade.ckey("polymarket_wallet") == "polymarket_wallet"
+        assert copytrade._account_id() == first and copytrade.ckey("copy_pct") == "copy2_pct"
+        assert copytrade.ckey("copy_interval_s") == "copy_interval_s"    # how often to look is shared
+        config.set_many({"polymarket2_private_key": "22" * 32})
+        assert copytrade.own_account() and copytrade.ckey("polymarket_wallet") == "polymarket2_wallet"
+        assert copytrade._account_id() != first and copytrade._account_id()[0] == "0x" + "22" * 32
+        config.set_many({"copy2_mode": "live"})
+        assert copytrade.mode() == "live:2" and copytrade.is_live()
+        db.kv_set(copytrade.K("copy_live_cash"), {"usd": 7.0, "ts": db.now()})
+        assert copytrade.portfolio()["cash"] == 7.0
+    assert copytrade.mode() == "dry" and copytrade.live_cash() is None
+
+
+def test_copybot_api_is_per_bot(setup, monkeypatch):
+    from app import main
+    feed, fake, _ = setup
+    monkeypatch.setenv("DESK_NO_BOTS", "1")
+    with TestClient(main.app) as c:               # starting the app opens its own empty database
+        h = {"X-Desk": "1"}
+        assert c.get("/api/copy?bot=2", headers=h).status_code == 404
+        assert c.put("/api/settings", json={"copy_bots": 2, "copy_enabled": True, "copy2_enabled": True}, headers=h).status_code == 200
+        assert c.post("/api/copy/wallets?bot=2", json={"wallet": W2, "name": "Furia"}, headers=h).json()["wallets"] == [{"name": "Furia", "wallet": W2}]
+        assert c.post("/api/copy/wallets", json={"wallet": W, "name": "Navi"}, headers=h).status_code == 200
+        bots = c.get("/api/copy/bots", headers=h).json()
+        assert bots["max"] == 3 and [(b["label"], [w["wallet"] for w in b["wallets"]]) for b in bots["bots"]] == [("CopyBot", [W]), ("CopyBot 2", [W2])]
+        run()
+        feed.trades = [trade(1, usd=200_000), {**trade(2, usd=200_000, tok="555"), "proxyWallet": W2}]
+        run()
+        one, two = c.get("/api/copy", headers=h).json(), c.get("/api/copy?bot=2", headers=h).json()
+        assert [t["token_id"] for t in one["held"]] == [TOK] and [t["token_id"] for t in two["held"]] == ["555"] and two["bot"] == 2
+        price("555", 0.5)
+        assert c.post("/api/copy/sell", json={"token_id": "555"}, headers=h).status_code == 404          # CopyBot 1 holds none of it
+        assert c.post("/api/copy/sell?bot=2", json={"token_id": "555"}, headers=h).status_code == 200
+        assert c.post("/api/copy/stop?bot=2", headers=h).json()["ok"]
+        assert config.get("copy2_enabled") is False and config.get("copy_enabled") is True
+        assert c.delete(f"/api/copy/wallets/{W2}?bot=2", headers=h).json()["bots"][1]["wallets"] == []
+        assert c.get("/api/copy?bot=9", headers=h).status_code == 404

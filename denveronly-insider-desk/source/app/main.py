@@ -52,7 +52,7 @@ DESKS = [
     Desk("rank", "Wallet Ranker", "Win rate, ROI and copy profit of every followed Polymarket wallet (Polymarket tab)",
          wallets.rank_run_once, lambda: config.get("rank_interval_s"), lambda: config.get("rank_enabled"), timeout=1800),
     Desk("copy", "CopyBot", "Copies the buys and sells of the wallets you chose (Settings > CopyBot)",
-         copytrade.run_once, lambda: config.get("copy_interval_s"), lambda: config.get("copy_enabled"), timeout=300),
+         copytrade.run_once, lambda: config.get("copy_interval_s"), copytrade.any_enabled, timeout=300),
     Desk("convergence", "Convergence", "Scores every survivor out of 100; Claude makes the judgement calls",
          convergence.run_once, lambda: 20, timeout=1800),
     Desk("brief", "Brief", "Five-line Telegram alerts and the daily digest", brief.run_once, lambda: 60),
@@ -395,101 +395,126 @@ async def wallet_profile(wallet: str, refresh: bool = False, about: str = "") ->
 _copy_bg: set[asyncio.Task[Any]] = set()
 
 
+def _copybot(bot: int) -> Any:
+    """Every /api/copy call is about one CopyBot: ?bot=2 for CopyBot 2 (1 when left out)."""
+    if bot not in copytrade.bots():
+        raise HTTPException(404, f"there is no CopyBot {bot}: raise the number of CopyBots in Settings > CopyBot")
+    return copytrade.use(bot)
+
+
 @app.get("/api/copy")
-async def copy_view(limit: int = 50) -> dict[str, Any]:
+async def copy_view(limit: int = 50, bot: int = 1) -> dict[str, Any]:
     """Auto-copy: on/off, mode, followed wallets, today's spend, positions it holds, latest copied trades."""
-    if not config.get("copy_enabled") and not os.environ.get("DESK_NO_BOTS"):
-        # CopyBot is off, so its desk is not re-reading prices: do it while somebody is looking, or the list shows old profits.
-        t = asyncio.create_task(copytrade.upkeep())
-        _copy_bg.add(t)
-        t.add_done_callback(lambda done: (_copy_bg.discard(done), done.cancelled() or done.exception()))
-    return copytrade.view(limit)
+    with _copybot(bot):
+        if not copytrade.cfg("copy_enabled") and not os.environ.get("DESK_NO_BOTS"):
+            # This CopyBot is off, so the desk is not re-reading its prices: do it while somebody is looking, or the list shows old profits.
+            t = asyncio.create_task(copytrade.upkeep())   # the task keeps this bot: a task starts with a copy of the context
+            _copy_bg.add(t)
+            t.add_done_callback(lambda done: (_copy_bg.discard(done), done.cancelled() or done.exception()))
+        return copytrade.view(limit)
+
+
+@app.get("/api/copy/bots")
+async def copy_bots() -> dict[str, Any]:
+    """Every CopyBot in short: name, on or off, dry or live, and the wallets it copies."""
+    return {"bots": copytrade.summary(), "max": copytrade.MAX_BOTS}
 
 
 @app.post("/api/copy/stop")
-async def copy_stop() -> dict[str, Any]:
-    """Kill switch."""
-    await copytrade.stop("Stopped from the dashboard.")
+async def copy_stop(bot: int = 1) -> dict[str, Any]:
+    """Kill switch (of one CopyBot)."""
+    with _copybot(bot):
+        await copytrade.stop("Stopped from the dashboard.")
     return {"ok": True}
 
 
 @app.get("/api/copy/trades/{trade_id}")
-async def copy_trade_detail(trade_id: int) -> dict[str, Any]:
+async def copy_trade_detail(trade_id: int, bot: int = 1) -> dict[str, Any]:
     """Behind one copied or skipped trade: the wallet, all it bought and sold in that market and when, mid-game or not."""
-    d = await copytrade.detail(trade_id)
+    with _copybot(bot):
+        d = await copytrade.detail(trade_id)
     if d is None:
         raise HTTPException(404, "no such trade")
     return d
 
 
 @app.get("/api/copy/positions/{token_id}")
-async def copy_position(token_id: str) -> dict[str, Any]:
+async def copy_position(token_id: str, bot: int = 1) -> dict[str, Any]:
     """Behind one open position: which copied wallets entered it, at what price and when, and their profit or loss now."""
-    d = await copytrade.position_detail(token_id)
+    with _copybot(bot):
+        d = await copytrade.position_detail(token_id)
     if d is None:
         raise HTTPException(404, "no such position")
     return d
 
 
 @app.post("/api/copy/sell")
-async def copy_sell(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    """Sell button: sell all the bot holds of one outcome now; that market is never bought again."""
-    try:
-        seen = body.get("price")
-        row = await copytrade.manual_sell(str(body.get("token_id", "")), float(seen) if isinstance(seen, (int, float)) else None)
-    except LookupError as e:
-        raise HTTPException(404, str(e)) from None
-    except ValueError as e:
-        raise HTTPException(409, str(e)) from None
-    except Exception as e:
-        raise HTTPException(502, f"{type(e).__name__}: {e}"[:300]) from None
+async def copy_sell(body: dict[str, Any] = Body(...), bot: int = 1) -> dict[str, Any]:
+    """Sell button: sell all the bot holds of one outcome now; that outcome is never bought again."""
+    with _copybot(bot):
+        try:
+            seen = body.get("price")
+            row = await copytrade.manual_sell(str(body.get("token_id", "")), float(seen) if isinstance(seen, (int, float)) else None)
+        except LookupError as e:
+            raise HTTPException(404, str(e)) from None
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from None
+        except Exception as e:
+            raise HTTPException(502, f"{type(e).__name__}: {e}"[:300]) from None
     if row["status"] == "failed":
         raise HTTPException(502, row["reason"])
     return {"ok": True, "trade": row}
 
 
 @app.delete("/api/copy/blocked/{key}")
-async def copy_unblock(key: str) -> dict[str, Any]:
+async def copy_unblock(key: str, bot: int = 1) -> dict[str, Any]:
     """Let CopyBot buy an outcome again after it was sold by hand."""
-    copytrade.unblock(key)
+    with _copybot(bot):
+        copytrade.unblock(key)
     return {"ok": True}
 
 
 @app.post("/api/copy/reset-dry")
-async def copy_reset_dry() -> dict[str, Any]:
+async def copy_reset_dry(bot: int = 1) -> dict[str, Any]:
     """Start the dry run over with the starting balance from Settings. Live trades are never touched."""
-    n = copytrade.reset_dry()
-    db.log("copy", f"dry run restarted ({n} simulated trades forgotten)")
+    with _copybot(bot):
+        n = copytrade.reset_dry()
+        db.log("copy", f"{copytrade.label()}: dry run restarted ({n} simulated trades forgotten)")
     return {"ok": True, "forgotten": n}
 
 
 @app.post("/api/copy/refresh")
-async def copy_refresh() -> dict[str, Any]:
+async def copy_refresh(bot: int = 1) -> dict[str, Any]:
     """Re-read prices (and the real balance in live mode) now."""
-    failed = await copytrade.upkeep(force=True)
-    return {**copytrade.view(), "refresh_error": failed}
+    with _copybot(bot):
+        failed = await copytrade.upkeep(force=True)
+        return {**copytrade.view(), "refresh_error": failed}
 
 
 @app.post("/api/copy/wallets")
-async def copy_follow(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+async def copy_follow(body: dict[str, Any] = Body(...), bot: int = 1) -> dict[str, Any]:
+    """Attach a wallet to one CopyBot."""
     w = str(body.get("wallet", ""))
     if not wallets.is_address(w):
         raise HTTPException(400, "not a wallet address (0x followed by 40 hex characters)")
-    cur = copytrade.add_wallet(w, str(body.get("name", ""))[:40])
-    db.log("copy", f"wallet added to CopyBot: {w}")
-    return {"ok": True, "wallets": [{"name": n, "wallet": x} for n, x in cur]}
+    with _copybot(bot):
+        cur = copytrade.add_wallet(w, str(body.get("name", ""))[:40])
+        db.log("copy", f"wallet added to {copytrade.label()}: {w}")
+    return {"ok": True, "wallets": [{"name": n, "wallet": x} for n, x in cur], "bots": copytrade.summary()}
 
 
 @app.delete("/api/copy/wallets/{wallet}")
-async def copy_unfollow(wallet: str) -> dict[str, Any]:
-    cur = copytrade.remove_wallet(wallet)
-    return {"ok": True, "wallets": [{"name": n, "wallet": x} for n, x in cur]}
+async def copy_unfollow(wallet: str, bot: int = 1) -> dict[str, Any]:
+    with _copybot(bot):
+        cur = copytrade.remove_wallet(wallet)
+    return {"ok": True, "wallets": [{"name": n, "wallet": x} for n, x in cur], "bots": copytrade.summary()}
 
 
 @app.post("/api/copy/test")
-async def copy_test() -> dict[str, Any]:
+async def copy_test(bot: int = 1) -> dict[str, Any]:
     """Is this Umbrel allowed to trade (Polymarket's geoblock answer), and does the key sign in? Shows the cash balance."""
-    return await copytrade.self_test()
+    with _copybot(bot):
+        return await copytrade.self_test()
 
 
 @app.get("/api/events")
@@ -509,7 +534,7 @@ async def put_settings(values: dict[str, Any] = Body(...)) -> dict[str, Any]:
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
     llm.resume()  # a new token or model should be tried straight away
-    if any(k.startswith(("copy_", "polymarket_")) for k in values):
+    if any(k.startswith(("copy", "polymarket")) for k in values):
         BY_NAME["copy"].kick.set()
     if "sec_contact" in values or "form4_enabled" in values:
         BY_NAME["form4"].kick.set()

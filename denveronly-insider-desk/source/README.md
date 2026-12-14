@@ -177,6 +177,13 @@ Pick a Polymarket wallet (🔎 Wallets, then **Copy this wallet**) and the Copy 
 new buys and its mid-game sells with your own Polymarket account, about 10 to 30 seconds after
 the whale (that is how quickly trades show up on Polymarket's public feed).
 
+* **More than one CopyBot**: "＋ Add a CopyBot" on the CopyBot tab (or Settings > CopyBot > Number of CopyBots, up to 3)
+  adds CopyBot 2 and 3, each with a tab of its own. Every CopyBot has its own wallets to copy, its own settings (size,
+  limits, dry run or live, on or off), its own balance, graph, trades and "sold by you" list, and its own kill switch.
+  A new one starts switched off, in dry run. It trades from CopyBot 1's Polymarket account until you give it a
+  private key of its own in its settings; two CopyBots on one account share the cash but each sells only what it
+  bought itself. "Copy this wallet" on a wallet's profile asks which CopyBot the wallet goes to. Lowering the number
+  stops the extra CopyBots and keeps their trades. How often to look for trades and re-read prices is shared.
 * **Size**: by default 0.01% of everything the whale has in the outcome, rounded up to whole dollars ($1.7M
   becomes $170, $170K becomes $17, $17K becomes $2). A whale often builds a bet in many pieces: each of its buys
   tops yours up to that percent, so the pieces add up (a $168 piece of a $74K bet makes yours $8, not $1). The
