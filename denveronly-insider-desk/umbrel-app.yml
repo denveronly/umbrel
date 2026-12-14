@@ -4,7 +4,7 @@ name: Insider Desk
 tagline: Desks that read insider, Congress, whale and crypto moves and ping Telegram
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.11.6"
+version: "1.12.0"
 port: 60088
 description: >-
   Insider Desk watches public record feeds around the clock and pings Telegram
@@ -64,6 +64,9 @@ releaseNotes: >-
   tap a field, and the last buttons can be scrolled clear of the browser's toolbar.
   1.11.6: CopyBot "double dollar rule" (a tick in Settings > CopyBot, off by default): $1 more
   on a bet when the whale has bought it more than 4 times in-game, $2 past 6 times, $3 past 8.
+  1.12.0: more than one CopyBot. "+ Add a CopyBot" gives CopyBot 2 and 3 their own tab, wallets,
+  settings, balance and graph, on their own Polymarket account or CopyBot 1's. "Copy this wallet"
+  asks which CopyBot it goes to. New CopyBots start switched off, in dry run.
 dependencies: []
 path: ""
 defaultUsername: ""
