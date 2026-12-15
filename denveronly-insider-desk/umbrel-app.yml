@@ -4,7 +4,7 @@ name: Insider Desk
 tagline: Desks that read insider, Congress, whale and crypto moves and ping Telegram
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.13.0"
+version: "1.13.1"
 port: 60088
 description: >-
   Insider Desk watches public record feeds around the clock and pings Telegram
@@ -75,6 +75,9 @@ releaseNotes: >-
   1.13.0: new PredictBOT tab (dry run only). It bets pretend money only where several proven wallets
   bought the same outcome, scored out of 100, with small fixed bets and a daily loss stop, and replays
   the last 60 days so you can see which rule would have made money.
+  1.13.1: PredictBOT finds more overlaps: it rates the top wallets of 12 leaderboards (week, month,
+  all time; sports, politics, crypto), counts proven wallets that still hold the same outcome, and
+  the proven bar is lower (20 bets, ROI 3%).
 dependencies: []
 path: ""
 defaultUsername: ""
