@@ -1863,10 +1863,10 @@ function renderPredict(d) {
       if (!open) return [tr];
       return [tr, h("tr", {}, h("td", { colspan: "6", style: "text-align:left" }, scoreParts(x.parts, mx),
         h("ul", { style: "margin:4px 0 6px 18px;padding:0" }, x.reasons.map((t) => h("li", {}, t))),
-        h("div", { class: "muted" }, "Wallets: " + x.wallets.map((w) => `${w.name} ${money(w.usd)}`).join(", ")
+        h("div", { class: "muted" }, "Wallets: " + x.wallets.map((w) => `${w.name} ${money(w.usd)}${w.holds ? " (already held)" : ""}`).join(", ")
           + (x.whale_price ? ` · they paid ${(x.whale_price * 100).toFixed(1)}¢ on average` : ""))))];
     }))) : h("p", { class: "muted", style: "margin:0" }, d.enabled
-      ? `Nothing yet: no outcome has ${r.min_wallets}+ proven wallets in the last ${r.window_h} hours. That is normal; agreement is rare.`
+      ? `Nothing yet: no outcome has ${r.min_wallets}+ proven wallets (one buying in the last ${r.window_h} hours, the others buying or still holding it).`
       : "Start the dry run to see outcomes scored here."));
 
   $("pr-held").replaceChildren(d.held.length ? h("table", { class: "plain" },
@@ -1886,7 +1886,8 @@ function renderPredict(d) {
       h("td", {}, usd2(t.usd)), h("td", {}, t.price === null ? "–" : (t.price * 100).toFixed(1) + "¢")))))
     : h("p", { class: "muted", style: "margin:0" }, "None yet."));
 
-  $("pr-proven-sub").textContent = `${d.proven.length} of ${d.ranked} rated wallets · ${r.min_resolved}+ resolved bets, ROI ${r.min_roi}%+, not red this month`;
+  $("pr-proven-sub").textContent = `${d.proven.length} of ${d.ranked} rated wallets` + (d.pool ? ` (${d.pool} from the extra leaderboards)` : "")
+    + ` · ${r.min_resolved}+ resolved bets, ROI ${r.min_roi}%+, not red this month`;
   $("pr-proven").replaceChildren(d.proven.length ? h("table", { class: "plain" },
     h("thead", {}, h("tr", {}, ["Wallet", "Quality", "Avg bet"].map((t) => h("th", {}, t)))),
     h("tbody", {}, d.proven.slice(0, 25).map((w) => h("tr", {},

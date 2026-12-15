@@ -164,6 +164,20 @@ CREATE TABLE IF NOT EXISTS predict_history (
   ts INTEGER, state TEXT, title TEXT, slug TEXT, event_slug TEXT, category TEXT, PRIMARY KEY (wallet, condition_id, outcome)
 );
 CREATE INDEX IF NOT EXISTS predict_history_cond ON predict_history(condition_id);
+-- PredictBOT's wider pool (top of several leaderboards), buys of proven wallets the Whale Tracker does not follow
+-- (same shape as whale_trades), and what each rated wallet still holds (from the Wallet Ranker).
+CREATE TABLE IF NOT EXISTS predict_pool (wallet TEXT PRIMARY KEY, name TEXT, boards TEXT, ts INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS predict_buys (
+  id INTEGER PRIMARY KEY, uid TEXT UNIQUE NOT NULL, wallet TEXT NOT NULL,
+  condition_id TEXT NOT NULL, outcome TEXT, outcome_index INTEGER, size REAL, price REAL, usd REAL, ts INTEGER NOT NULL,
+  title TEXT, slug TEXT, event_slug TEXT
+);
+CREATE INDEX IF NOT EXISTS predict_buys_ts ON predict_buys(ts);
+CREATE TABLE IF NOT EXISTS predict_open (
+  wallet TEXT NOT NULL, condition_id TEXT NOT NULL, outcome TEXT NOT NULL, cost REAL, avg_price REAL, ts INTEGER NOT NULL,
+  PRIMARY KEY (wallet, condition_id, outcome)
+);
+CREATE INDEX IF NOT EXISTS predict_open_cond ON predict_open(condition_id);
 CREATE TABLE IF NOT EXISTS predict_picks (
   id INTEGER PRIMARY KEY, key TEXT UNIQUE NOT NULL, ts INTEGER NOT NULL, updated_ts INTEGER NOT NULL,
   condition_id TEXT, outcome TEXT, token_id TEXT, title TEXT, slug TEXT, event_slug TEXT,

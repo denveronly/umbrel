@@ -25,6 +25,7 @@ Nothing is ever sent to Polymarket from here: the ledger (predict_trades) is sim
 """
 from __future__ import annotations
 
+import asyncio
 import bisect
 import html
 import json
@@ -35,7 +36,8 @@ from typing import Any
 
 from . import config, db, net
 from .bots import brief
-from .bots.whales import market_times, unwrap
+from .bots import whales
+from .bots.whales import market_times, norm_leader, norm_trade, unwrap
 
 NAME = "predict"
 GAMMA = "https://gamma-api.polymarket.com"
@@ -48,7 +50,11 @@ HISTORY_DAYS = 180      # predict_history keeps this much
 GRID_WALLETS = (1, 2, 3, 4)
 GRID_SCORES = (40, 50, 60, 70)
 MAX = {"agree": 35, "quality": 25, "conviction": 15, "timing": 10, "fresh": 5, "price": 10}
-DONE = ("BUY", "SELL", "REDEEM")
+POOL_EVERY = 12 * 3600  # the wider pool of wallets is re-read from the leaderboards this often
+POOL_BOARDS = [(cat, period) for cat in ("OVERALL", "SPORTS", "POLITICS", "CRYPTO") for period in ("WEEK", "MONTH", "ALL")]
+HOLD_STALE = 24 * 3600  # a wallet's open positions older than this no longer count as "still holds"
+BUYS_KEEP = 3 * 86400
+kick_rank: Any = None   # main.py sets this: asks the Wallet Ranker to run now, when the pool has wallets it never rated
 
 
 def cfg(key: str) -> Any:
@@ -103,8 +109,10 @@ def score(agree: list[dict[str, Any]], against: list[dict[str, Any]], *, fresh: 
     lim = float(cfg("max_move"))
     pr = 6 if move is None else 10 if move <= 0 else round(10 * _clip(1 - move / lim)) if lim > 0 else 0
     parts = {"agree": a, "quality": qual, "conviction": conv, "timing": tim, "fresh": fr, "price": pr}
-    why = [f"{n} proven wallet{'s' if n != 1 else ''} bought it" + (f", {len(against)} on the other side" if against else "")
-           + (": " + ", ".join(w.get("name") or "?" for w in agree[:5]) if agree else ""),
+    held = sum(1 for w in agree if w.get("holds"))
+    why = [f"{n - held} proven wallet{'s' if n - held != 1 else ''} bought it" + (f", {held} more still hold{'s' if held == 1 else ''} it" if held else "")
+           + (f", {len(against)} on the other side" if against else "")
+           + (": " + ", ".join(w.get("name") or "?" for w in agree[:6]) if agree else ""),
            f"their record: quality {round(100 * sum(w['q'] for w in agree) / n) if n else 0}/100",
            f"they bet {ratio:.1f}× their usual size",
            {"pre": "bought before the start", "live": "bought in-play"}.get(timing or "", "start time unknown")]
@@ -127,6 +135,11 @@ def stake(equity: float, sc: int, min_score: int | None = None) -> float:
 def remember(wallet: str, rows: list[dict[str, Any]]) -> None:
     """Keep the resolved bets the Wallet Ranker just read for one wallet."""
     floor = db.now() - HISTORY_DAYS * 86400
+    db.run("DELETE FROM predict_open WHERE wallet=?", (wallet.lower(),))
+    for r in rows:
+        if r.get("state") == "open" and r.get("condition_id") and (r.get("cost") or 0) >= 1:
+            db.run("INSERT OR REPLACE INTO predict_open(wallet,condition_id,outcome,cost,avg_price,ts) VALUES(?,?,?,?,?,?)",
+                   (wallet.lower(), r["condition_id"].lower(), r.get("outcome") or "", r.get("cost") or 0, r.get("avg_price") or 0, db.now()))
     for r in rows:
         if r.get("state") == "open" or (r.get("ts") or 0) < floor or not r.get("condition_id"):
             continue
@@ -137,6 +150,76 @@ def remember(wallet: str, rows: list[dict[str, Any]]) -> None:
                 r.get("avg_price") or 0, r.get("exit_price"), r.get("ts") or 0, r.get("state"), (r.get("title") or "")[:200],
                 r.get("slug") or "", r.get("event_slug") or "", r.get("category") or ""))
     db.run("DELETE FROM predict_history WHERE ts < ?", (floor,))
+
+
+# --- the wider pool of wallets ------------------------------------------------------------------
+
+def pool() -> list[tuple[str, str]]:
+    """Extra wallets PredictBOT wants rated (top of several leaderboards), when it is on and the setting allows."""
+    if not cfg("enabled") or not cfg("more_wallets"):
+        return []
+    return [(r["wallet"], r["name"] or "") for r in db.all("SELECT wallet, name FROM predict_pool ORDER BY wallet")]
+
+
+async def refresh_pool(force: bool = False) -> int:
+    """Top wallets by profit this week, this month and all time, overall and in sports, politics and crypto."""
+    have = db.one("SELECT COUNT(*) AS n FROM predict_pool")["n"]
+    if not cfg("more_wallets") or (not force and have and db.now() - (db.kv_get("predict_pool_ts") or 0) < POOL_EVERY):
+        return have
+    found: dict[str, dict[str, Any]] = {}
+    for cat, period in POOL_BOARDS:
+        try:
+            rows = await whales._api("/v2/leaderboard", "/v1/leaderboard",
+                                     {"category": cat, "timePeriod": period, "orderBy": "PNL", "limit": 50})
+        except net.Blocked:
+            raise
+        except Exception as e:   # a category Polymarket does not know is skipped
+            _log(f"leaderboard {cat.lower()} {period.lower()} unavailable: {type(e).__name__}: {e}"[:300], "warn")
+            continue
+        for x in (norm_leader(r) for r in rows):
+            if x:
+                found.setdefault(x["wallet"], {"name": x["name"], "boards": []})["boards"].append(f"{cat.lower()} {period.lower()}")
+    if found:
+        db.run("DELETE FROM predict_pool")
+        for w, v in found.items():
+            db.run("INSERT INTO predict_pool(wallet,name,boards,ts) VALUES(?,?,?,?)", (w, v["name"], ", ".join(v["boards"]), db.now()))
+        db.kv_set("predict_pool_ts", db.now())
+        _log(f"wallet pool: {len(found)} wallets from {len(POOL_BOARDS)} leaderboards")
+        rated = (db.kv_get("wallet_rank", {}) or {}).get("wallets") or {}
+        if kick_rank and any(w not in rated for w in found):
+            kick_rank()   # rate the new ones now, not in up to 6 hours
+    return len(found) or have
+
+
+async def read_buys(wallets: list[str]) -> int:
+    """New buys of proven wallets the Whale Tracker does not follow, kept in predict_buys (same shape as whale_trades)."""
+    if not wallets:
+        return 0
+    floor = db.now() - int(cfg("window_h")) * 3600
+    sem = asyncio.Semaphore(6)
+    max_px = float(config.get("whale_max_price"))
+
+    async def one(w: str) -> list[dict[str, Any]]:
+        async with sem:
+            try:
+                return [t for t in (norm_trade(r, w) for r in await whales._api(
+                    "/v2/trades", "/trades", {"user": w, "limit": 100, "taker_only": "false"},
+                    v1_params={"user": w, "limit": 100, "takerOnly": "false"})) if t]
+            except net.Blocked:
+                raise
+            except Exception:
+                return []
+    n = 0
+    for batch in await asyncio.gather(*(one(w) for w in wallets)):
+        for t in batch:
+            if t["side"] != "BUY" or t["ts"] < floor or t["price"] >= max_px:
+                continue
+            n += 1
+            db.run("INSERT OR IGNORE INTO predict_buys(uid,wallet,condition_id,outcome,outcome_index,size,price,usd,ts,title,slug,event_slug) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (t["uid"], t["wallet"], t["condition_id"], t["outcome"], t["outcome_index"],
+                                                           t["size"], t["price"], t["usd"], t["ts"], t["title"], t["slug"], t["event_slug"]))
+    db.run("DELETE FROM predict_buys WHERE ts < ?", (db.now() - BUYS_KEEP,))
+    return n
 
 
 # --- the ledger -------------------------------------------------------------------------------
@@ -346,12 +429,18 @@ def proven_wallets() -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any
 
 
 def candidates(proven: dict[str, dict[str, Any]], ranked: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    """Market outcomes that enough proven wallets bought inside the window (from the Whale Tracker's feed)."""
+    """Market outcomes that proven wallets bought inside the window (Whale Tracker's feed plus PredictBOT's own),
+    with the proven wallets that still hold the same outcome counted too. At least one must have bought lately."""
     floor = db.now() - int(cfg("window_h")) * 3600
     names = {r["wallet"]: r["name"] for r in db.all("SELECT wallet, name FROM whale_wallets")}
     per: dict[str, dict[str, dict[str, dict[str, Any]]]] = defaultdict(lambda: defaultdict(dict))
     info: dict[tuple[str, str], dict[str, Any]] = {}
-    for t in db.all("SELECT * FROM whale_trades WHERE ts >= ? ORDER BY ts", (floor,)):
+    seen: set[str] = set()
+    for t in db.all("SELECT * FROM whale_trades WHERE ts >= ? UNION ALL SELECT * FROM predict_buys WHERE ts >= ? ORDER BY ts",
+                    (floor, floor)):
+        if t["uid"] in seen:
+            continue
+        seen.add(t["uid"])
         cond, w = t["condition_id"].lower(), t["wallet"].lower()
         x = per[cond][t["outcome"] or ""].setdefault(w, {"usd": 0.0, "size": 0.0, "first": t["ts"], "last": t["ts"]})
         x["usd"] += t["usd"] or 0
@@ -360,22 +449,42 @@ def candidates(proven: dict[str, dict[str, Any]], ranked: dict[str, dict[str, An
         info.setdefault((cond, t["outcome"] or ""), {"title": t["title"], "slug": t["slug"], "event_slug": t["event_slug"],
                                                      "outcome_index": t["outcome_index"]})
     min_usd, need = float(cfg("min_usd")), int(cfg("min_wallets"))
+    holds: dict[str, dict[str, dict[str, dict[str, Any]]]] = defaultdict(lambda: defaultdict(dict))
+    if per:
+        marks = ",".join("?" * len(per))
+        for h in db.all(f"SELECT * FROM predict_open WHERE ts >= ? AND cost >= ? AND condition_id IN ({marks})",
+                        (db.now() - HOLD_STALE, min_usd, *per.keys())):
+            if h["wallet"] in proven:
+                holds[h["condition_id"]][h["outcome"] or ""][h["wallet"]] = {"usd": h["cost"], "avg_price": h["avg_price"]}
     out = []
     for cond, outs in per.items():
         for outcome, buyers in outs.items():
-            agree = [{"wallet": w, **proven[w], "usd": b["usd"], "size": b["size"], "first": b["first"], "last": b["last"]}
+            agree = [{"wallet": w, **proven[w], "usd": b["usd"], "size": b["size"], "first": b["first"], "last": b["last"], "holds": False}
                      for w, b in buyers.items() if w in proven and b["usd"] >= min_usd]
+            if not agree:
+                continue   # nobody proven acted lately: nothing new to follow
+            for w, hld in holds[cond][outcome].items():
+                if all(a["wallet"] != w for a in agree):
+                    agree.append({"wallet": w, **proven[w], "usd": hld["usd"], "size": hld["usd"] / hld["avg_price"] if hld["avg_price"] else 0,
+                                  "first": None, "last": None, "holds": True})
             if len(agree) < need:
                 continue
-            against = [{"wallet": w, **proven[w], "usd": b["usd"]} for o, bs in outs.items() if o != outcome
-                       for w, b in bs.items() if w in proven and b["usd"] >= min_usd]
+            ids = {a["wallet"] for a in agree}
+            against = {w: {"wallet": w, **proven[w], "usd": b["usd"]} for o, bs in outs.items() if o != outcome
+                       for w, b in bs.items() if w in proven and b["usd"] >= min_usd and w not in ids}
+            for o, hs in holds[cond].items():
+                if o != outcome:
+                    for w, hld in hs.items():
+                        if w not in ids:
+                            against.setdefault(w, {"wallet": w, **proven[w], "usd": hld["usd"]})
             fresh = sum(1 for w, b in buyers.items() if w not in proven and is_fresh((ranked.get(w) or {}).get("resolved"), b["usd"]))
-            usd, size = sum(a["usd"] for a in agree), sum(a["size"] for a in agree)
+            bought = [a for a in agree if not a["holds"]]
+            usd, size = sum(a["usd"] for a in bought), sum(a["size"] for a in bought)
             for a in agree:
                 a["name"] = names.get(a["wallet"]) or a["name"]
-            out.append({"condition_id": cond, "outcome": outcome, **info[(cond, outcome)], "agree": agree, "against": against,
+            out.append({"condition_id": cond, "outcome": outcome, **info[(cond, outcome)], "agree": agree, "against": list(against.values()),
                         "fresh": fresh, "usd": usd, "whale_price": usd / size if size else None,
-                        "first": min(a["first"] for a in agree), "last": max(a["last"] for a in agree)})
+                        "first": min(a["first"] for a in bought), "last": max(a["last"] for a in bought)})
     return out
 
 
@@ -387,7 +496,8 @@ def _pick(c: dict[str, Any], **kw: Any) -> int:
     key = f"{c['condition_id']}:{c['outcome']}"
     row = {"key": key, "ts": db.now(), "condition_id": c["condition_id"], "outcome": c["outcome"], "title": c.get("title") or "",
            "slug": c.get("slug") or "", "event_slug": c.get("event_slug") or "",
-           "wallets": json.dumps([{"name": a["name"], "wallet": a["wallet"], "usd": round(a["usd"], 2), "q": a["q"]} for a in c["agree"]]),
+           "wallets": json.dumps([{"name": a["name"], "wallet": a["wallet"], "usd": round(a["usd"], 2), "q": a["q"], "holds": a.get("holds", False)}
+                               for a in c["agree"]]),
            "against": len(c["against"]), "whale_price": c.get("whale_price"), "first_ts": c["first"], **kw}
     old = db.one("SELECT id, decision FROM predict_picks WHERE key=?", (key,))
     if old and old["decision"] == "bet":
@@ -411,9 +521,17 @@ def card(row: dict[str, Any], c: dict[str, Any]) -> str:
 
 async def run_once() -> str | None:
     await upkeep()
+    try:
+        await refresh_pool()
+    except net.Blocked:
+        raise
+    except Exception as e:
+        _log(f"could not read the leaderboards for the wallet pool: {type(e).__name__}: {e}"[:300], "warn")
     proven, ranked = proven_wallets()
     if not ranked:
         return "waiting for the Wallet Ranker (Polymarket tab) to rate the top wallets"
+    followed = {r["wallet"] for r in db.all("SELECT wallet FROM whale_wallets")} if config.get("whales_enabled") else set()
+    await read_buys(sorted(w for w in proven if w not in followed))
     cands = candidates(proven, ranked)
     held = _held_markets()
     fresh_cands = [c for c in cands if c["condition_id"] not in held]
@@ -658,6 +776,7 @@ def view() -> dict[str, Any]:
     return {"enabled": bool(cfg("enabled")), "mode": "dry", "portfolio": p, "held": held, "history": history(),
             "picks": picks, "trades": trades, "max": MAX,
             "proven": sorted(({"wallet": w, **v} for w, v in proven.items()), key=lambda x: -x["q"]), "ranked": len(ranked),
+            "pool": len(pool()),
             "rule": {k: cfg(k) for k in ("min_wallets", "min_score", "bet_pct", "max_bet_usd", "daily_loss_pct", "window_h",
                                          "min_usd", "max_price", "min_price", "max_move", "max_days", "min_resolved", "min_roi",
                                          "dry_balance")},

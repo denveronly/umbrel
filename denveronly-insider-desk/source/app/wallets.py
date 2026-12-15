@@ -13,6 +13,7 @@ Like whales.py this tries the v2 Data API first and falls back to v1, accepting 
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections import defaultdict
@@ -309,6 +310,7 @@ async def search(q: str) -> list[dict[str, Any]]:
 # --- the Polymarket tab: every known wallet ranked -------------------------------------------
 
 RANK_KEY = "wallet_rank"
+RANK_AT_ONCE = 4   # wallets read side by side (PredictBOT can add a few hundred)
 
 
 def copy_projection(rows: list[dict[str, Any]], days: int = 30) -> dict[str, Any]:
@@ -371,6 +373,8 @@ def rank_wallets() -> list[tuple[str, str]]:
         out.setdefault(w, name)
     for k in db.all("SELECT key FROM kv WHERE key LIKE 'wallet_pos5:%'"):
         out.setdefault(k["key"].split(":", 1)[1], "")
+    for w, name in predict.pool():   # PredictBOT's wider pool (more leaderboards), when it is on
+        out.setdefault(w, name)
     return list(out.items())
 
 
@@ -380,19 +384,25 @@ async def rank_run_once() -> str | None:
         return "waiting for the Whale Tracker to load the leaderboard"
     done: dict[str, Any] = {}
     failed = 0
-    for w, name in wallets:
-        try:
-            rows, truncated, _ = await fetch_positions(w, light=True)
-        except net.Blocked:
-            raise
-        except Exception:
-            failed += 1
-            continue
+    sem = asyncio.Semaphore(RANK_AT_ONCE)
+
+    async def one(w: str, name: str) -> None:
+        nonlocal failed
+        async with sem:
+            try:
+                rows, truncated, _ = await fetch_positions(w, light=True)
+            except net.Blocked:
+                raise
+            except Exception:
+                failed += 1
+                return
         done[w] = summary(w, rows, name) | {"truncated": truncated, "ts": db.now()}
         try:
-            predict.remember(w, rows)   # PredictBOT's backtest replays these
+            predict.remember(w, rows)   # PredictBOT's backtest replays these; its open ones count as "still holds"
         except Exception as e:
             db.log("rank", f"could not keep {w[:10]}'s bets for PredictBOT: {type(e).__name__}: {e}"[:300], "warn")
+
+    await asyncio.gather(*(one(w, name) for w, name in wallets))
     if failed == len(wallets):
         raise RuntimeError("could not read any wallet from Polymarket")
     old = db.kv_get(RANK_KEY, {}) or {}

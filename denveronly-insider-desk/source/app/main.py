@@ -65,6 +65,7 @@ DESKS = [
          results.run_once, lambda: 3600, timeout=1800),
 ]
 BY_NAME = {d.name: d for d in DESKS}
+predict.kick_rank = BY_NAME["rank"].kick.set
 
 
 def _state(d: Desk, **kw: Any) -> None:

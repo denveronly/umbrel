@@ -213,6 +213,10 @@ FIELDS: list[Field] = [
           "Bets pretend money only where several proven Polymarket wallets bought the same outcome, scored out of 100. "
           "Dry run only: nothing is sent to Polymarket. Needs the Whale Tracker and the Wallet Ranker switched on."),
     Field("predict_dry_balance", 100, "float", "Dry-run starting balance (USD)", "PredictBOT", lo=1, hi=100000000),
+    Field("predict_more_wallets", True, "bool", "Watch more wallets: top of 12 leaderboards", "PredictBOT",
+          "Besides the Whale Tracker's top 50, rate the top wallets by profit this week, this month and all time, overall "
+          "and in sports, politics and crypto (a few hundred wallets, re-read twice a day), and follow the buys of the "
+          "proven ones. They also show on the Polymarket tab."),
     Field("predict_min_wallets", 2, "int", "Proven wallets that must agree", "PredictBOT",
           "How many proven wallets must have bought the same outcome inside the window below.", lo=2, hi=10),
     Field("predict_min_score", 60, "int", "Only bet at a score of at least", "PredictBOT",
@@ -228,10 +232,10 @@ FIELDS: list[Field] = [
           "The wallets' buys must fall inside this many hours of each other's.", lo=1, hi=72),
     Field("predict_min_usd", 500, "float", "Each wallet bought at least (USD)", "PredictBOT",
           "A wallet counts only if it put at least this much into the outcome.", lo=0),
-    Field("predict_min_resolved", 30, "int", "Proven: resolved bets at least", "PredictBOT",
+    Field("predict_min_resolved", 20, "int", "Proven: resolved bets at least", "PredictBOT",
           "A wallet is proven when it has at least this many resolved bets, the ROI below, and is not losing money this month.",
           lo=5, hi=1000),
-    Field("predict_min_roi", 5, "float", "Proven: ROI at least (percent)", "PredictBOT", lo=-100, hi=1000),
+    Field("predict_min_roi", 3, "float", "Proven: ROI at least (percent)", "PredictBOT", lo=-100, hi=1000),
     Field("predict_max_price", 0.85, "float", "Never bet above (price, 0-1)", "PredictBOT",
           "Near-certain outcomes pay little and one upset wipes out many wins.", lo=0.05, hi=0.99),
     Field("predict_min_price", 0.05, "float", "Never bet below (price, 0-1)", "PredictBOT", lo=0.01, hi=0.9),

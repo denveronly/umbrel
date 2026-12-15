@@ -167,3 +167,48 @@ def test_api(monkeypatch, gamma):
         assert c.post("/api/predict/backtest", headers=H).json()["backtest"]["span"]["wallets"] == 1
         assert c.post("/api/predict/reset-dry", headers=H).json()["ok"]
         assert "PredictBOT" in c.get("/").text
+
+
+def test_a_wallet_that_still_holds_the_outcome_counts(gamma):
+    config.set_many({"predict_enabled": True, "predict_min_score": 0})
+    rank(**{A: ("alpha", good()), B: ("beta", good()), C: ("gamma", good())})
+    buy(A)                                    # only one proven wallet bought lately...
+    predict.remember(B, [{**_hist(B, COND, "Yes", db.now()), "state": "open", "cost": 5000.0, "avg_price": 0.35}])
+    predict.remember(C, [{**_hist(C, COND, "No", db.now()), "state": "open", "cost": 800.0, "avg_price": 0.6}])
+    run(predict.run_once())                   # ...but another holds the same side, a third the other side
+    pick = db.one("SELECT * FROM predict_picks")
+    ws = json.loads(pick["wallets"])
+    assert sorted((w["name"], w["holds"]) for w in ws) == [("alpha", False), ("beta", True)]
+    assert pick["against"] == 1 and "1 more still holds it" in pick["reasons"]
+    assert pick["whale_price"] == pytest.approx(0.40)   # the price they paid comes from the fresh buys only
+    # holding alone, with nobody buying lately, is not a reason to bet
+    db.run("DELETE FROM whale_trades"), db.run("DELETE FROM predict_picks"), db.run("DELETE FROM predict_trades")
+    run(predict.run_once())
+    assert not db.one("SELECT 1 AS x FROM predict_picks")
+
+
+def test_wider_pool_and_its_buys(monkeypatch, gamma):
+    config.set_many({"predict_enabled": True})
+    asked = []
+
+    async def api(v2, v1, params, v1_params=None):
+        asked.append((v2, params.get("category"), params.get("timePeriod"), params.get("user")))
+        if "leaderboard" in v2:
+            if params["category"] == "CRYPTO":
+                raise net.HttpError("400 unknown category")
+            return [{"proxyWallet": B if params["category"] == "SPORTS" else C, "userName": "x", "pnl": 1}]
+        return [{"proxyWallet": params["user"], "side": "BUY", "conditionId": COND, "outcome": "Yes", "size": 5000, "price": 0.4,
+                 "usdcSize": 2000, "timestamp": db.now() - 60, "transactionHash": "0xt" + params["user"][-4:], "title": "Will it rain?"}]
+    monkeypatch.setattr(predict.whales, "_api", api)
+    assert run(predict.refresh_pool()) == 2 and sorted(w for w, _ in predict.pool()) == [B, C]
+    assert A not in [w for w, _ in wallets.rank_wallets()] and B in [w for w, _ in wallets.rank_wallets()]
+    db.run("INSERT INTO whale_wallets(wallet,name,pnl,vol,rank,refreshed_ts) VALUES(?,?,?,?,?,?)", (A, "alpha", 1, 1, 1, db.now()))
+    rank(**{A: ("alpha", good()), B: ("beta", good()), C: ("gamma", good())})
+    buy(A)
+    run(predict.run_once())
+    users = {u for v2, _, _, u in asked if "trades" in v2}
+    assert users == {B, C}   # the Whale Tracker already reads A
+    assert db.one("SELECT COUNT(*) AS n FROM predict_buys")["n"] == 2
+    assert len(json.loads(db.one("SELECT wallets FROM predict_picks")["wallets"])) == 3
+    config.set_many({"predict_more_wallets": False})
+    assert predict.pool() == []
