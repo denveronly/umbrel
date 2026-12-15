@@ -270,6 +270,8 @@ It never sends an order to Polymarket.
   (week, month, all time; overall, sports, politics, crypto) and reads the buys of the proven ones itself. A wallet
   that still holds the same outcome counts toward agreement too, as long as at least one proven wallet bought it in
   the window. Proven by default: 20+ resolved bets and ROI 3%+ (1.13.0 had 30 and 5%, which left 7 wallets and no overlap).
+* The backtest runs in a separate process and the Ranker writes each wallet's bets in one go (1.13.2): in 1.13.1 both
+  ran inside the web server and froze the page while a few hundred wallets were rated.
 * Needs the Whale Tracker (its feed of the top wallets' buys) and the Wallet Ranker switched on.
 
 ## Liked signals

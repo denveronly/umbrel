@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable
 
 _conn: sqlite3.Connection | None = None
+_path: str | None = None
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -223,7 +224,14 @@ def connect(path: str | None = None) -> sqlite3.Connection:
         except OSError:
             pass
     _conn = conn
+    global _path
+    _path = None if path == ":memory:" else path
     return conn
+
+
+def path() -> str | None:
+    """The database file (None for an in-memory one): a thread that needs to read on its own opens it again."""
+    return _path
 
 
 # Columns added after a table first shipped: (table, column, definition).

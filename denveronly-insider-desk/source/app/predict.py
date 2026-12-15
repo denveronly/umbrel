@@ -27,12 +27,18 @@ from __future__ import annotations
 
 import asyncio
 import bisect
+import contextlib
+import contextvars
 import html
 import json
 import math
+import os
+import time
+import sqlite3
+import sys
 from collections import defaultdict
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Iterator
 
 from . import config, db, net
 from .bots import brief
@@ -57,8 +63,27 @@ BUYS_KEEP = 3 * 86400
 kick_rank: Any = None   # main.py sets this: asks the Wallet Ranker to run now, when the pool has wallets it never rated
 
 
+_OPTS: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("predict_opts", default=None)
+
+
 def cfg(key: str) -> Any:
-    return config.get("predict_" + key)
+    o = _OPTS.get()
+    return o[key] if o is not None else config.get("predict_" + key)
+
+
+def opts() -> dict[str, Any]:
+    """PredictBOT's settings read once. Inside `with settings():` cfg() uses them and asks the database nothing,
+    which a backtest scoring tens of thousands of bets (and a thread with no database of its own) needs."""
+    return {f.key[len("predict_"):]: config.get(f.key) for f in config.FIELDS if f.key.startswith("predict_")}
+
+
+@contextlib.contextmanager
+def settings(o: dict[str, Any] | None = None) -> Iterator[None]:
+    tok = _OPTS.set(o if o is not None else opts())
+    try:
+        yield
+    finally:
+        _OPTS.reset(tok)
 
 
 def _log(text: str, level: str = "info") -> None:
@@ -133,23 +158,30 @@ def stake(equity: float, sc: int, min_score: int | None = None) -> float:
 # --- history for the backtest (filled by the Wallet Ranker) ------------------------------------
 
 def remember(wallet: str, rows: list[dict[str, Any]]) -> None:
-    """Keep the resolved bets the Wallet Ranker just read for one wallet."""
+    """Keep the resolved bets (and what is still open) the Wallet Ranker just read for one wallet. One transaction:
+    a few thousand single writes per wallet, for a few hundred wallets, froze the whole app in 1.13.1."""
     floor = db.now() - HISTORY_DAYS * 86400
-    db.run("DELETE FROM predict_open WHERE wallet=?", (wallet.lower(),))
-    for r in rows:
-        if r.get("state") == "open" and r.get("condition_id") and (r.get("cost") or 0) >= 1:
-            db.run("INSERT OR REPLACE INTO predict_open(wallet,condition_id,outcome,cost,avg_price,ts) VALUES(?,?,?,?,?,?)",
-                   (wallet.lower(), r["condition_id"].lower(), r.get("outcome") or "", r.get("cost") or 0, r.get("avg_price") or 0, db.now()))
-    for r in rows:
-        if r.get("state") == "open" or (r.get("ts") or 0) < floor or not r.get("condition_id"):
-            continue
-        db.run("INSERT INTO predict_history(wallet,condition_id,outcome,cost,pnl,avg_price,exit_price,ts,state,title,slug,event_slug,category) "
-               "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(wallet,condition_id,outcome) DO UPDATE SET cost=excluded.cost, "
-               "pnl=excluded.pnl, avg_price=excluded.avg_price, exit_price=excluded.exit_price, ts=excluded.ts, state=excluded.state",
-               (wallet.lower(), r["condition_id"].lower(), r.get("outcome") or "", r.get("cost") or 0, r.get("pnl") or 0,
-                r.get("avg_price") or 0, r.get("exit_price"), r.get("ts") or 0, r.get("state"), (r.get("title") or "")[:200],
-                r.get("slug") or "", r.get("event_slug") or "", r.get("category") or ""))
-    db.run("DELETE FROM predict_history WHERE ts < ?", (floor,))
+    w = wallet.lower()
+    opened = [(w, r["condition_id"].lower(), r.get("outcome") or "", r.get("cost") or 0, r.get("avg_price") or 0, db.now())
+              for r in rows if r.get("state") == "open" and r.get("condition_id") and (r.get("cost") or 0) >= 1]
+    done = [(w, r["condition_id"].lower(), r.get("outcome") or "", r.get("cost") or 0, r.get("pnl") or 0, r.get("avg_price") or 0,
+             r.get("exit_price"), r.get("ts") or 0, r.get("state"), (r.get("title") or "")[:200], r.get("slug") or "",
+             r.get("event_slug") or "", r.get("category") or "")
+            for r in rows if r.get("state") != "open" and (r.get("ts") or 0) >= floor and r.get("condition_id") and (r.get("cost") or 0) >= 1]
+    c = db.conn()
+    c.execute("BEGIN")
+    try:
+        c.execute("DELETE FROM predict_open WHERE wallet=?", (w,))
+        c.executemany("INSERT OR REPLACE INTO predict_open(wallet,condition_id,outcome,cost,avg_price,ts) VALUES(?,?,?,?,?,?)", opened)
+        c.executemany("INSERT INTO predict_history(wallet,condition_id,outcome,cost,pnl,avg_price,exit_price,ts,state,title,slug,event_slug,"
+                      "category) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(wallet,condition_id,outcome) DO UPDATE SET cost=excluded.cost, "
+                      "pnl=excluded.pnl, avg_price=excluded.avg_price, exit_price=excluded.exit_price, ts=excluded.ts, state=excluded.state",
+                      done)
+        c.execute("DELETE FROM predict_history WHERE wallet=? AND ts < ?", (w, floor))
+        c.execute("COMMIT")
+    except BaseException:
+        c.execute("ROLLBACK")
+        raise
 
 
 # --- the wider pool of wallets ------------------------------------------------------------------
@@ -520,6 +552,11 @@ def card(row: dict[str, Any], c: dict[str, Any]) -> str:
 
 
 async def run_once() -> str | None:
+    with settings():   # read once per look, not once per wallet
+        return await _run_once()
+
+
+async def _run_once() -> str | None:
     await upkeep()
     try:
         await refresh_pool()
@@ -608,18 +645,18 @@ async def run_once() -> str | None:
 class _Record:
     """One wallet's resolved bets in time order, to ask "what was its record before T?" quickly."""
 
-    def __init__(self, rows: list[dict[str, Any]]):
-        rows = sorted((r for r in rows if r["cost"] >= 1), key=lambda r: r["ts"])
-        self.ts = [r["ts"] for r in rows]
+    def __init__(self, rows: list[tuple[Any, ...]]):
+        rows = sorted(rows, key=lambda r: r[7])
+        self.ts = [r[7] for r in rows]
         self.cum = [(0, 0, 0, 0.0, 0.0)]
         n = won = lost = 0
         cost = pnl = 0.0
         for r in rows:
             n += 1
-            won += r["pnl"] > 0.005
-            lost += r["pnl"] < -0.005
-            cost += r["cost"]
-            pnl += r["pnl"]
+            won += r[4] > 0.005
+            lost += r[4] < -0.005
+            cost += r[3]
+            pnl += r[4]
             self.cum.append((n, won, lost, cost, pnl))
 
     def tally(self, t_from: int, t_to: int) -> dict[str, Any]:
@@ -629,53 +666,62 @@ class _Record:
                 "roi": round(100 * pnl / cost, 1) if cost > 0 else None, "pnl": pnl, "avg_bet": cost / n if n else 0}
 
 
-def _events(days: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Every market outcome of the last `days` that a ranked wallet bet on, with who was in and how it ended."""
-    rows = [dict(r) for r in db.all("SELECT * FROM predict_history WHERE state IN ('won','lost','flat')")]
-    by_w: dict[str, list[dict[str, Any]]] = defaultdict(list)
+def _events(days: int, conn: sqlite3.Connection, names: dict[str, str]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Every market outcome of the last `days` that a rated wallet bet on, with who was in (and how good each was
+    then) and how it ended. Reads through `conn`, which may be a connection of the backtest's own thread."""
+    cur = conn.execute("SELECT wallet, condition_id, outcome, cost, pnl, avg_price, exit_price, ts FROM predict_history "
+                       "WHERE state IN ('won','lost','flat') AND cost >= 1")
+    cur.row_factory = None   # plain tuples: a few hundred thousand rows must stay small
+    rows = []
+    while batch := cur.fetchmany(5000):
+        rows += batch
+    by_w: dict[str, list[tuple[Any, ...]]] = defaultdict(list)
     for r in rows:
-        by_w[r["wallet"]].append(r)
+        by_w[r[0]].append(r)
     rec = {w: _Record(v) for w, v in by_w.items()}
-    names = {w: (s.get("name") or "") for w, s in ((db.kv_get("wallet_rank", {}) or {}).get("wallets") or {}).items()}
-    groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-    by_cond: dict[str, set[str]] = defaultdict(set)
-    for r in rows:
-        if r["cost"] >= 1:
-            groups[(r["condition_id"], r["outcome"])].append(r)
-            by_cond[r["condition_id"]].add(r["outcome"])
     floor = db.now() - days * 86400
-    times = {r["condition_id"]: r for r in (dict(x) for x in db.all("SELECT * FROM market_times"))}
+    groups: dict[tuple[str, str], list[tuple[Any, ...]]] = defaultdict(list)
+    for r in rows:
+        groups[(r[1], r[2])].append(r)
+    by_cond: dict[str, list[str]] = defaultdict(list)
+    for cond, outcome in groups:
+        by_cond[cond].append(outcome)
+    min_usd = float(cfg("min_usd"))
+    qcache: dict[tuple[str, int], tuple[float | None, dict[str, Any]]] = {}
+
+    def judge(w: str, before: int) -> tuple[float | None, dict[str, Any]]:
+        k = (w, before // 3600)   # a wallet's record an hour either way is the same record
+        if k not in qcache:
+            t_all = rec[w].tally(0, before)
+            qcache[k] = (quality(t_all, rec[w].tally(before - 30 * 86400, before)), t_all)
+        return qcache[k]
+
     out = []
     for (cond, outcome), g in groups.items():
-        t = min(r["ts"] for r in g)
+        t = min(r[7] for r in g)
         if t < floor:
             continue
-        before = t - 86400   # only bets that resolved a day or more before this one count toward a wallet's record
+        before = t - 86400   # only bets that ended a day or more before this one count toward a wallet's record
         wallets = []
         for r in g:
-            wr = rec[r["wallet"]]
-            wallets.append({"wallet": r["wallet"], "name": names.get(r["wallet"]) or r["wallet"][:8], "usd": r["cost"],
-                            "avg_price": r["avg_price"], "exit": r["exit_price"],
-                            "t_all": wr.tally(0, before), "t_30": wr.tally(before - 30 * 86400, before)})
-        others = [r for o in by_cond[cond] if o != outcome for r in groups[(cond, o)]]
-        against = [{"wallet": r["wallet"], "usd": r["cost"], "t_all": rec[r["wallet"]].tally(0, before),
-                    "t_30": rec[r["wallet"]].tally(before - 30 * 86400, before)} for r in others]
-        exits = [r["exit_price"] for r in g if r["exit_price"] is not None]
-        held = [x for x in exits if x <= 0.03 or x >= 0.97]
+            q, t_all = judge(r[0], before)
+            wallets.append({"name": names.get(r[0]) or r[0][:8], "usd": r[3], "avg_price": r[5], "q": q,
+                            "avg_bet": t_all["avg_bet"], "fresh": q is None and is_fresh(t_all, r[3])})
+        against = sum(1 for o in by_cond[cond] if o != outcome for r in groups[(cond, o)]
+                      if r[3] >= min_usd and judge(r[0], before)[0] is not None)
+        exits = [(r[6], r[3]) for r in g if r[6] is not None]
+        held = [x for x, _ in exits if x <= 0.03 or x >= 0.97]
         if held:
             result, how = (1.0 if sum(held) / len(held) >= 0.5 else 0.0), "resolved"
         elif exits:
-            w = sum(r["cost"] for r in g if r["exit_price"] is not None)
-            result, how = sum(r["exit_price"] * r["cost"] for r in g if r["exit_price"] is not None) / w, "they sold"
+            result, how = sum(x * c for x, c in exits) / sum(c for _, c in exits), "they sold"
         else:
             continue
-        mt = times.get(cond) or {}
-        out.append({"cond": cond, "outcome": outcome, "ts": t, "title": g[0]["title"], "event_slug": g[0]["event_slug"] or g[0]["slug"],
-                    "wallets": wallets, "against": against, "result": result, "how": how,
-                    "end_ts": mt.get("end_ts")})
+        if not any(w["q"] is not None for w in wallets):
+            continue   # no rule ever bets where no proven wallet was
+        out.append({"cond": cond, "outcome": outcome, "ts": t, "wallets": wallets, "against": against, "result": result, "how": how})
     out.sort(key=lambda e: e["ts"])
-    span = {"wallets": len(by_w), "bets": len(rows), "from_ts": min((r["ts"] for r in rows), default=None),
-            "markets": len(out)}
+    span = {"wallets": len(by_w), "bets": len(rows), "from_ts": min((r[7] for r in rows), default=None), "markets": len(groups)}
     return out, span
 
 
@@ -687,20 +733,13 @@ def _simulate(events: list[dict[str, Any]], min_wallets: int, min_score: int, ke
     day, day_eq = "", start
     n = won = lost = 0
     staked = 0.0
-    curve, bets = [{"ts": events[0]["ts"] if events else db.now(), "equity": start}], []
+    curve, bets = [{"ts": events[0]["ts"] if events else int(time.time()), "equity": start}], []
     for e in events:
-        agree, against, fresh = [], [], 0
-        for w in e["wallets"]:
-            q = quality(w["t_all"], w["t_30"])
-            if q is not None and w["usd"] >= min_usd:
-                agree.append({"name": w["name"], "q": q, "usd": w["usd"], "avg_bet": w["t_all"]["avg_bet"], "avg_price": w["avg_price"]})
-            elif q is None and is_fresh(w["t_all"], w["usd"]):
-                fresh += 1
+        agree = [w for w in e["wallets"] if w["q"] is not None and w["usd"] >= min_usd]
         if len(agree) < min_wallets:
             continue
-        for w in e["against"]:
-            if w["usd"] >= min_usd and quality(w["t_all"], w["t_30"]) is not None:
-                against.append(w)
+        fresh = sum(1 for w in e["wallets"] if w["fresh"])
+        against = [{}] * e["against"]
         cost = sum(a["usd"] for a in agree)
         entry = min(0.99, sum(a["avg_price"] * a["usd"] for a in agree) / cost + BT_SLIP)
         if entry > max_px or entry < min_px:
@@ -726,10 +765,9 @@ def _simulate(events: list[dict[str, Any]], min_wallets: int, min_score: int, ke
         dd = max(dd, (peak - eq) / peak if peak else 0)
         if keep:
             curve.append({"ts": e["ts"], "equity": round(eq, 2)})
-            bets.append({"ts": e["ts"], "title": e["title"], "outcome": e["outcome"], "score": sc, "parts": parts, "why": why,
+            bets.append({"ts": e["ts"], "cond": e["cond"], "outcome": e["outcome"], "score": sc, "parts": parts, "why": why,
                          "wallets": [a["name"] for a in agree], "entry": round(entry, 4), "result": round(e["result"], 4),
-                         "how": e["how"], "usd": usd, "pnl": round(usd * ret, 2),
-                         "url": f"https://polymarket.com/event/{e['event_slug']}" if e["event_slug"] else ""})
+                         "how": e["how"], "usd": usd, "pnl": round(usd * ret, 2)})
     out = {"min_wallets": min_wallets, "min_score": min_score, "bets": n, "won": won, "lost": lost,
            "win_rate": round(100 * won / (won + lost), 1) if won + lost else None, "staked": round(staked, 2),
            "profit": round(eq - start, 2), "roi": round(100 * (eq - start) / staked, 1) if staked else None,
@@ -741,23 +779,93 @@ def _simulate(events: list[dict[str, Any]], min_wallets: int, min_score: int, ke
     return out
 
 
-def backtest(days: int = BT_DAYS) -> dict[str, Any]:
-    """Replay the last `days` with every rule in the grid, and in detail with the rule in Settings."""
-    events, span = _events(days)
-    grid = [_simulate(events, w, s) for w in GRID_WALLETS for s in GRID_SCORES]
-    mine = _simulate(events, int(cfg("min_wallets")), int(cfg("min_score")), keep=True)
+def _compute(days: int, o: dict[str, Any], names: dict[str, str], path: str | None) -> dict[str, Any]:
+    """The backtest itself: pure arithmetic on a read of the history. Runs in a thread with a connection of its own."""
+    with settings(o):
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True) if path else db.conn()
+        try:
+            events, span = _events(days, conn, names)
+        finally:
+            if path:
+                conn.close()
+        grid = [_simulate(events, w, sc) for w in GRID_WALLETS for sc in GRID_SCORES]
+        mine = _simulate(events, int(cfg("min_wallets")), int(cfg("min_score")), keep=True)
     fair = [g for g in grid if g["bets"] >= 10 and g["min_wallets"] >= 2]
     best = max(fair, key=lambda g: (g["profit"], -g["max_drawdown"]), default=None)
-    res = {"ts": db.now(), "days": days, "span": span, "grid": grid, "current": mine,
-           "best": {"min_wallets": best["min_wallets"], "min_score": best["min_score"]} if best else None,
-           "start": float(cfg("dry_balance"))}
+    return {"ts": int(time.time()), "days": days, "span": span, "grid": grid, "current": mine,
+            "best": {"min_wallets": best["min_wallets"], "min_score": best["min_score"]} if best else None,
+            "start": float(o["dry_balance"])}
+
+
+def _finish(res: dict[str, Any]) -> dict[str, Any]:
+    """Titles and links for the bets listed (only those), then keep the result."""
+    conds = {b["cond"] for b in res["current"].get("list", [])}
+    if conds:
+        info = {r["condition_id"]: r for r in db.all(
+            f"SELECT condition_id, MAX(title) AS title, MAX(event_slug) AS ev, MAX(slug) AS slug FROM predict_history "
+            f"WHERE condition_id IN ({','.join('?' * len(conds))}) GROUP BY condition_id", tuple(conds))}
+        for b in res["current"]["list"]:
+            r = info.get(b["cond"])
+            slug = r and (r["ev"] or r["slug"])
+            b["title"] = r["title"] if r else ""
+            b["url"] = f"https://polymarket.com/event/{slug}" if slug else ""
     db.kv_set("predict_backtest", res)
     return res
+
+
+def _names() -> dict[str, str]:
+    return {w: (s.get("name") or "") for w, s in ((db.kv_get("wallet_rank", {}) or {}).get("wallets") or {}).items()}
+
+
+def backtest(days: int = BT_DAYS) -> dict[str, Any]:
+    """Replay the last `days` here and now (tests, and the in-memory database)."""
+    return _finish(_compute(days, opts(), _names(), None))
+
+
+_bt_task: asyncio.Task[Any] | None = None
+APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+async def _in_child(days: int, o: dict[str, Any], names: dict[str, str], path: str) -> dict[str, Any]:
+    """Run _compute in a separate Python process. A thread was not enough: with a few hundred thousand bets, building
+    and freeing them held Python's lock for most of a second at a time, and the web page froze with it."""
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", "from app import predict; predict._child()", cwd=APP_ROOT,
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    out, err = await proc.communicate(json.dumps({"days": days, "opts": o, "names": names, "path": path}).encode())
+    if proc.returncode != 0:
+        raise RuntimeError("backtest failed: " + err.decode(errors="replace")[-300:])
+    return json.loads(out)
+
+
+def _child() -> None:
+    a = json.load(sys.stdin)
+    json.dump(_compute(a["days"], a["opts"], a["names"], a["path"]), sys.stdout)
+
+
+async def backtest_async(days: int = BT_DAYS) -> dict[str, Any]:
+    """The same in a process of its own, so the web page and the other desks keep running meanwhile. One at a time."""
+    global _bt_task
+    if _bt_task is None or _bt_task.done():
+        path = db.path()
+        if not path:
+            return backtest(days)
+        _bt_task = asyncio.create_task(_in_child(days, opts(), _names(), path))
+    return _finish(await asyncio.shield(_bt_task))
+
+
+def backtest_running() -> bool:
+    return _bt_task is not None and not _bt_task.done()
 
 
 # --- the tab ------------------------------------------------------------------------------------
 
 def view() -> dict[str, Any]:
+    with settings():
+        return _view()
+
+
+def _view() -> dict[str, Any]:
     p = portfolio()
     held = p.pop("held")
     picks = []
@@ -781,4 +889,4 @@ def view() -> dict[str, Any]:
                                          "min_usd", "max_price", "min_price", "max_move", "max_days", "min_resolved", "min_roi",
                                          "dry_balance")},
             "day_stop": loss_stopped(p["equity"]) if p["bets"] else False,
-            "backtest": bt, "history_rows": {"bets": hist["n"], "wallets": hist["w"], "from_ts": hist["t"]}}
+            "backtest": bt, "backtest_running": backtest_running(), "history_rows": {"bets": hist["n"], "wallets": hist["w"], "from_ts": hist["t"]}}

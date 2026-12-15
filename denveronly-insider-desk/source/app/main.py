@@ -553,12 +553,19 @@ async def put_settings(values: dict[str, Any] = Body(...)) -> dict[str, Any]:
 BACKTEST_EVERY = 6 * 3600
 
 
+def _bg(work: Any) -> None:
+    t = asyncio.create_task(work)
+    _copy_bg.add(t)
+    t.add_done_callback(lambda done: (_copy_bg.discard(done), done.cancelled() or done.exception()))
+
+
 @app.get("/api/predict")
 async def predict_view() -> dict[str, Any]:
     """PredictBOT: balance, open bets, scored outcomes, simulated trades and the backtest."""
     bt = db.kv_get("predict_backtest")
-    if (not bt or db.now() - bt.get("ts", 0) > BACKTEST_EVERY) and db.one("SELECT 1 AS x FROM predict_history LIMIT 1"):
-        predict.backtest()
+    if (not bt or db.now() - bt.get("ts", 0) > BACKTEST_EVERY) and not predict.backtest_running() \
+            and db.one("SELECT 1 AS x FROM predict_history LIMIT 1"):
+        _bg(predict.backtest_async())   # in its own thread: the page answers now and shows it when done
     d = predict.view()
     d["desk"] = _desk_view(BY_NAME["predict"])
     d["rank_desk"] = _desk_view(BY_NAME["rank"])
@@ -570,7 +577,7 @@ async def predict_backtest() -> dict[str, Any]:
     """Replay the last 60 days again now (with the rule in Settings and every rule in the grid)."""
     if not db.one("SELECT 1 AS x FROM predict_history LIMIT 1"):
         raise HTTPException(409, "no history yet: the Wallet Ranker fills it on its next run (Polymarket tab, Re-rank now)")
-    predict.backtest()
+    await predict.backtest_async()
     return await predict_view()
 
 

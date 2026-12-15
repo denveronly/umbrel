@@ -1790,7 +1790,7 @@ $("w-form").addEventListener("submit", (e) => {
 $("wallet").addEventListener("click", (e) => { if (e.target === $("wallet")) $("wallet").close(); });  // click on the backdrop
 
 // --- PredictBOT tab: dry-run bets where several proven wallets agree, scored out of 100 ---------------------------
-let predictState = null;
+let predictState = null, prRuleNote = "";
 const prOpen = new Set();
 const PR_PART = { agree: "Agreement", quality: "Their record", conviction: "Bet size", timing: "Timing", fresh: "Fresh wallet", price: "Price" };
 function scoreParts(parts, max) {
@@ -1905,8 +1905,8 @@ function renderBacktest(d) {
     try { renderPredict(await api("/api/predict/backtest", { method: "POST" })); } catch (err) { e.currentTarget.textContent = err.message; } } }, "↻ Run again");
   if (!bt) {
     $("pr-bt-sub").replaceChildren();
-    box.replaceChildren(h("p", { class: "muted", style: "margin:0" }, d.history_rows.bets
-      ? "Not run yet." : "No history yet. The Wallet Ranker collects it on its next run: Polymarket tab, ↻ Re-rank now. Then come back here."), d.history_rows.bets ? run : "");
+    box.replaceChildren(h("p", { class: "muted", style: "margin:0" }, d.backtest_running ? "Replaying the history in the background… this can take a minute."
+      : d.history_rows.bets ? "Not run yet." : "No history yet. The Wallet Ranker collects it on its next run: Polymarket tab, ↻ Re-rank now. Then come back here."), d.history_rows.bets ? run : "");
     return;
   }
   const s = bt.span;
@@ -1922,13 +1922,20 @@ function renderBacktest(d) {
       h("td", { class: tone(g.roi) || "" }, g.roi === null ? "–" : pct(g.roi)), h("td", { class: tone(g.profit) || "" }, signed2(g.profit)),
       h("td", {}, g.max_drawdown + "%"), h("td", {}, usd2(g.end)),
       h("td", {}, mine(g) || g.min_wallets < 2 ? "" : h("button", { type: "button", class: "ghost", style: "font-size:11px", onclick: async (e) => {
-        e.currentTarget.disabled = true;
-        await api("/api/settings", { method: "PUT", body: { predict_min_wallets: g.min_wallets, predict_min_score: g.min_score } });
-        renderPredict(await api("/api/predict/backtest", { method: "POST" }));
+        const b = e.currentTarget; b.disabled = true; b.textContent = "saving…";
+        try { await api("/api/settings", { method: "PUT", body: { predict_min_wallets: g.min_wallets, predict_min_score: g.min_score } }); }
+        catch (err) { b.disabled = false; b.textContent = "not saved: " + err.message; return; }
+        // the rule is live from the next look; show it at once, and replay your rule's details in the background
+        prRuleNote = `Now using ${g.min_wallets}+ wallets, score ${g.min_score}+. PredictBOT bets with it from its next look.`;
+        await loadPredict();
+        api("/api/predict/backtest", { method: "POST" }).then(renderPredict).catch(() => {});
       } }, "Use this rule"))))));
   const list = (c.list || []).slice(0, 60);
+  const stale = c.min_wallets !== r.min_wallets || c.min_score !== r.min_score;   // the rule changed since this replay
   box.replaceChildren(
-    h("p", { style: "margin:0 0 8px;font-size:13px" }, c.bets
+    prRuleNote ? h("p", { class: "up", style: "margin:0 0 8px;font-size:13px" }, prRuleNote) : "",
+    stale ? h("p", { class: "muted", style: "margin:0 0 8px;font-size:13px" }, "Replaying your new rule in the background…") : "",
+    h("p", { style: "margin:0 0 8px;font-size:13px" }, stale ? "" : c.bets
       ? [`Your rule (${r.min_wallets}+ wallets, score ${r.min_score}+) would have made `, h("b", { class: tone(c.profit) || "" }, signed2(c.profit)),
         ` on ${usd2(bt.start)}: ${c.bets} bets, ${c.win_rate ?? "–"}% won, ROI ${pct(c.roi)}, worst drop ${c.max_drawdown}%.`]
       : `Your rule (${r.min_wallets}+ wallets, score ${r.min_score}+) would not have made a single bet in this history.`),
