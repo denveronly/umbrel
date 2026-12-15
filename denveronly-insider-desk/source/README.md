@@ -266,6 +266,10 @@ It never sends an order to Polymarket.
   a grid of others ("Use this rule" switches to one). A rough guide: the wallets are today's top list, Polymarket does
   not say when a wallet bought (each bet counts at the wallets' average price plus 2¢), and a wallet's record only uses
   bets that ended at least a day earlier.
+* **Wallets** (since 1.13.1): besides the Whale Tracker's top 50, PredictBOT rates the top wallets of 12 leaderboards
+  (week, month, all time; overall, sports, politics, crypto) and reads the buys of the proven ones itself. A wallet
+  that still holds the same outcome counts toward agreement too, as long as at least one proven wallet bought it in
+  the window. Proven by default: 20+ resolved bets and ROI 3%+ (1.13.0 had 30 and 5%, which left 7 wallets and no overlap).
 * Needs the Whale Tracker (its feed of the top wallets' buys) and the Wallet Ranker switched on.
 
 ## Liked signals
