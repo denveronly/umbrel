@@ -4,7 +4,7 @@ name: Insider Desk
 tagline: Desks that read insider, Congress, whale and crypto moves and ping Telegram
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.12.2"
+version: "1.13.0"
 port: 60088
 description: >-
   Insider Desk watches public record feeds around the clock and pings Telegram
@@ -72,6 +72,9 @@ releaseNotes: >-
   Polymarket's feed or the bot. New tick (off): still copy a late buy if the price has not moved.
   1.12.2: the real cause of "too late" buys. Polymarket's network handed CopyBot lists of trades
   and prices up to 5 minutes old. Every question is now answered fresh, for all CopyBots.
+  1.13.0: new PredictBOT tab (dry run only). It bets pretend money only where several proven wallets
+  bought the same outcome, scored out of 100, with small fixed bets and a daily loss stop, and replays
+  the last 60 days so you can see which rule would have made money.
 dependencies: []
 path: ""
 defaultUsername: ""
