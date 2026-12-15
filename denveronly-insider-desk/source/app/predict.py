@@ -527,6 +527,12 @@ def candidates(proven: dict[str, dict[str, Any]], ranked: dict[str, dict[str, An
     return out
 
 
+def _open_in_event(slug: str) -> int:
+    """Open bets on markets of one event (e.g. every "Bitcoin in December" price line): they win or lose together."""
+    return db.one("SELECT COUNT(*) AS n FROM (SELECT token_id FROM predict_trades WHERE event_slug=? OR slug=? GROUP BY token_id "
+                  "HAVING SUM(CASE WHEN side='BUY' THEN shares ELSE -shares END) > 0.01)", (slug, slug))["n"]
+
+
 def bots() -> set[str]:
     """Wallets that buy so often they look like trading bots or market makers (Flaznorp: ~9,000 buys a day).
     Their buy says little about who will win, so they count neither for nor against."""
@@ -598,6 +604,7 @@ async def _run_once() -> str | None:
     made = 0
     max_px, min_px, max_move = float(cfg("max_price")), float(cfg("min_price")), float(cfg("max_move"))
     max_days, need = int(cfg("max_days")), int(cfg("min_score"))
+    max_drop, per_event = float(cfg("max_drop")), int(cfg("max_per_event"))
     for c in sorted(fresh_cands, key=lambda c: -len(c["agree"])):
         m = info.get(c["condition_id"])
         side = side_of(m, c["outcome"], c.get("outcome_index")) if m else None
@@ -623,6 +630,10 @@ async def _run_once() -> str | None:
             skip = f"price {price * 100:.1f}¢ is under {min_px * 100:.0f}¢"
         elif move is not None and move > max_move:
             skip = f"price ran up {move * 100:.1f}¢ since the wallets bought (limit {max_move * 100:.0f}¢)"
+        elif move is not None and max_drop and -move > max_drop:
+            skip = f"price fell {-move * 100:.1f}¢ since the wallets bought (limit {max_drop * 100:.0f}¢): the game may have turned"
+        elif per_event and (c.get("event_slug") or c.get("slug")) and _open_in_event(c.get("event_slug") or c.get("slug")) >= per_event:
+            skip = f"already {per_event} open bet{'s' if per_event > 1 else ''} on this event (they rise and fall together)"
         elif max_days and times.get("end_ts") and times["end_ts"] - db.now() > max_days * 86400:
             skip = f"market ends in {(times['end_ts'] - db.now()) // 86400} days (limit {max_days})"
         elif stopped:
@@ -655,7 +666,9 @@ async def _run_once() -> str | None:
                 _log(f"Telegram message not delivered: {e}", "warn")
     if made:
         snapshot(force=True)
-    note = f"{len(proven)} proven wallets, {len(cands)} outcomes with {cfg('min_wallets')}+ of them, {made} new bets"
+    open_n = len(p["held"]) + made
+    note = (f"{len(proven)} proven wallets, {len(cands)} outcomes with {cfg('min_wallets')}+ of them, "
+            f"{made} new bet{'s' if made != 1 else ''} this look, {open_n} open")
     return note + (" · daily loss stop on" if stopped else "")
 
 

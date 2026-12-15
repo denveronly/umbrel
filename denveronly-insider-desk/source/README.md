@@ -274,6 +274,8 @@ It never sends an order to Polymarket.
   ran inside the web server and froze the page while a few hundred wallets were rated.
 * Wallets that buy more than 300 times a day (trading bots, market makers) count neither for nor against an outcome
   (Settings > PredictBOT). 1.13.3 also fixed the wider pool's buys being misread on older installs, so they never counted.
+* At most 2 open bets per event (every "Bitcoin in December" price line wins or loses together), and no bet when the
+  price fell more than 15¢ below what the wallets paid (in-play, the game has likely turned). Both in Settings (1.13.4).
 * Needs the Whale Tracker (its feed of the top wallets' buys) and the Wallet Ranker switched on.
 
 ## Liked signals

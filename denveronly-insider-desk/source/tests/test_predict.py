@@ -40,9 +40,11 @@ def gamma(monkeypatch):
 
     async def get(url, params=None, **kw):
         state["asked"].append((url, params))
-        return Resp([{"conditionId": COND, "outcomes": '["Yes","No"]', "clobTokenIds": '["111","222"]',
+        conds = [v for k, v in (params or []) if k == "condition_ids"] or [COND]
+        return Resp([{"conditionId": c, "outcomes": '["Yes","No"]',
+                      "clobTokenIds": '["111","222"]' if c == COND else json.dumps([c + "-1", c + "-2"]),
                       "outcomePrices": json.dumps([str(state["price"]), str(round(1 - state["price"], 3))]),
-                      "closed": state["closed"], "active": True}])
+                      "closed": state["closed"], "active": True} for c in conds])
     monkeypatch.setattr(net, "get", get)
     return state
 
@@ -74,7 +76,7 @@ def test_three_proven_wallets_on_one_side_make_a_dry_bet(gamma):
     for w in (A, B, C, D):
         buy(w)
     note = run(predict.run_once())
-    assert "1 new bets" in note
+    assert "1 new bet this look" in note
     t = db.one("SELECT * FROM predict_trades")
     assert t["side"] == "BUY" and t["token_id"] == "111" and abs(t["price"] - 0.42) < 1e-9   # 1¢ over the price shown
     assert 2.0 <= t["usd"] <= 4.0   # 2% of $100, up to twice that with a high score
@@ -232,3 +234,20 @@ def test_old_whale_trades_table_and_busy_bots(gamma):
     assert pick["title"] == "Will it rain?"
     assert sorted(w["name"] for w in json.loads(pick["wallets"])) == ["alpha", "beta", "gamma"]
     assert db.one("SELECT COUNT(*) AS n FROM predict_trades")["n"] == 1
+
+
+def test_one_event_and_a_falling_price_are_limited(gamma):
+    config.set_many({"predict_enabled": True, "predict_min_score": 0, "predict_max_per_event": 1})
+    rank(**{A: ("alpha", good()), B: ("beta", good())})
+    for w in (A, B):
+        buy(w)
+    run(predict.run_once())
+    assert db.one("SELECT COUNT(*) AS n FROM predict_trades")["n"] == 1
+    for w in (A, B):   # another market of the same event (buy() puts every market in "rain-event")
+        buy(w, cond="0xbeef")
+    run(predict.run_once())
+    assert "on this event" in db.one("SELECT why FROM predict_picks WHERE condition_id='0xbeef'")["why"]
+    config.set_many({"predict_max_per_event": 0})
+    gamma["price"] = 0.20   # 20¢ under what they paid
+    run(predict.run_once())
+    assert "price fell" in db.one("SELECT why FROM predict_picks WHERE condition_id='0xbeef'")["why"]

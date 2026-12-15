@@ -244,6 +244,12 @@ FIELDS: list[Field] = [
     Field("predict_min_price", 0.05, "float", "Never bet below (price, 0-1)", "PredictBOT", lo=0.01, hi=0.9),
     Field("predict_max_move", 0.05, "float", "Skip if the price ran up more than (0-1)", "PredictBOT",
           "0.05 = 5¢ above what the wallets paid on average: the edge is gone.", lo=0, hi=0.5),
+    Field("predict_max_drop", 0.15, "float", "Skip if the price fell more than (0-1)", "PredictBOT",
+          "0.15 = 15¢ below what the wallets paid: in-play that usually means the game turned against them. 0 = off.",
+          lo=0, hi=1),
+    Field("predict_max_per_event", 2, "int", "Most open bets on one event", "PredictBOT",
+          "Markets of one event (every \"Bitcoin in December\" price line, both sides of a match) win or lose together. "
+          "0 = no limit.", lo=0, hi=50),
     Field("predict_max_days", 30, "int", "Skip markets ending more than (days) away", "PredictBOT", "0 = no limit.", lo=0, hi=3650),
     Field("predict_telegram", True, "bool", "Telegram message for every PredictBOT bet", "PredictBOT"),
     Field("predict_interval_s", 60, "int", "Look every (seconds)", "PredictBOT",
