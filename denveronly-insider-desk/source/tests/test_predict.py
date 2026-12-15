@@ -212,3 +212,23 @@ def test_wider_pool_and_its_buys(monkeypatch, gamma):
     assert len(json.loads(db.one("SELECT wallets FROM predict_picks")["wallets"])) == 3
     config.set_many({"predict_more_wallets": False})
     assert predict.pool() == []
+
+
+def test_old_whale_trades_table_and_busy_bots(gamma):
+    # an Umbrel installed before outcome_index existed has it as the LAST column of whale_trades
+    db.run("DROP TABLE whale_trades")
+    db.run("CREATE TABLE whale_trades (id INTEGER PRIMARY KEY, uid TEXT UNIQUE NOT NULL, wallet TEXT NOT NULL, condition_id TEXT NOT NULL, "
+           "outcome TEXT, size REAL, price REAL, usd REAL, ts INTEGER NOT NULL, title TEXT, slug TEXT, event_slug TEXT, outcome_index INTEGER)")
+    config.set_many({"predict_enabled": True, "predict_min_score": 0, "predict_min_wallets": 3})
+    rank(**{A: ("alpha", good()), B: ("beta", good()), C: ("gamma", good()), D: ("botty", good())})
+    buy(A)
+    for w in (B, C):   # the wider pool's buys sit in predict_buys
+        db.run("INSERT INTO predict_buys(uid,wallet,condition_id,outcome,outcome_index,size,price,usd,ts,title,slug,event_slug) "
+               "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (f"pb{w}", w, COND, "Yes", 0, 7500, 0.4, 3000.0, db.now() - 300, "Will it rain?", "rain", "rain-event"))
+    for i in range(400):   # D buys all day long: a bot, ignored
+        buy(D, usd=600, ago=60 + i)
+    run(predict.run_once())
+    pick = db.one("SELECT * FROM predict_picks")
+    assert pick["title"] == "Will it rain?"
+    assert sorted(w["name"] for w in json.loads(pick["wallets"])) == ["alpha", "beta", "gamma"]
+    assert db.one("SELECT COUNT(*) AS n FROM predict_trades")["n"] == 1

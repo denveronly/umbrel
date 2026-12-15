@@ -272,6 +272,8 @@ It never sends an order to Polymarket.
   the window. Proven by default: 20+ resolved bets and ROI 3%+ (1.13.0 had 30 and 5%, which left 7 wallets and no overlap).
 * The backtest runs in a separate process and the Ranker writes each wallet's bets in one go (1.13.2): in 1.13.1 both
   ran inside the web server and froze the page while a few hundred wallets were rated.
+* Wallets that buy more than 300 times a day (trading bots, market makers) count neither for nor against an outcome
+  (Settings > PredictBOT). 1.13.3 also fixed the wider pool's buys being misread on older installs, so they never counted.
 * Needs the Whale Tracker (its feed of the top wallets' buys) and the Wallet Ranker switched on.
 
 ## Liked signals

@@ -236,6 +236,9 @@ FIELDS: list[Field] = [
           "A wallet is proven when it has at least this many resolved bets, the ROI below, and is not losing money this month.",
           lo=5, hi=1000),
     Field("predict_min_roi", 3, "float", "Proven: ROI at least (percent)", "PredictBOT", lo=-100, hi=1000),
+    Field("predict_max_buys_day", 300, "int", "Ignore wallets buying more than (times a day)", "PredictBOT",
+          "Wallets that buy thousands of times a day are trading bots or market makers: their buys say little about "
+          "who wins. 0 = count every wallet.", lo=0, hi=100000),
     Field("predict_max_price", 0.85, "float", "Never bet above (price, 0-1)", "PredictBOT",
           "Near-certain outcomes pay little and one upset wipes out many wins.", lo=0.05, hi=0.99),
     Field("predict_min_price", 0.05, "float", "Never bet below (price, 0-1)", "PredictBOT", lo=0.01, hi=0.9),

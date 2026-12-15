@@ -468,8 +468,15 @@ def candidates(proven: dict[str, dict[str, Any]], ranked: dict[str, dict[str, An
     per: dict[str, dict[str, dict[str, dict[str, Any]]]] = defaultdict(lambda: defaultdict(dict))
     info: dict[tuple[str, str], dict[str, Any]] = {}
     seen: set[str] = set()
-    for t in db.all("SELECT * FROM whale_trades WHERE ts >= ? UNION ALL SELECT * FROM predict_buys WHERE ts >= ? ORDER BY ts",
-                    (floor, floor)):
+    # Columns named, never *: on an Umbrel installed before outcome_index existed, whale_trades has it as its last
+    # column, and a UNION of * matched columns by position (1.13.1/1.13.2 read predict_buys' price as dollars and
+    # its time as the title, so the wider pool's buys never counted).
+    cols = "uid, wallet, condition_id, outcome, outcome_index, size, price, usd, ts, title, slug, event_slug"
+    busy = bots()
+    for t in db.all(f"SELECT {cols} FROM whale_trades WHERE ts >= ? UNION ALL SELECT {cols} FROM predict_buys WHERE ts >= ? "
+                    "ORDER BY ts", (floor, floor)):
+        if t["wallet"].lower() in busy:
+            continue
         if t["uid"] in seen:
             continue
         seen.add(t["uid"])
@@ -486,7 +493,7 @@ def candidates(proven: dict[str, dict[str, Any]], ranked: dict[str, dict[str, An
         marks = ",".join("?" * len(per))
         for h in db.all(f"SELECT * FROM predict_open WHERE ts >= ? AND cost >= ? AND condition_id IN ({marks})",
                         (db.now() - HOLD_STALE, min_usd, *per.keys())):
-            if h["wallet"] in proven:
+            if h["wallet"] in proven and h["wallet"] not in busy:
                 holds[h["condition_id"]][h["outcome"] or ""][h["wallet"]] = {"usd": h["cost"], "avg_price": h["avg_price"]}
     out = []
     for cond, outs in per.items():
@@ -518,6 +525,18 @@ def candidates(proven: dict[str, dict[str, Any]], ranked: dict[str, dict[str, An
                         "fresh": fresh, "usd": usd, "whale_price": usd / size if size else None,
                         "first": min(a["first"] for a in bought), "last": max(a["last"] for a in bought)})
     return out
+
+
+def bots() -> set[str]:
+    """Wallets that buy so often they look like trading bots or market makers (Flaznorp: ~9,000 buys a day).
+    Their buy says little about who will win, so they count neither for nor against."""
+    lim = int(cfg("max_buys_day"))
+    if not lim:
+        return set()
+    since = db.now() - 86400
+    return {r["w"].lower() for r in db.all(
+        "SELECT wallet AS w FROM (SELECT wallet FROM whale_trades WHERE ts >= ? UNION ALL SELECT wallet FROM predict_buys WHERE ts >= ?) "
+        "GROUP BY wallet HAVING COUNT(*) > ?", (since, since, lim))}
 
 
 def _held_markets() -> set[str]:
@@ -572,7 +591,7 @@ async def _run_once() -> str | None:
     cands = candidates(proven, ranked)
     held = _held_markets()
     fresh_cands = [c for c in cands if c["condition_id"] not in held]
-    info = await markets([c["condition_id"] for c in fresh_cands]) if fresh_cands else {}
+    info = await markets([c["condition_id"] for c in fresh_cands], closed_too=True) if fresh_cands else {}
     p = portfolio()
     stopped = loss_stopped(p["equity"])
     cash = p["cash"]
