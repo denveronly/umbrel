@@ -17,7 +17,7 @@ from urllib.parse import quote
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
-from . import __version__, auth, config, copytrade, db, deep, llm, marks, net, scoring, wallets
+from . import __version__, auth, config, copytrade, db, deep, llm, marks, net, predict, scoring, wallets
 from .bots import brief, chain, congress, convergence, form4, hyper, results, whales
 
 WEB = os.path.join(os.path.dirname(__file__), "web")
@@ -56,6 +56,8 @@ DESKS = [
     Desk("copy", "CopyBot", "Copies the buys and sells of the wallets you chose (Settings > CopyBot)",
          copytrade.run_once, lambda: config.get("copy_interval_s"), copytrade.any_enabled, timeout=300,
          retry_floor=10.0, retry_cap=60.0),   # a copy made minutes late is a copy not made: one bad answer must not pause the looking
+    Desk("predict", "PredictBOT", "Dry-run bets where several proven wallets agree, scored out of 100 (PredictBOT tab)",
+         predict.run_once, lambda: config.get("predict_interval_s"), lambda: config.get("predict_enabled"), timeout=300),
     Desk("convergence", "Convergence", "Scores every survivor out of 100; Claude makes the judgement calls",
          convergence.run_once, lambda: 20, timeout=1800),
     Desk("brief", "Brief", "Five-line Telegram alerts and the daily digest", brief.run_once, lambda: 60),
@@ -545,6 +547,42 @@ async def put_settings(values: dict[str, Any] = Body(...)) -> dict[str, Any]:
         BY_NAME["form4"].kick.set()
     db.log("desk", "settings changed: " + ", ".join(sorted(values)))
     return {"ok": True}
+
+
+BACKTEST_EVERY = 6 * 3600
+
+
+@app.get("/api/predict")
+async def predict_view() -> dict[str, Any]:
+    """PredictBOT: balance, open bets, scored outcomes, simulated trades and the backtest."""
+    bt = db.kv_get("predict_backtest")
+    if (not bt or db.now() - bt.get("ts", 0) > BACKTEST_EVERY) and db.one("SELECT 1 AS x FROM predict_history LIMIT 1"):
+        predict.backtest()
+    d = predict.view()
+    d["desk"] = _desk_view(BY_NAME["predict"])
+    d["rank_desk"] = _desk_view(BY_NAME["rank"])
+    return d
+
+
+@app.post("/api/predict/backtest")
+async def predict_backtest() -> dict[str, Any]:
+    """Replay the last 60 days again now (with the rule in Settings and every rule in the grid)."""
+    if not db.one("SELECT 1 AS x FROM predict_history LIMIT 1"):
+        raise HTTPException(409, "no history yet: the Wallet Ranker fills it on its next run (Polymarket tab, Re-rank now)")
+    predict.backtest()
+    return await predict_view()
+
+
+@app.post("/api/predict/refresh")
+async def predict_refresh() -> dict[str, Any]:
+    """Re-read the prices of PredictBOT's open bets now."""
+    await predict.upkeep()
+    return await predict_view()
+
+
+@app.post("/api/predict/reset-dry")
+async def predict_reset() -> dict[str, Any]:
+    return {"ok": True, "forgotten": predict.reset_dry()}
 
 
 @app.post("/api/desks/{name}/run")

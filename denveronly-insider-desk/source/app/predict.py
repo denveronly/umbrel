@@ -1,0 +1,665 @@
+"""PREDICTBOT: bets only where several proven Polymarket wallets agree. Dry run only.
+
+Copying one wallet copies its swings. PredictBOT instead waits until several wallets with a long, green track record
+buy the same outcome within a few hours, gives that outcome a score out of 100 and bets a small, fixed share of its
+balance only above a threshold, with a daily loss stop.
+
+The score (each part's maximum in brackets):
+  agreement (35)   how many proven wallets bought this outcome; proven wallets on the other side take points away
+  quality   (25)   how good those wallets are: ROI, win rate and how many resolved bets that is based on
+  conviction (15)  how big their buys are next to their own average bet
+  timing    (10)   bought before the game or event started (in-play buys earn less)
+  fresh      (5)   a young wallet with few bets put a lot of money on the same side (the classic insider pattern)
+  price     (10)   the price has not run away since the wallets bought; above the limit the bet is skipped outright
+
+Where the data comes from: the Whale Tracker's list of buys by the top wallets (table whale_trades) is the live feed;
+the Wallet Ranker's record of each wallet (kv wallet_rank) says who is proven. The Ranker also hands every bet it
+reads to remember(), which keeps them in predict_history for the backtest.
+
+The backtest replays those wallets' resolved bets of the last 60 days with the same score and sizing. It is a rough
+guide, not a promise: the wallets are today's top list (they are on it because they did well), the time a wallet
+bought is not in Polymarket's position data (only when it resolved), and a wallet's record is taken from its bets
+that resolved at least a day before, so it never sees the result it is scoring.
+
+Nothing is ever sent to Polymarket from here: the ledger (predict_trades) is simulated money.
+"""
+from __future__ import annotations
+
+import bisect
+import html
+import json
+import math
+from collections import defaultdict
+from datetime import datetime, timezone
+from typing import Any
+
+from . import config, db, net
+from .bots import brief
+from .bots.whales import market_times, unwrap
+
+NAME = "predict"
+GAMMA = "https://gamma-api.polymarket.com"
+FILL_SLIP = 0.01        # a simulated buy pays this much over the price shown, as a real order would
+BT_SLIP = 0.02          # in the backtest we come in after the wallets: this much over their average price
+BT_DAYS = 60
+FRESH_MAX_BETS = 15     # a wallet with fewer resolved bets than this is "fresh"
+FRESH_MIN_USD = 5000    # ... and counts only when it put at least this much in
+HISTORY_DAYS = 180      # predict_history keeps this much
+GRID_WALLETS = (1, 2, 3, 4)
+GRID_SCORES = (40, 50, 60, 70)
+MAX = {"agree": 35, "quality": 25, "conviction": 15, "timing": 10, "fresh": 5, "price": 10}
+DONE = ("BUY", "SELL", "REDEEM")
+
+
+def cfg(key: str) -> Any:
+    return config.get("predict_" + key)
+
+
+def _log(text: str, level: str = "info") -> None:
+    db.log(NAME, text, level)
+
+
+def _clip(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
+    return max(lo, min(hi, v))
+
+
+# --- who is proven --------------------------------------------------------------------------
+
+def quality(t_all: dict[str, Any] | None, t_30: dict[str, Any] | None = None) -> float | None:
+    """0..1 for a proven wallet, None for one that is not (too few bets, ROI under the floor, or red this month).
+
+    t_all / t_30: wallets._tally() of its resolved bets (n, won, lost, win_rate, roi, pnl, avg_bet)."""
+    if not t_all or (t_all.get("n") or 0) < int(cfg("min_resolved")):
+        return None
+    roi, win = t_all.get("roi"), t_all.get("win_rate")
+    if roi is None or roi < float(cfg("min_roi")):
+        return None
+    if t_30 and (t_30.get("n") or 0) >= 3 and (t_30.get("pnl") or 0) < 0:
+        return None   # "all green": a wallet losing money this month is not followed, whatever its record
+    q = 0.45 * _clip(roi / 30) + 0.35 * _clip(((win or 50) - 45) / 25) \
+        + 0.20 * _clip(math.log(t_all["n"] / max(1, int(cfg("min_resolved")))) / math.log(10))
+    return round(0.1 + 0.9 * q, 3)   # a proven wallet is never worth nothing
+
+
+def is_fresh(t_all: dict[str, Any] | None, usd: float) -> bool:
+    return (not t_all or (t_all.get("n") or 0) < FRESH_MAX_BETS) and usd >= FRESH_MIN_USD
+
+
+# --- the score ------------------------------------------------------------------------------
+
+def score(agree: list[dict[str, Any]], against: list[dict[str, Any]], *, fresh: int = 0,
+          move: float | None = None, timing: str | None = None) -> tuple[int, dict[str, int], list[str]]:
+    """Score one outcome. agree/against: proven wallets as {name, q, usd, avg_bet}. move: price now minus the
+    wallets' average price (None = unknown). timing: "pre" (bought before the start), "live" (in-play) or None."""
+    n = len(agree)
+    a = {0: 0, 1: 8, 2: 18, 3: 26, 4: 31}.get(n, 35)
+    a = max(0, a - 10 * len(against))
+    qual = round(25 * sum(w["q"] for w in agree) / n) if n else 0
+    ratios = [w["usd"] / w["avg_bet"] for w in agree if w.get("avg_bet")]
+    ratio = sorted(ratios)[len(ratios) // 2] if ratios else 1.0   # the middle wallet: one huge bet alone does not carry it
+    conv = round(_clip(6 + 4.5 * math.log2(max(ratio, 0.01)), 0, 15))
+    tim = {"pre": 10, "live": 4}.get(timing or "", 6)
+    fr = 5 if fresh else 0
+    lim = float(cfg("max_move"))
+    pr = 6 if move is None else 10 if move <= 0 else round(10 * _clip(1 - move / lim)) if lim > 0 else 0
+    parts = {"agree": a, "quality": qual, "conviction": conv, "timing": tim, "fresh": fr, "price": pr}
+    why = [f"{n} proven wallet{'s' if n != 1 else ''} bought it" + (f", {len(against)} on the other side" if against else "")
+           + (": " + ", ".join(w.get("name") or "?" for w in agree[:5]) if agree else ""),
+           f"their record: quality {round(100 * sum(w['q'] for w in agree) / n) if n else 0}/100",
+           f"they bet {ratio:.1f}× their usual size",
+           {"pre": "bought before the start", "live": "bought in-play"}.get(timing or "", "start time unknown")]
+    if fresh:
+        why.append(f"{fresh} fresh wallet{'s' if fresh > 1 else ''} with few bets put {brief.money(FRESH_MIN_USD)}+ on it too")
+    if move is not None:
+        why.append(f"price {'up' if move > 0 else 'down' if move < 0 else 'unchanged'} {abs(move) * 100:.1f}¢ since they bought")
+    return sum(parts.values()), parts, why
+
+
+def stake(equity: float, sc: int, min_score: int | None = None) -> float:
+    """A fixed small share of the balance: the set percent at the threshold, up to twice that at a score of 100."""
+    lo = int(cfg("min_score")) if min_score is None else min_score
+    mult = 1 + _clip((sc - lo) / max(1, 100 - lo))
+    return round(min(float(cfg("max_bet_usd")), equity * float(cfg("bet_pct")) / 100 * mult), 2)
+
+
+# --- history for the backtest (filled by the Wallet Ranker) ------------------------------------
+
+def remember(wallet: str, rows: list[dict[str, Any]]) -> None:
+    """Keep the resolved bets the Wallet Ranker just read for one wallet."""
+    floor = db.now() - HISTORY_DAYS * 86400
+    for r in rows:
+        if r.get("state") == "open" or (r.get("ts") or 0) < floor or not r.get("condition_id"):
+            continue
+        db.run("INSERT INTO predict_history(wallet,condition_id,outcome,cost,pnl,avg_price,exit_price,ts,state,title,slug,event_slug,category) "
+               "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(wallet,condition_id,outcome) DO UPDATE SET cost=excluded.cost, "
+               "pnl=excluded.pnl, avg_price=excluded.avg_price, exit_price=excluded.exit_price, ts=excluded.ts, state=excluded.state",
+               (wallet.lower(), r["condition_id"].lower(), r.get("outcome") or "", r.get("cost") or 0, r.get("pnl") or 0,
+                r.get("avg_price") or 0, r.get("exit_price"), r.get("ts") or 0, r.get("state"), (r.get("title") or "")[:200],
+                r.get("slug") or "", r.get("event_slug") or "", r.get("category") or ""))
+    db.run("DELETE FROM predict_history WHERE ts < ?", (floor,))
+
+
+# --- the ledger -------------------------------------------------------------------------------
+
+def portfolio() -> dict[str, Any]:
+    """Dry-run balance: the start you set, minus buys, plus payouts; open bets at the latest price."""
+    rows = db.all("SELECT token_id, MAX(title) AS title, MAX(outcome) AS outcome, MAX(event_slug) AS event_slug, MAX(id) AS last_id, "
+                  "MAX(score) AS score, MAX(condition_id) AS condition_id, "
+                  "SUM(CASE WHEN side='BUY' THEN usd ELSE 0 END) AS buy_usd, SUM(CASE WHEN side='BUY' THEN shares ELSE 0 END) AS buy_sh, "
+                  "SUM(CASE WHEN side<>'BUY' THEN usd ELSE 0 END) AS out_usd, SUM(CASE WHEN side<>'BUY' THEN shares ELSE 0 END) AS out_sh "
+                  "FROM predict_trades GROUP BY token_id ORDER BY last_id DESC")
+    prices = {r["token_id"]: r for r in db.all("SELECT * FROM predict_prices")}
+    bought = proceeds = realized = unrealized = value = 0.0
+    held, closed, wins = [], 0, 0
+    prices_ts = None
+    for r in rows:
+        avg = r["buy_usd"] / r["buy_sh"] if r["buy_sh"] else 0.0
+        left = max(0.0, r["buy_sh"] - r["out_sh"])
+        bought += r["buy_usd"]
+        proceeds += r["out_usd"]
+        got = r["out_usd"] - avg * min(r["out_sh"], r["buy_sh"])
+        realized += got
+        if left > 0.01:
+            p = prices.get(r["token_id"])
+            px = float(p["price"]) if p and p["price"] is not None else avg
+            if p:
+                prices_ts = min(prices_ts or p["ts"], p["ts"])
+            held.append({"token_id": r["token_id"], "title": r["title"], "outcome": r["outcome"], "shares": round(left, 2),
+                         "avg_price": round(avg, 4), "price": round(px, 4), "cost": round(left * avg, 2), "score": r["score"],
+                         "value": round(left * px, 2), "pnl": round(left * (px - avg), 2),
+                         "url": f"https://polymarket.com/event/{r['event_slug']}" if r["event_slug"] else ""})
+            value += left * px
+            unrealized += left * (px - avg)
+        else:
+            closed += 1
+            wins += got > 0.005
+    start = float(cfg("dry_balance"))
+    cash = start - bought + proceeds
+    equity = cash + value
+    pnl = realized + unrealized
+    return {"start": start, "cash": round(cash, 2), "positions": round(value, 2), "equity": round(equity, 2),
+            "bought": round(bought, 2), "realized": round(realized, 2), "unrealized": round(unrealized, 2), "pnl": round(pnl, 2),
+            "roi": round(100 * pnl / bought, 1) if bought > 0 else None,
+            "growth": round(100 * (equity - start) / start, 1) if start else None,
+            "bets": len(rows), "closed": closed, "wins": wins, "win_rate": round(100 * wins / closed) if closed else None,
+            "held": held, "prices_ts": prices_ts}
+
+
+def snapshot(force: bool = False) -> None:
+    p = portfolio()
+    last = db.one("SELECT ts, equity FROM predict_equity ORDER BY id DESC LIMIT 1")
+    if last:
+        same, age = abs(last["equity"] - p["equity"]) < 0.005, db.now() - last["ts"]
+        if (same and age < 3600) or (not same and not force and age < 60):
+            return
+    db.run("INSERT INTO predict_equity(ts,equity,cash,positions,pnl) VALUES(?,?,?,?,?)",
+           (db.now(), p["equity"], p["cash"], p["positions"], p["pnl"]))
+
+
+def history(points: int = 400) -> list[dict[str, Any]]:
+    rows = db.all("SELECT ts, equity, pnl FROM predict_equity ORDER BY id")
+    step = max(1, len(rows) // points)
+    keep = rows[::step] + ([rows[-1]] if rows and (len(rows) - 1) % step else [])
+    return [{"ts": r["ts"], "equity": round(r["equity"], 2), "pnl": round(r["pnl"], 2)} for r in keep]
+
+
+def day_start_equity(equity: float) -> float:
+    """The balance when today (UTC) began, for the daily loss stop."""
+    d = db.kv_get("predict_day") or {}
+    if d.get("day") != db.today():
+        d = {"day": db.today(), "equity": equity}
+        db.kv_set("predict_day", d)
+    return float(d["equity"])
+
+
+def loss_stopped(equity: float) -> bool:
+    lim = float(cfg("daily_loss_pct"))
+    start = day_start_equity(equity)
+    return lim > 0 and start > 0 and equity < start * (1 - lim / 100)
+
+
+def reset_dry() -> int:
+    n = db.one("SELECT COUNT(*) AS n FROM predict_trades")["n"]
+    for t in ("predict_trades", "predict_equity", "predict_picks"):
+        db.run(f"DELETE FROM {t}")
+    db.run("DELETE FROM kv WHERE key='predict_day'")
+    _log(f"dry run started over ({n} simulated trades erased)")
+    return n
+
+
+# --- Polymarket markets (Gamma) ---------------------------------------------------------------
+
+def _json_list(v: Any) -> list[Any]:
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError:
+            return []
+    return v if isinstance(v, list) else []
+
+
+def _fresh() -> list[tuple[str, str]]:
+    from .copytrade import _now_only   # Gamma keeps answers 5 minutes; a price we bet at must be now's
+    return _now_only()
+
+
+async def markets(conds: list[str], closed_too: bool = False) -> dict[str, dict[str, Any]]:
+    """{condition id: Gamma market} for these markets. Ended markets are only listed when asked with closed=true."""
+    found: dict[str, dict[str, Any]] = {}
+    conds = sorted({c.lower() for c in conds if c})
+    for i in range(0, len(conds), 20):
+        chunk = conds[i:i + 20]
+        for extra in ([], [("closed", "true")]) if closed_too else ([],):
+            missing = [c for c in chunk if c not in found]
+            if not missing:
+                break
+            r = await net.get(f"{GAMMA}/markets", params=[("condition_ids", c) for c in missing] + extra + _fresh(), retries=1)
+            rows = r.json()
+            for m in (rows if isinstance(rows, list) else unwrap(rows)):
+                if isinstance(m, dict) and m.get("conditionId"):
+                    found[str(m["conditionId"]).lower()] = m
+    return found
+
+
+def sides(m: dict[str, Any]) -> list[dict[str, Any]]:
+    """The outcomes of one market: [{outcome, token_id, price}]."""
+    out = []
+    for i, (name, tok, px) in enumerate(zip(_json_list(m.get("outcomes")), _json_list(m.get("clobTokenIds")),
+                                            _json_list(m.get("outcomePrices")))):
+        try:
+            out.append({"index": i, "outcome": str(name), "token_id": str(tok), "price": float(px)})
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def side_of(m: dict[str, Any], outcome: str, index: int | None) -> dict[str, Any] | None:
+    s = sides(m)
+    return next((x for x in s if x["outcome"].lower() == (outcome or "").lower()), None) or \
+        next((x for x in s if index is not None and x["index"] == index), None)
+
+
+async def refresh_prices() -> int:
+    held = db.all("SELECT token_id, MAX(condition_id) AS cond FROM predict_trades GROUP BY token_id "
+                  "HAVING SUM(CASE WHEN side='BUY' THEN shares ELSE -shares END) > 0.01")
+    if not held:
+        return 0
+    found = await markets([r["cond"] for r in held], closed_too=True)
+    n = 0
+    for r in held:
+        m = found.get(str(r["cond"]).lower())
+        x = next((s for s in sides(m) if s["token_id"] == r["token_id"]), None) if m else None
+        if x:
+            db.run("INSERT INTO predict_prices(token_id,condition_id,price,closed,ts) VALUES(?,?,?,?,?) ON CONFLICT(token_id) "
+                   "DO UPDATE SET price=excluded.price, closed=excluded.closed, ts=excluded.ts",
+                   (r["token_id"], str(r["cond"]).lower(), x["price"], int(bool(m.get("closed"))), db.now()))
+            n += 1
+    return n
+
+
+def settle() -> list[dict[str, Any]]:
+    """Ended markets pay out: $1 a share for the winning side, nothing for the other."""
+    out = []
+    for r in db.all("SELECT t.token_id, MAX(t.condition_id) AS condition_id, MAX(t.title) AS title, MAX(t.outcome) AS outcome, "
+                    "MAX(t.slug) AS slug, MAX(t.event_slug) AS event_slug, MAX(t.score) AS score, "
+                    "SUM(CASE WHEN t.side='BUY' THEN t.shares ELSE -t.shares END) AS net, "
+                    "SUM(CASE WHEN t.side='BUY' THEN t.usd ELSE 0 END) AS cost, "
+                    "SUM(CASE WHEN t.side='BUY' THEN t.shares ELSE 0 END) AS bought, p.price "
+                    "FROM predict_trades t JOIN predict_prices p ON p.token_id=t.token_id AND p.closed=1 "
+                    "GROUP BY t.token_id HAVING net > 0.01"):
+        px = _clip(float(r["price"] or 0))
+        paid = round(r["net"] * px, 2)
+        cost = r["net"] * (r["cost"] / r["bought"] if r["bought"] else 0)
+        why = ("market ended: this side won, " if px >= 0.99 else "market ended: this side lost, " if px <= 0.01
+               else f"market ended at {px * 100:.0f}¢ a share, ") + f"{'+' if paid >= cost else '−'}${abs(paid - cost):,.2f}"
+        row = {"ts": db.now(), "pick_id": None, "side": "REDEEM", "token_id": r["token_id"], "condition_id": r["condition_id"],
+               "outcome": r["outcome"], "title": r["title"], "slug": r["slug"], "event_slug": r["event_slug"],
+               "usd": paid, "shares": r["net"], "price": px, "score": r["score"], "reason": why}
+        db.run(f"INSERT INTO predict_trades({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
+        out.append(row)
+    return out
+
+
+async def upkeep() -> None:
+    try:
+        await refresh_prices()
+    except net.Blocked:
+        raise
+    except Exception as e:
+        _log(f"prices of open bets unavailable: {type(e).__name__}: {e}"[:300], "warn")
+    for r in settle():
+        _log(f"{r['title']} · {r['outcome']}: {r['reason']}")
+    snapshot()
+
+
+# --- one look ---------------------------------------------------------------------------------
+
+def proven_wallets() -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """({wallet: {name, q, avg_bet}} for proven wallets, {wallet: record} for every ranked one)."""
+    ranked = (db.kv_get("wallet_rank", {}) or {}).get("wallets") or {}
+    proven = {}
+    for w, s in ranked.items():
+        q = quality(s.get("resolved"), s.get("last_30d"))
+        if q is not None:
+            proven[w.lower()] = {"name": s.get("name") or w[:8], "q": q, "avg_bet": (s.get("resolved") or {}).get("avg_bet") or 0}
+    return proven, {w.lower(): s for w, s in ranked.items()}
+
+
+def candidates(proven: dict[str, dict[str, Any]], ranked: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Market outcomes that enough proven wallets bought inside the window (from the Whale Tracker's feed)."""
+    floor = db.now() - int(cfg("window_h")) * 3600
+    names = {r["wallet"]: r["name"] for r in db.all("SELECT wallet, name FROM whale_wallets")}
+    per: dict[str, dict[str, dict[str, dict[str, Any]]]] = defaultdict(lambda: defaultdict(dict))
+    info: dict[tuple[str, str], dict[str, Any]] = {}
+    for t in db.all("SELECT * FROM whale_trades WHERE ts >= ? ORDER BY ts", (floor,)):
+        cond, w = t["condition_id"].lower(), t["wallet"].lower()
+        x = per[cond][t["outcome"] or ""].setdefault(w, {"usd": 0.0, "size": 0.0, "first": t["ts"], "last": t["ts"]})
+        x["usd"] += t["usd"] or 0
+        x["size"] += t["size"] or 0
+        x["last"] = t["ts"]
+        info.setdefault((cond, t["outcome"] or ""), {"title": t["title"], "slug": t["slug"], "event_slug": t["event_slug"],
+                                                     "outcome_index": t["outcome_index"]})
+    min_usd, need = float(cfg("min_usd")), int(cfg("min_wallets"))
+    out = []
+    for cond, outs in per.items():
+        for outcome, buyers in outs.items():
+            agree = [{"wallet": w, **proven[w], "usd": b["usd"], "size": b["size"], "first": b["first"], "last": b["last"]}
+                     for w, b in buyers.items() if w in proven and b["usd"] >= min_usd]
+            if len(agree) < need:
+                continue
+            against = [{"wallet": w, **proven[w], "usd": b["usd"]} for o, bs in outs.items() if o != outcome
+                       for w, b in bs.items() if w in proven and b["usd"] >= min_usd]
+            fresh = sum(1 for w, b in buyers.items() if w not in proven and is_fresh((ranked.get(w) or {}).get("resolved"), b["usd"]))
+            usd, size = sum(a["usd"] for a in agree), sum(a["size"] for a in agree)
+            for a in agree:
+                a["name"] = names.get(a["wallet"]) or a["name"]
+            out.append({"condition_id": cond, "outcome": outcome, **info[(cond, outcome)], "agree": agree, "against": against,
+                        "fresh": fresh, "usd": usd, "whale_price": usd / size if size else None,
+                        "first": min(a["first"] for a in agree), "last": max(a["last"] for a in agree)})
+    return out
+
+
+def _held_markets() -> set[str]:
+    return {str(r["c"]).lower() for r in db.all("SELECT DISTINCT condition_id AS c FROM predict_trades WHERE side='BUY'")}
+
+
+def _pick(c: dict[str, Any], **kw: Any) -> int:
+    key = f"{c['condition_id']}:{c['outcome']}"
+    row = {"key": key, "ts": db.now(), "condition_id": c["condition_id"], "outcome": c["outcome"], "title": c.get("title") or "",
+           "slug": c.get("slug") or "", "event_slug": c.get("event_slug") or "",
+           "wallets": json.dumps([{"name": a["name"], "wallet": a["wallet"], "usd": round(a["usd"], 2), "q": a["q"]} for a in c["agree"]]),
+           "against": len(c["against"]), "whale_price": c.get("whale_price"), "first_ts": c["first"], **kw}
+    old = db.one("SELECT id, decision FROM predict_picks WHERE key=?", (key,))
+    if old and old["decision"] == "bet":
+        return old["id"]   # a bet is final: its row keeps the score it was made on
+    if old:
+        sets = {k: v for k, v in row.items() if k not in ("key", "ts")}
+        db.run(f"UPDATE predict_picks SET {', '.join(k + '=?' for k in sets)}, updated_ts=? WHERE id=?",
+               (*sets.values(), db.now(), old["id"]))
+        return old["id"]
+    return db.run(f"INSERT INTO predict_picks({','.join(row)},updated_ts) VALUES({','.join('?' * len(row))},?)",
+                  (*row.values(), db.now()))
+
+
+def card(row: dict[str, Any], c: dict[str, Any]) -> str:
+    e = html.escape
+    return "\n".join([f"🔮 <b>PredictBOT dry run: would bet</b> · score {row['score']}/100",
+                      f"<b>{e(row['title'] or 'market')}</b>", f"Outcome: {e(row['outcome'] or '?')}",
+                      f"Bet: ${row['usd']:,.2f} at {row['price'] * 100:.1f}¢",
+                      "Wallets: " + e(", ".join(a["name"] for a in c["agree"][:6]))])
+
+
+async def run_once() -> str | None:
+    await upkeep()
+    proven, ranked = proven_wallets()
+    if not ranked:
+        return "waiting for the Wallet Ranker (Polymarket tab) to rate the top wallets"
+    cands = candidates(proven, ranked)
+    held = _held_markets()
+    fresh_cands = [c for c in cands if c["condition_id"] not in held]
+    info = await markets([c["condition_id"] for c in fresh_cands]) if fresh_cands else {}
+    p = portfolio()
+    stopped = loss_stopped(p["equity"])
+    cash = p["cash"]
+    made = 0
+    max_px, min_px, max_move = float(cfg("max_price")), float(cfg("min_price")), float(cfg("max_move"))
+    max_days, need = int(cfg("max_days")), int(cfg("min_score"))
+    for c in sorted(fresh_cands, key=lambda c: -len(c["agree"])):
+        m = info.get(c["condition_id"])
+        side = side_of(m, c["outcome"], c.get("outcome_index")) if m else None
+        times = market_times(m) if m else {"start_ts": None, "end_ts": None}
+        price = side["price"] if side else None
+        move = None if price is None or not c["whale_price"] else price - c["whale_price"]
+        timing = None
+        if times.get("start_ts"):
+            timing = "pre" if c["last"] < times["start_ts"] else "live"
+        sc, parts, why = score(c["agree"], c["against"], fresh=c["fresh"], move=move, timing=timing)
+        skip = ""
+        if c["condition_id"] in _held_markets():
+            skip = "already bet in this market"
+        elif not m or not side:
+            skip = "Polymarket did not list this market"
+        elif m.get("closed") or m.get("active") is False:
+            skip = "market closed"
+        elif sc < need:
+            skip = f"score {sc} is under {need}"
+        elif price > max_px:
+            skip = f"price {price * 100:.0f}¢ is above {max_px * 100:.0f}¢"
+        elif price < min_px:
+            skip = f"price {price * 100:.1f}¢ is under {min_px * 100:.0f}¢"
+        elif move is not None and move > max_move:
+            skip = f"price ran up {move * 100:.1f}¢ since the wallets bought (limit {max_move * 100:.0f}¢)"
+        elif max_days and times.get("end_ts") and times["end_ts"] - db.now() > max_days * 86400:
+            skip = f"market ends in {(times['end_ts'] - db.now()) // 86400} days (limit {max_days})"
+        elif stopped:
+            skip = f"daily loss stop: the balance fell over {float(cfg('daily_loss_pct')):g}% today"
+        usd = 0.0
+        if not skip:
+            usd = min(stake(p["equity"], sc), round(cash, 2))
+            if usd < 1:
+                skip = "not enough dry-run cash left"
+        pid = _pick(c, score=sc, parts=json.dumps(parts), reasons=json.dumps(why), price=price,
+                    token_id=side["token_id"] if side else None, decision="skip" if skip else "bet", why=skip)
+        if skip:
+            continue
+        fill = min(0.99, price + FILL_SLIP)
+        row = {"ts": db.now(), "pick_id": pid, "side": "BUY", "token_id": side["token_id"], "condition_id": c["condition_id"],
+               "outcome": c["outcome"], "title": c.get("title") or "", "slug": c.get("slug") or "", "event_slug": c.get("event_slug") or "",
+               "usd": usd, "shares": round(usd / fill, 4), "price": fill, "score": sc,
+               "reason": f"score {sc}: " + "; ".join(why[:2])}
+        db.run(f"INSERT INTO predict_trades({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
+        db.run("INSERT INTO predict_prices(token_id,condition_id,price,closed,ts) VALUES(?,?,?,0,?) ON CONFLICT(token_id) "
+               "DO UPDATE SET price=excluded.price, ts=excluded.ts", (side["token_id"], c["condition_id"], price, db.now()))
+        cash -= usd
+        made += 1
+        _log(f"dry bet ${usd:,.2f} on {c['outcome']} at {fill * 100:.1f}¢ (score {sc}): {c.get('title')}")
+        if cfg("telegram") and brief.configured():
+            try:
+                slug = c.get("event_slug") or c.get("slug")
+                await brief.send_html(card(row, c), ("Open market", f"https://polymarket.com/event/{slug}" if slug else ""))
+            except Exception as e:
+                _log(f"Telegram message not delivered: {e}", "warn")
+    if made:
+        snapshot(force=True)
+    note = f"{len(proven)} proven wallets, {len(cands)} outcomes with {cfg('min_wallets')}+ of them, {made} new bets"
+    return note + (" · daily loss stop on" if stopped else "")
+
+
+# --- backtest -----------------------------------------------------------------------------------
+
+class _Record:
+    """One wallet's resolved bets in time order, to ask "what was its record before T?" quickly."""
+
+    def __init__(self, rows: list[dict[str, Any]]):
+        rows = sorted((r for r in rows if r["cost"] >= 1), key=lambda r: r["ts"])
+        self.ts = [r["ts"] for r in rows]
+        self.cum = [(0, 0, 0, 0.0, 0.0)]
+        n = won = lost = 0
+        cost = pnl = 0.0
+        for r in rows:
+            n += 1
+            won += r["pnl"] > 0.005
+            lost += r["pnl"] < -0.005
+            cost += r["cost"]
+            pnl += r["pnl"]
+            self.cum.append((n, won, lost, cost, pnl))
+
+    def tally(self, t_from: int, t_to: int) -> dict[str, Any]:
+        a, b = bisect.bisect_left(self.ts, t_from), bisect.bisect_left(self.ts, t_to)
+        n, won, lost, cost, pnl = (y - x for x, y in zip(self.cum[a], self.cum[b]))
+        return {"n": n, "won": won, "lost": lost, "win_rate": round(100 * won / (won + lost), 1) if won + lost else None,
+                "roi": round(100 * pnl / cost, 1) if cost > 0 else None, "pnl": pnl, "avg_bet": cost / n if n else 0}
+
+
+def _events(days: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Every market outcome of the last `days` that a ranked wallet bet on, with who was in and how it ended."""
+    rows = [dict(r) for r in db.all("SELECT * FROM predict_history WHERE state IN ('won','lost','flat')")]
+    by_w: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        by_w[r["wallet"]].append(r)
+    rec = {w: _Record(v) for w, v in by_w.items()}
+    names = {w: (s.get("name") or "") for w, s in ((db.kv_get("wallet_rank", {}) or {}).get("wallets") or {}).items()}
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    by_cond: dict[str, set[str]] = defaultdict(set)
+    for r in rows:
+        if r["cost"] >= 1:
+            groups[(r["condition_id"], r["outcome"])].append(r)
+            by_cond[r["condition_id"]].add(r["outcome"])
+    floor = db.now() - days * 86400
+    times = {r["condition_id"]: r for r in (dict(x) for x in db.all("SELECT * FROM market_times"))}
+    out = []
+    for (cond, outcome), g in groups.items():
+        t = min(r["ts"] for r in g)
+        if t < floor:
+            continue
+        before = t - 86400   # only bets that resolved a day or more before this one count toward a wallet's record
+        wallets = []
+        for r in g:
+            wr = rec[r["wallet"]]
+            wallets.append({"wallet": r["wallet"], "name": names.get(r["wallet"]) or r["wallet"][:8], "usd": r["cost"],
+                            "avg_price": r["avg_price"], "exit": r["exit_price"],
+                            "t_all": wr.tally(0, before), "t_30": wr.tally(before - 30 * 86400, before)})
+        others = [r for o in by_cond[cond] if o != outcome for r in groups[(cond, o)]]
+        against = [{"wallet": r["wallet"], "usd": r["cost"], "t_all": rec[r["wallet"]].tally(0, before),
+                    "t_30": rec[r["wallet"]].tally(before - 30 * 86400, before)} for r in others]
+        exits = [r["exit_price"] for r in g if r["exit_price"] is not None]
+        held = [x for x in exits if x <= 0.03 or x >= 0.97]
+        if held:
+            result, how = (1.0 if sum(held) / len(held) >= 0.5 else 0.0), "resolved"
+        elif exits:
+            w = sum(r["cost"] for r in g if r["exit_price"] is not None)
+            result, how = sum(r["exit_price"] * r["cost"] for r in g if r["exit_price"] is not None) / w, "they sold"
+        else:
+            continue
+        mt = times.get(cond) or {}
+        out.append({"cond": cond, "outcome": outcome, "ts": t, "title": g[0]["title"], "event_slug": g[0]["event_slug"] or g[0]["slug"],
+                    "wallets": wallets, "against": against, "result": result, "how": how,
+                    "end_ts": mt.get("end_ts")})
+    out.sort(key=lambda e: e["ts"])
+    span = {"wallets": len(by_w), "bets": len(rows), "from_ts": min((r["ts"] for r in rows), default=None),
+            "markets": len(out)}
+    return out, span
+
+
+def _simulate(events: list[dict[str, Any]], min_wallets: int, min_score: int, keep: bool = False) -> dict[str, Any]:
+    start = float(cfg("dry_balance"))
+    min_usd, max_px, min_px = float(cfg("min_usd")), float(cfg("max_price")), float(cfg("min_price"))
+    loss = float(cfg("daily_loss_pct"))
+    eq, peak, dd = start, start, 0.0
+    day, day_eq = "", start
+    n = won = lost = 0
+    staked = 0.0
+    curve, bets = [{"ts": events[0]["ts"] if events else db.now(), "equity": start}], []
+    for e in events:
+        agree, against, fresh = [], [], 0
+        for w in e["wallets"]:
+            q = quality(w["t_all"], w["t_30"])
+            if q is not None and w["usd"] >= min_usd:
+                agree.append({"name": w["name"], "q": q, "usd": w["usd"], "avg_bet": w["t_all"]["avg_bet"], "avg_price": w["avg_price"]})
+            elif q is None and is_fresh(w["t_all"], w["usd"]):
+                fresh += 1
+        if len(agree) < min_wallets:
+            continue
+        for w in e["against"]:
+            if w["usd"] >= min_usd and quality(w["t_all"], w["t_30"]) is not None:
+                against.append(w)
+        cost = sum(a["usd"] for a in agree)
+        entry = min(0.99, sum(a["avg_price"] * a["usd"] for a in agree) / cost + BT_SLIP)
+        if entry > max_px or entry < min_px:
+            continue
+        sc, parts, why = score(agree, against, fresh=fresh, move=BT_SLIP, timing=None)
+        if sc < min_score:
+            continue
+        d = datetime.fromtimestamp(e["ts"], timezone.utc).strftime("%Y-%m-%d")
+        if d != day:
+            day, day_eq = d, eq
+        if loss > 0 and eq < day_eq * (1 - loss / 100):
+            continue
+        usd = stake(eq, sc, min_score)
+        if usd < 1 or usd > eq:
+            continue
+        ret = e["result"] / entry - 1
+        eq += usd * ret
+        staked += usd
+        n += 1
+        won += ret > 0
+        lost += ret < 0
+        peak = max(peak, eq)
+        dd = max(dd, (peak - eq) / peak if peak else 0)
+        if keep:
+            curve.append({"ts": e["ts"], "equity": round(eq, 2)})
+            bets.append({"ts": e["ts"], "title": e["title"], "outcome": e["outcome"], "score": sc, "parts": parts, "why": why,
+                         "wallets": [a["name"] for a in agree], "entry": round(entry, 4), "result": round(e["result"], 4),
+                         "how": e["how"], "usd": usd, "pnl": round(usd * ret, 2),
+                         "url": f"https://polymarket.com/event/{e['event_slug']}" if e["event_slug"] else ""})
+    out = {"min_wallets": min_wallets, "min_score": min_score, "bets": n, "won": won, "lost": lost,
+           "win_rate": round(100 * won / (won + lost), 1) if won + lost else None, "staked": round(staked, 2),
+           "profit": round(eq - start, 2), "roi": round(100 * (eq - start) / staked, 1) if staked else None,
+           "end": round(eq, 2), "growth": round(100 * (eq - start) / start, 1) if start else None,
+           "max_drawdown": round(100 * dd, 1)}
+    if keep:
+        out["curve"] = curve
+        out["list"] = bets[::-1][:150]
+    return out
+
+
+def backtest(days: int = BT_DAYS) -> dict[str, Any]:
+    """Replay the last `days` with every rule in the grid, and in detail with the rule in Settings."""
+    events, span = _events(days)
+    grid = [_simulate(events, w, s) for w in GRID_WALLETS for s in GRID_SCORES]
+    mine = _simulate(events, int(cfg("min_wallets")), int(cfg("min_score")), keep=True)
+    fair = [g for g in grid if g["bets"] >= 10 and g["min_wallets"] >= 2]
+    best = max(fair, key=lambda g: (g["profit"], -g["max_drawdown"]), default=None)
+    res = {"ts": db.now(), "days": days, "span": span, "grid": grid, "current": mine,
+           "best": {"min_wallets": best["min_wallets"], "min_score": best["min_score"]} if best else None,
+           "start": float(cfg("dry_balance"))}
+    db.kv_set("predict_backtest", res)
+    return res
+
+
+# --- the tab ------------------------------------------------------------------------------------
+
+def view() -> dict[str, Any]:
+    p = portfolio()
+    held = p.pop("held")
+    picks = []
+    for r in db.all("SELECT * FROM predict_picks ORDER BY updated_ts DESC, id DESC LIMIT 60"):
+        x = dict(r)
+        for k in ("parts", "reasons", "wallets"):
+            x[k] = json.loads(x[k]) if x.get(k) else ([] if k != "parts" else {})
+        x["url"] = f"https://polymarket.com/event/{x['event_slug'] or x['slug']}" if (x["event_slug"] or x["slug"]) else ""
+        picks.append(x)
+    trades = [dict(r) for r in db.all("SELECT * FROM predict_trades ORDER BY id DESC LIMIT 60")]
+    for t in trades:
+        t["url"] = f"https://polymarket.com/event/{t['event_slug'] or t['slug']}" if (t["event_slug"] or t["slug"]) else ""
+    proven, ranked = proven_wallets()
+    bt = db.kv_get("predict_backtest")
+    hist = db.one("SELECT COUNT(*) AS n, COUNT(DISTINCT wallet) AS w, MIN(ts) AS t FROM predict_history")
+    return {"enabled": bool(cfg("enabled")), "mode": "dry", "portfolio": p, "held": held, "history": history(),
+            "picks": picks, "trades": trades, "max": MAX,
+            "proven": sorted(({"wallet": w, **v} for w, v in proven.items()), key=lambda x: -x["q"]), "ranked": len(ranked),
+            "rule": {k: cfg(k) for k in ("min_wallets", "min_score", "bet_pct", "max_bet_usd", "daily_loss_pct", "window_h",
+                                         "min_usd", "max_price", "min_price", "max_move", "max_days", "min_resolved", "min_roi",
+                                         "dry_balance")},
+            "day_stop": loss_stopped(p["equity"]) if p["bets"] else False,
+            "backtest": bt, "history_rows": {"bets": hist["n"], "wallets": hist["w"], "from_ts": hist["t"]}}

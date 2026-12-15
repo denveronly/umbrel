@@ -409,6 +409,7 @@ table.bets a { text-decoration: none; } table.bets a:hover { text-decoration: un
     <button role="tab" data-view="liked" aria-selected="false">Liked <span class="count" id="n-liked"></span></button>
     <button role="tab" data-view="poly" aria-selected="false">Polymarket</button>
     <button role="tab" data-view="copy" aria-selected="false">CopyBot <span class="dot" id="copydot"></span></button>
+    <button role="tab" data-view="predict" aria-selected="false">PredictBOT <span class="dot" id="predictdot"></span></button>
     <button role="tab" data-view="system" aria-selected="false">System <span class="dot" id="sysdot"></span></button>
   </nav>
   <span class="grow"></span>
@@ -478,6 +479,27 @@ table.bets a { text-decoration: none; } table.bets a:hover { text-decoration: un
         <div id="copy-held"></div></div>
     </div>
     <p class="hint" id="copy-hint"></p>
+  </div></section>
+
+  <section class="view page" id="view-predict" hidden><div class="pwrap">
+    <div class="copyhead" id="pr-head"></div>
+    <div class="strip" id="pr-kpis" style="margin-top:14px"></div>
+    <div class="dryrow" id="pr-dry"></div>
+    <div class="panel" style="margin-top:14px">
+      <h2>Dry-run balance over time <small id="pr-eq-sub"></small></h2>
+      <div id="pr-eq"></div>
+    </div>
+    <div class="panel" style="margin-top:14px">
+      <h2>Backtest: the last 60 days replayed <small id="pr-bt-sub"></small></h2>
+      <div id="pr-bt"></div>
+    </div>
+    <div class="grid2">
+      <div class="panel"><h2>Scored outcomes <small>where proven wallets agree · newest first · ▸ shows why</small></h2><div id="pr-picks"></div></div>
+      <div class="panel"><h2>Open bets</h2><div id="pr-held"></div>
+        <h2 style="margin-top:18px">Simulated trades</h2><div id="pr-trades"></div>
+        <h2 style="margin-top:18px">Proven wallets <small id="pr-proven-sub"></small></h2><div id="pr-proven"></div></div>
+    </div>
+    <p class="hint" id="pr-hint"></p>
   </div></section>
 
   <section class="view page" id="view-system" hidden><div class="pwrap">
@@ -599,7 +621,8 @@ function show(v) {
     b.setAttribute("aria-selected", String(on));
     if (on && b.scrollIntoView) b.scrollIntoView({ block: "nearest", inline: "nearest" });   // phone: the tabs scroll sideways
   }
-  for (const name of ["signals", "liked", "poly", "copy", "system"]) $("view-" + name).hidden = name !== v;
+  for (const name of ["signals", "liked", "poly", "copy", "predict", "system"]) $("view-" + name).hidden = name !== v;
+  if (v === "predict") loadPredict();
   if (v === "liked") loadLiked();
   if (v === "copy") loadCopy();
   if (v === "poly") loadPoly();
@@ -1306,8 +1329,12 @@ function renderEquity(d) {
       : "Turn CopyBot on to start the graph. A point is added whenever the balance changes."));
     return;
   }
+  drawBalance(box, pts, dry ? p.start : null);
+}
+// a balance line with a hover readout and a table; base = the dry-run start, drawn as a dashed line (null = none)
+function drawBalance(box, pts, base) {
   const t0 = pts[0].ts, t1 = Math.max(pts[pts.length - 1].ts, t0 + 1);
-  const vals = pts.map((x) => x.equity).concat(dry ? [p.start] : []);
+  const vals = pts.map((x) => x.equity).concat(base !== null ? [base] : []);
   let lo = Math.min(...vals), hi = Math.max(...vals);
   const pad = Math.max((hi - lo) * 0.12, Math.abs(hi) * 0.002, 0.5); lo -= pad; hi += pad;
   const X = (ts) => ((ts - t0) / (t1 - t0)) * 100, Y = (v) => (1 - (v - lo) / (hi - lo)) * 100;
@@ -1323,7 +1350,7 @@ function renderEquity(d) {
   const grid = [0, 1, 2, 3].map((i) => lo + ((hi - lo) * i) / 3).map((v) => h("div", { class: "gl", style: `top:${Y(v)}%` }, h("span", {}, hi - lo < 20 ? usd2(v) : usd2(Math.round(v)).slice(0, -3))));
   const cross = h("div", { class: "cross" }), dot = h("div", { class: "pt" });
   const wrap = h("div", { class: "eqwrap", tabindex: "0" }, grid,
-    dry ? h("div", { class: "base", style: `top:${Y(p.start)}%` }, h("span", {}, "start " + usd2(p.start))) : null, svg, cross, dot);
+    base !== null ? h("div", { class: "base", style: `top:${Y(base)}%` }, h("span", {}, "start " + usd2(base))) : null, svg, cross, dot);
   const when = (ts, long) => new Date(ts * 1000).toLocaleString([], long ? { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" } : { day: "numeric", month: "short" });
   const showAt = (i) => {
     const x = pts[i], r = wrap.getBoundingClientRect();
@@ -1601,7 +1628,7 @@ async function saveSettings() {
   settingsMeta = await api("/api/settings");
   for (const s of settingsMeta) if (s.kind === "secret" && $("set-" + s.key)) { const el = $("set-" + s.key); el.value = ""; el.placeholder = s.is_set ? `saved ${s.hint} (leave blank to keep)` : "not set"; }
   say("Saved.", "ok");
-  loadOverview(); loadSignals(); loadCopy();
+  loadOverview(); loadSignals(); loadCopy(); if (view === "predict") loadPredict();
   return true;
 }
 function say(text, kind) { for (const id of ["msg", "msg-top"]) { $(id).textContent = text; $(id).className = kind || "muted"; } }   // msg-top: phones, beside the Save at the top
@@ -1762,6 +1789,165 @@ $("w-form").addEventListener("submit", (e) => {
 });
 $("wallet").addEventListener("click", (e) => { if (e.target === $("wallet")) $("wallet").close(); });  // click on the backdrop
 
+// --- PredictBOT tab: dry-run bets where several proven wallets agree, scored out of 100 ---------------------------
+let predictState = null;
+const prOpen = new Set();
+const PR_PART = { agree: "Agreement", quality: "Their record", conviction: "Bet size", timing: "Timing", fresh: "Fresh wallet", price: "Price" };
+function scoreParts(parts, max) {
+  return h("div", { style: "margin:6px 0;max-width:420px" }, Object.keys(PR_PART).map((k) =>
+    h("div", { style: "display:flex;gap:8px;align-items:center;font-size:12px" },
+      h("span", { style: "width:92px", class: "muted" }, PR_PART[k]),
+      h("div", { style: "flex:1;height:6px;background:var(--grid);border-radius:3px;overflow:hidden" },
+        h("div", { style: `width:${Math.round(100 * (parts[k] || 0) / (max[k] || 1))}%;height:100%;background:var(--accent)` })),
+      h("span", { style: "width:44px;text-align:right" }, `${parts[k] || 0}/${max[k]}`))));
+}
+function renderPredict(d) {
+  predictState = d;
+  const p = d.portfolio, r = d.rule;
+  $("predictdot").className = "dot " + (d.enabled ? (d.desk.state === "error" ? "bad" : "warn") : "");
+  $("predictdot").title = d.enabled ? "On, dry run" : "Off";
+  $("pr-head").replaceChildren(
+    h("span", { class: "big" }, d.enabled ? "● Dry run: betting pretend money, nothing goes to Polymarket" : "PredictBOT is off"),
+    h("span", { class: "muted", style: "font-size:12px" }, `${r.min_wallets}+ proven wallets agree · score ${r.min_score}+ · ${r.bet_pct}% of the balance a bet (up to ${r.bet_pct * 2}% at 100), at most ${money(r.max_bet_usd)} · daily loss stop ${r.daily_loss_pct}%`),
+    h("span", { class: "grow" }),
+    h("button", { type: "button", onclick: () => openSettings("PredictBOT") }, "PredictBOT settings"),
+    h("button", { type: "button", class: d.enabled ? "kill" : "primary", onclick: async (e) => {
+      e.currentTarget.disabled = true;
+      try { await api("/api/settings", { method: "PUT", body: { predict_enabled: !d.enabled } }); if (!d.enabled) await api("/api/desks/predict/run", { method: "POST" }); }
+      finally { setTimeout(loadPredict, 800); }
+    } }, d.enabled ? "⛔ Stop PredictBOT" : "▶ Start dry run"),
+    d.desk.error ? h("div", { style: "flex-basis:100%;font-size:13px", class: "down" }, d.desk.error)
+      : d.enabled && d.desk.note ? h("div", { style: "flex-basis:100%;font-size:12px", class: "muted" }, "Last look " + ago(d.desk.last_run_ts) + ": " + d.desk.note) : "");
+  const tiles = [
+    ["Dry-run balance", usd2(p.equity), `started with ${usd2(p.start)}` + (p.growth === null ? "" : ` · ${pct(p.growth)}`) + ` · cash ${usd2(p.cash)}`, null],
+    ["Profit (simulated)", signed2(p.pnl), `closed ${signed2(p.realized)} · open bets ${signed2(p.unrealized)}`, tone(p.pnl)],
+    ["ROI", p.roi === null ? "–" : pct(p.roi), p.bought ? `on ${usd2(p.bought)} bet in ${fmt(p.bets)} markets` : "no bets yet", tone(p.roi)],
+    ["Won", p.win_rate === null ? "–" : p.win_rate + "%", `${p.wins} of ${p.closed} closed bets` + (d.day_stop ? " · daily loss stop ON" : ""), d.day_stop ? "down" : null],
+  ];
+  $("pr-kpis").replaceChildren(...tiles.map(([label, value, sub, cls]) =>
+    h("div", {}, h("div", { class: "label" }, label), h("div", { class: "value " + (cls || "") }, value), h("div", { class: "sub" }, sub))));
+  const row = $("pr-dry");
+  if (!row.contains(document.activeElement)) {
+    const inp = h("input", { type: "number", min: "1", step: "1", value: String(r.dry_balance), "aria-label": "Dry-run starting balance in dollars" });
+    const msg = h("span", {});
+    const reset = h("button", { type: "button", class: "ghost" }, "Start dry run over");
+    reset.addEventListener("click", async () => {
+      if (reset.dataset.sure !== "1") { reset.dataset.sure = "1"; reset.textContent = "Sure? Click again to erase PredictBOT's simulated bets"; return; }
+      reset.disabled = true; try { await api("/api/predict/reset-dry", { method: "POST" }); } catch (e) { msg.textContent = e.message; }
+      row.replaceChildren(); loadPredict();
+    });
+    row.replaceChildren("Dry-run starting balance $", inp, h("button", { type: "button", onclick: async () => {
+      try { await api("/api/settings", { method: "PUT", body: { predict_dry_balance: inp.value } }); inp.blur(); row.replaceChildren(); loadPredict(); }
+      catch (e) { msg.textContent = e.message; msg.className = "down"; } } }, "Save"), reset, msg);
+  }
+  $("pr-eq-sub").replaceChildren(p.prices_ts ? "prices " + ago(p.prices_ts) : "",
+    h("button", { type: "button", class: "ghost", style: "font-size:12px;margin-left:8px", title: "Re-read prices now", onclick: async (e) => {
+      e.currentTarget.disabled = true; try { renderPredict(await api("/api/predict/refresh", { method: "POST" })); } catch (err) { /* next tick */ } } }, "↻"));
+  if (d.history.length < 2) $("pr-eq").replaceChildren(h("p", { class: "muted", style: "margin:0" }, d.enabled
+    ? "The line starts after the first bet, or within the hour." : "Press ▶ Start dry run to begin. A point is added whenever the balance changes."));
+  else drawBalance($("pr-eq"), d.history, p.start);
+  renderBacktest(d);
+
+  const mx = d.max;
+  $("pr-picks").replaceChildren(d.picks.length ? h("table", { class: "plain" },
+    h("thead", {}, h("tr", {}, ["", "Market · outcome", "Wallets", "Score", "Price", "Decision"].map((t) => h("th", {}, t)))),
+    h("tbody", {}, d.picks.flatMap((x) => {
+      const open = prOpen.has(x.id), u = safeUrl(x.url);
+      const tr = h("tr", { style: "cursor:pointer", onclick: () => { open ? prOpen.delete(x.id) : prOpen.add(x.id); renderPredict(predictState); } },
+        h("td", {}, open ? "▾" : "▸"),
+        h("td", { style: "text-align:left;max-width:320px" }, u ? h("a", { href: u, target: "_blank", rel: "noopener", onclick: (e) => e.stopPropagation() }, x.title || "market") : x.title, " · ", h("b", {}, x.outcome)),
+        h("td", {}, String(x.wallets.length) + (x.against ? ` vs ${x.against}` : "")),
+        h("td", {}, h("b", { class: x.score >= r.min_score ? "up" : "" }, String(x.score))),
+        h("td", {}, x.price === null ? "–" : (x.price * 100).toFixed(1) + "¢"),
+        h("td", { style: "text-align:left", class: x.decision === "bet" ? "up" : "muted" }, x.decision === "bet" ? "bet" : x.why || "skipped"));
+      if (!open) return [tr];
+      return [tr, h("tr", {}, h("td", { colspan: "6", style: "text-align:left" }, scoreParts(x.parts, mx),
+        h("ul", { style: "margin:4px 0 6px 18px;padding:0" }, x.reasons.map((t) => h("li", {}, t))),
+        h("div", { class: "muted" }, "Wallets: " + x.wallets.map((w) => `${w.name} ${money(w.usd)}`).join(", ")
+          + (x.whale_price ? ` · they paid ${(x.whale_price * 100).toFixed(1)}¢ on average` : ""))))];
+    }))) : h("p", { class: "muted", style: "margin:0" }, d.enabled
+      ? `Nothing yet: no outcome has ${r.min_wallets}+ proven wallets in the last ${r.window_h} hours. That is normal; agreement is rare.`
+      : "Start the dry run to see outcomes scored here."));
+
+  $("pr-held").replaceChildren(d.held.length ? h("table", { class: "plain" },
+    h("thead", {}, h("tr", {}, ["Market · outcome", "Score", "Paid", "Now", "Value", "Profit"].map((t) => h("th", {}, t)))),
+    h("tbody", {}, d.held.map((x) => h("tr", {},
+      h("td", { style: "text-align:left" }, safeUrl(x.url) ? h("a", { href: x.url, target: "_blank", rel: "noopener" }, x.title) : x.title, " · ", h("b", {}, x.outcome)),
+      h("td", {}, String(x.score ?? "")), h("td", {}, (x.avg_price * 100).toFixed(1) + "¢"), h("td", {}, (x.price * 100).toFixed(1) + "¢"),
+      h("td", {}, usd2(x.value)), h("td", { class: tone(x.pnl) || "" }, signed2(x.pnl))))))
+    : h("p", { class: "muted", style: "margin:0" }, "No open bets."));
+
+  $("pr-trades").replaceChildren(d.trades.length ? h("table", { class: "plain" },
+    h("thead", {}, h("tr", {}, ["When", "What", "Amount", "Price"].map((t) => h("th", {}, t)))),
+    h("tbody", {}, d.trades.map((t) => h("tr", { title: t.reason || "" },
+      h("td", {}, whenLocal(t.ts)),
+      h("td", { style: "text-align:left" }, (t.side === "BUY" ? "Bet " : "Paid out ") , h("b", {}, t.outcome), " · ", t.title,
+        t.side !== "BUY" ? h("div", { class: "muted" }, t.reason) : ""),
+      h("td", {}, usd2(t.usd)), h("td", {}, t.price === null ? "–" : (t.price * 100).toFixed(1) + "¢")))))
+    : h("p", { class: "muted", style: "margin:0" }, "None yet."));
+
+  $("pr-proven-sub").textContent = `${d.proven.length} of ${d.ranked} rated wallets · ${r.min_resolved}+ resolved bets, ROI ${r.min_roi}%+, not red this month`;
+  $("pr-proven").replaceChildren(d.proven.length ? h("table", { class: "plain" },
+    h("thead", {}, h("tr", {}, ["Wallet", "Quality", "Avg bet"].map((t) => h("th", {}, t)))),
+    h("tbody", {}, d.proven.slice(0, 25).map((w) => h("tr", {},
+      h("td", {}, h("a", { href: "#", onclick: (e) => { e.preventDefault(); openWallet(w.wallet); } }, w.name || short(w.wallet))),
+      h("td", {}, Math.round(w.q * 100) + "/100"), h("td", {}, money(w.avg_bet))))))
+    : h("p", { class: "muted", style: "margin:0" }, d.ranked ? "No wallet meets the bar. Lower it in PredictBOT settings." : "Waiting for the Wallet Ranker to rate the wallets (Polymarket tab)."));
+
+  $("pr-hint").textContent = "PredictBOT is dry run only: it never sends an order. It reads the Whale Tracker's list of buys by the top wallets "
+    + "and the Wallet Ranker's record of each wallet. A simulated bet pays 1¢ over the price shown and is held until the market ends.";
+}
+function renderBacktest(d) {
+  const bt = d.backtest, box = $("pr-bt"), r = d.rule;
+  const run = h("button", { type: "button", class: "ghost", style: "font-size:12px;margin-left:8px", onclick: async (e) => {
+    e.currentTarget.disabled = true; e.currentTarget.textContent = "replaying…";
+    try { renderPredict(await api("/api/predict/backtest", { method: "POST" })); } catch (err) { e.currentTarget.textContent = err.message; } } }, "↻ Run again");
+  if (!bt) {
+    $("pr-bt-sub").replaceChildren();
+    box.replaceChildren(h("p", { class: "muted", style: "margin:0" }, d.history_rows.bets
+      ? "Not run yet." : "No history yet. The Wallet Ranker collects it on its next run: Polymarket tab, ↻ Re-rank now. Then come back here."), d.history_rows.bets ? run : "");
+    return;
+  }
+  const s = bt.span;
+  $("pr-bt-sub").replaceChildren(`${fmt(s.markets)} outcomes bet by ${s.wallets} wallets` + (s.from_ts ? ` · data from ${whenDay(s.from_ts)}` : "") + ` · run ${ago(bt.ts)}`, run);
+  const c = bt.current;
+  const isBest = (g) => bt.best && g.min_wallets === bt.best.min_wallets && g.min_score === bt.best.min_score;
+  const mine = (g) => g.min_wallets === r.min_wallets && g.min_score === r.min_score;
+  const grid = h("table", { class: "plain" },
+    h("thead", {}, h("tr", {}, ["Rule", "Bets", "Won", "ROI", "Profit", "Worst drop", "End balance", ""].map((t) => h("th", {}, t)))),
+    h("tbody", {}, bt.grid.map((g) => h("tr", { style: mine(g) ? "background:rgba(51,140,237,.12)" : "" },
+      h("td", {}, g.min_wallets === 1 ? `any 1 proven wallet, score ${g.min_score}+` : `${g.min_wallets}+ wallets, score ${g.min_score}+`, isBest(g) ? h("b", { class: "up" }, " ★ best") : "", mine(g) ? h("span", { class: "muted" }, " (yours)") : ""),
+      h("td", {}, fmt(g.bets)), h("td", {}, g.win_rate === null ? "–" : g.win_rate + "%"),
+      h("td", { class: tone(g.roi) || "" }, g.roi === null ? "–" : pct(g.roi)), h("td", { class: tone(g.profit) || "" }, signed2(g.profit)),
+      h("td", {}, g.max_drawdown + "%"), h("td", {}, usd2(g.end)),
+      h("td", {}, mine(g) || g.min_wallets < 2 ? "" : h("button", { type: "button", class: "ghost", style: "font-size:11px", onclick: async (e) => {
+        e.currentTarget.disabled = true;
+        await api("/api/settings", { method: "PUT", body: { predict_min_wallets: g.min_wallets, predict_min_score: g.min_score } });
+        renderPredict(await api("/api/predict/backtest", { method: "POST" }));
+      } }, "Use this rule"))))));
+  const list = (c.list || []).slice(0, 60);
+  box.replaceChildren(
+    h("p", { style: "margin:0 0 8px;font-size:13px" }, c.bets
+      ? [`Your rule (${r.min_wallets}+ wallets, score ${r.min_score}+) would have made `, h("b", { class: tone(c.profit) || "" }, signed2(c.profit)),
+        ` on ${usd2(bt.start)}: ${c.bets} bets, ${c.win_rate ?? "–"}% won, ROI ${pct(c.roi)}, worst drop ${c.max_drawdown}%.`]
+      : `Your rule (${r.min_wallets}+ wallets, score ${r.min_score}+) would not have made a single bet in this history.`),
+    (c.curve || []).length >= 2 ? h("div", { id: "pr-bt-eq" }) : "",
+    h("div", { style: "overflow-x:auto" }, grid),
+    list.length ? h("details", {}, h("summary", {}, `The ${list.length} newest backtest bets of your rule`), h("table", { class: "plain" },
+      h("thead", {}, h("tr", {}, ["Ended", "Market · outcome", "Score", "Wallets", "In at", "Out at", "Bet", "Profit"].map((t) => h("th", {}, t)))),
+      h("tbody", {}, list.map((b) => h("tr", { title: b.why.join(" · ") },
+        h("td", {}, whenDay(b.ts)),
+        h("td", { style: "text-align:left" }, safeUrl(b.url) ? h("a", { href: b.url, target: "_blank", rel: "noopener" }, b.title) : b.title, " · ", h("b", {}, b.outcome)),
+        h("td", {}, String(b.score)), h("td", { style: "text-align:left" }, b.wallets.join(", ")),
+        h("td", {}, (b.entry * 100).toFixed(1) + "¢"), h("td", { title: b.how }, (b.result * 100).toFixed(0) + "¢" + (b.how === "they sold" ? " (sold)" : "")),
+        h("td", {}, usd2(b.usd)), h("td", { class: tone(b.pnl) || "" }, signed2(b.pnl))))))) : "",
+    h("p", { class: "hint", style: "margin-top:10px" }, "A rough guide, not a promise. The wallets are today's top list, so they look better in the past than a random wallet would. "
+      + "Polymarket does not say when a wallet bought, only when the bet ended, so each bet counts in at the wallets' average price plus 2¢ and is settled when it ended; "
+      + "a wallet's record only uses bets that ended at least a day before. \"Any 1 proven wallet\" is plain copying, for comparison."));
+  if ((c.curve || []).length >= 2) drawBalance($("pr-bt-eq"), c.curve, bt.start);
+}
+async function loadPredict() { try { renderPredict(await api("/api/predict")); } catch (e) { $("pr-head").textContent = "Could not load PredictBOT: " + e.message; } }
+
 // --- Polymarket tab: every known wallet ranked by ROI and by what copying it would have made ---------
 let poly = null, polySort = { key: "copy", dir: -1 };
 const POLY_COLS = [
@@ -1851,7 +2037,7 @@ $("kinds").replaceChildren(...KINDS.map(([k, label]) => h("button", { type: "but
 for (const [id, key] of [["f-line", "line"], ["f-liked", "liked"], ["f-noise", "noise"]]) {
   $(id).addEventListener("click", () => { filt[key] = !filt[key]; filt.limit = 60; $(id).setAttribute("aria-pressed", String(filt[key])); loadSignals(); });
 }
-$("open-settings").addEventListener("click", () => openSettings(view === "copy" ? botLabel() : ""));
+$("open-settings").addEventListener("click", () => openSettings(view === "copy" ? botLabel() : view === "predict" ? "PredictBOT" : ""));
 $("settings-all").addEventListener("click", () => openSettings(""));
 action($("test-copy"), async () => {
   copyTest = await api("/api/copy/test", { method: "POST" }); loadCopy();
@@ -1907,9 +2093,9 @@ $("resizer").addEventListener("keydown", (e) => {
 
 const start = location.hash.slice(1);
 $("copy-refresh").onclick = refreshCopy;
-loadOverview().then(loadSignals); loadLiked(); loadCopy();
+loadOverview().then(loadSignals); loadLiked(); loadCopy(); loadPredict();
 $("copy-add").replaceChildren(addWalletForm());
-if (["liked", "poly", "copy", "system"].includes(start)) show(start);
+if (["liked", "poly", "copy", "predict", "system"].includes(start)) show(start);
 { // links from the classic page: /wallet#0x…?about=…
   const m = location.hash.match(/^#(0x[0-9a-fA-F]{40})(?:\?about=(.*))?$/);
   if (m) openWallet(m[1], m[2] ? decodeURIComponent(m[2]) : "");
@@ -1919,6 +2105,7 @@ setInterval(() => { if (!document.hidden && view === "signals") loadSignals(); }
 setInterval(() => { if (!document.hidden) loadLiked(); }, 60000);
 setInterval(() => { if (!document.hidden && view === "system") loadLog(); }, 20000);
 setInterval(() => { if (!document.hidden && view === "copy") loadCopy(); }, 10000);
+setInterval(() => { if (!document.hidden && view === "predict") loadPredict(); }, 15000);
 </script>
 </body>
 </html>

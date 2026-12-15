@@ -248,6 +248,26 @@ the whale (that is how quickly trades show up on Polymarket's public feed).
   trade and shows your cash balance. Polymarket blocks some countries and regions, and some
   internet providers block Polymarket (Ukraine has since January 2026).
 
+## PredictBOT: bet only where proven wallets agree (dry run only)
+
+Copying one wallet copies its ups and downs. PredictBOT (its own tab) waits until several **proven** wallets buy the
+same outcome within a few hours, scores that outcome out of 100 and bets pretend money only above a threshold.
+It never sends an order to Polymarket.
+
+* **Proven wallet**: at least 30 resolved bets, ROI of 5% or more, and not losing money this month (from the Wallet
+  Ranker on the Polymarket tab). All adjustable in Settings > PredictBOT.
+* **Score**: agreement 35 (how many proven wallets; each one on the other side costs 10), their record 25, how big they
+  bet next to their usual bet 15, bought before the start or in-play 10, a fresh wallet with few bets putting $5K+ on
+  the same side 5, price not run up since they bought 10. Each scored outcome opens (▸) to show the parts and reasons.
+* **Bet**: 2% of the dry-run balance at the threshold score, up to 4% at 100, at most $50, paying 1¢ over the price
+  shown, held until the market ends. Skipped when the price ran more than 5¢ above what the wallets paid, above 85¢ or
+  under 5¢, ending more than 30 days away, or after the balance fell 5% in the day (daily loss stop, UTC).
+* **Backtest**: the Wallet Ranker keeps the resolved bets it reads; the tab replays the last 60 days with your rule and
+  a grid of others ("Use this rule" switches to one). A rough guide: the wallets are today's top list, Polymarket does
+  not say when a wallet bought (each bet counts at the wallets' average price plus 2¢), and a wallet's record only uses
+  bets that ended at least a day earlier.
+* Needs the Whale Tracker (its feed of the top wallets' buys) and the Wallet Ranker switched on.
+
 ## Liked signals
 
 Press **👍 Like** on any signal to mark it positive. Every signal is indexed by who

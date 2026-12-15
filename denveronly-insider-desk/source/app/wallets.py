@@ -18,7 +18,7 @@ import re
 from collections import defaultdict
 from typing import Any
 
-from . import config, db, net
+from . import config, db, net, predict
 from .bots.whales import _f, _pick, _ts, _when, unwrap
 
 TTL = 15 * 60
@@ -389,6 +389,10 @@ async def rank_run_once() -> str | None:
             failed += 1
             continue
         done[w] = summary(w, rows, name) | {"truncated": truncated, "ts": db.now()}
+        try:
+            predict.remember(w, rows)   # PredictBOT's backtest replays these
+        except Exception as e:
+            db.log("rank", f"could not keep {w[:10]}'s bets for PredictBOT: {type(e).__name__}: {e}"[:300], "warn")
     if failed == len(wallets):
         raise RuntimeError("could not read any wallet from Polymarket")
     old = db.kv_get(RANK_KEY, {}) or {}

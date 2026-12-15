@@ -1,0 +1,169 @@
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import config, db, net, predict, wallets
+
+H = {"X-Desk": "1"}
+COND = "0xc0ffee"
+A, B, C, D = ("0x" + c * 40 for c in "abcd")
+
+
+def good(n=80, roi=20.0, win=62.0, avg=2000.0, pnl30=500.0):
+    return {"resolved": {"n": n, "won": int(n * win / 100), "lost": n - int(n * win / 100), "win_rate": win, "roi": roi,
+                         "pnl": 1000.0, "cost": n * avg, "avg_bet": avg},
+            "last_30d": {"n": 10, "pnl": pnl30, "roi": 5.0}}
+
+
+def rank(**wallets_):
+    db.kv_set("wallet_rank", {"ts": db.now(), "wallets": {w: {"wallet": w, "name": name, **rec} for w, (name, rec) in wallets_.items()}})
+
+
+def buy(w, usd=3000.0, price=0.40, outcome="Yes", ago=600, cond=COND):
+    db.run("INSERT INTO whale_trades(uid,wallet,condition_id,outcome,outcome_index,size,price,usd,ts,title,slug,event_slug) "
+           "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (f"{w}{cond}{outcome}{ago}", w, cond, outcome, 0 if outcome == "Yes" else 1,
+                                               usd / price, price, usd, db.now() - ago, "Will it rain?", "rain", "rain-event"))
+
+
+class Resp:
+    def __init__(self, data):
+        self.data = data
+
+    def json(self):
+        return self.data
+
+
+@pytest.fixture
+def gamma(monkeypatch):
+    state = {"price": 0.41, "closed": False, "asked": []}
+
+    async def get(url, params=None, **kw):
+        state["asked"].append((url, params))
+        return Resp([{"conditionId": COND, "outcomes": '["Yes","No"]', "clobTokenIds": '["111","222"]',
+                      "outcomePrices": json.dumps([str(state["price"]), str(round(1 - state["price"], 3))]),
+                      "closed": state["closed"], "active": True}])
+    monkeypatch.setattr(net, "get", get)
+    return state
+
+
+def run(coro):
+    import asyncio
+    return asyncio.run(coro)
+
+
+def test_quality_needs_a_long_green_record():
+    assert predict.quality(good()["resolved"], good()["last_30d"]) > 0.5
+    assert predict.quality(good(n=10)["resolved"]) is None                       # too few bets
+    assert predict.quality(good(roi=1)["resolved"]) is None                      # ROI under the floor
+    assert predict.quality(good()["resolved"], {"n": 8, "pnl": -50}) is None     # red this month
+
+
+def test_score_parts_add_up_and_the_other_side_costs_points():
+    w = [{"name": n, "q": 0.8, "usd": 4000, "avg_bet": 2000} for n in "xyz"]
+    sc, parts, why = predict.score(w, [], fresh=1, move=0.0, timing="pre")
+    assert sc == sum(parts.values()) <= 100 and parts["agree"] == 26 and parts["fresh"] == 5 and parts["price"] == 10
+    assert sc > predict.score(w, [w[0]], move=0.0, timing="pre")[0]
+    assert predict.score(w, [], move=0.05)[1]["price"] == 0   # ran up the whole limit: nothing left for price
+    assert any("3 proven wallets" in x for x in why)
+
+
+def test_three_proven_wallets_on_one_side_make_a_dry_bet(gamma):
+    config.set_many({"predict_enabled": True})
+    rank(**{A: ("alpha", good()), B: ("beta", good()), C: ("gamma", good()), D: ("lucky", good(n=8))})
+    for w in (A, B, C, D):
+        buy(w)
+    note = run(predict.run_once())
+    assert "1 new bets" in note
+    t = db.one("SELECT * FROM predict_trades")
+    assert t["side"] == "BUY" and t["token_id"] == "111" and abs(t["price"] - 0.42) < 1e-9   # 1¢ over the price shown
+    assert 2.0 <= t["usd"] <= 4.0   # 2% of $100, up to twice that with a high score
+    pick = db.one("SELECT * FROM predict_picks")
+    assert pick["decision"] == "bet" and len(json.loads(pick["wallets"])) == 3   # the unproven wallet does not count
+    # the next look does not bet the same market again
+    run(predict.run_once())
+    assert db.one("SELECT COUNT(*) AS n FROM predict_trades")["n"] == 1
+    # the market ends with Yes winning: the bet pays out and the balance grows
+    gamma["price"], gamma["closed"] = 1.0, True
+    run(predict.run_once())
+    r = db.one("SELECT * FROM predict_trades WHERE side='REDEEM'")
+    assert r and r["usd"] == pytest.approx(t["shares"], abs=0.01)
+    p = predict.portfolio()
+    assert p["equity"] > 100 and p["win_rate"] == 100 and not p["held"]
+
+
+def test_skips_when_the_price_ran_away_or_too_few_agree(gamma):
+    config.set_many({"predict_enabled": True})
+    rank(**{A: ("alpha", good()), B: ("beta", good())})
+    buy(A)
+    run(predict.run_once())
+    assert not db.one("SELECT 1 AS x FROM predict_picks")   # one wallet is not agreement
+    buy(B)
+    gamma["price"] = 0.50   # 10¢ above what they paid
+    run(predict.run_once())
+    pick = db.one("SELECT * FROM predict_picks")
+    assert pick["decision"] == "skip" and ("ran up" in pick["why"] or "under" in pick["why"])
+    assert not db.one("SELECT 1 AS x FROM predict_trades")
+
+
+def test_daily_loss_stop(gamma):
+    config.set_many({"predict_enabled": True, "predict_min_score": 0})
+    rank(**{A: ("alpha", good()), B: ("beta", good())})
+    db.kv_set("predict_day", {"day": db.today(), "equity": 200.0})   # the day began at $200, now $100
+    buy(A), buy(B)
+    run(predict.run_once())
+    assert "daily loss stop" in db.one("SELECT why FROM predict_picks")["why"]
+    assert not db.one("SELECT 1 AS x FROM predict_trades")
+
+
+def _hist(w, cond, outcome, ts, cost=2000.0, avg=0.5, won=True):
+    pnl = cost * (1 / avg - 1) if won else -cost
+    return {"condition_id": cond, "outcome": outcome, "cost": cost, "pnl": pnl, "avg_price": avg,
+            "exit_price": 1.0 if won else 0.0, "ts": ts, "state": "won" if won else "lost", "title": f"m {cond}", "slug": cond,
+            "event_slug": cond, "category": "sports", "value": 0.0, "price": 0.5, "how": "held", "name": ""}
+
+
+def test_backtest_replays_agreement_without_looking_ahead():
+    now = db.now()
+    for w in (A, B, C):
+        # a long green record well before the test window
+        predict.remember(w, [_hist(w, f"0xold{i}", "Yes", now - 50 * 86400 - i * 3600, won=i % 3 != 0) for i in range(40)])
+    for k in range(12):   # 12 markets in the last month that all three bought; 9 won
+        t = now - (20 - k) * 86400
+        for w in (A, B, C):
+            predict.remember(w, [_hist(w, f"0xnew{k}", "Yes", t, avg=0.5, won=k % 4 != 0)])
+    rank(**{A: ("alpha", good()), B: ("beta", good()), C: ("gamma", good())})
+    config.set_many({"predict_min_wallets": 3, "predict_min_score": 40})
+    res = predict.backtest()
+    assert res["span"]["wallets"] == 3
+    cur = res["current"]
+    assert cur["bets"] == 12 and cur["won"] == 9 and cur["profit"] > 0 and len(cur["curve"]) == 13
+    # each bet came in 2¢ over the wallets' price: a win pays 1/0.52 - 1
+    first_win = next(b for b in reversed(cur["list"]) if b["pnl"] > 0)
+    assert first_win["entry"] == pytest.approx(0.52)
+    four = next(g for g in res["grid"] if g["min_wallets"] == 4 and g["min_score"] == 40)
+    assert four["bets"] == 0   # only three wallets ever agreed
+
+
+def test_ranker_hands_history_to_predictbot(monkeypatch):
+    async def fetch(w, light=False):
+        return [_hist(w, "0x1", "Yes", db.now() - 86400), {**_hist(w, "0x2", "No", db.now()), "state": "open"}], False, "v2"
+    monkeypatch.setattr(wallets, "fetch_positions", fetch)
+    db.run("INSERT INTO whale_wallets(wallet,name,pnl,vol,rank,refreshed_ts) VALUES(?,?,?,?,?,?)", (A, "alpha", 1, 1, 1, db.now()))
+    run(wallets.rank_run_once())
+    rows = db.all("SELECT * FROM predict_history")
+    assert [(r["wallet"], r["condition_id"]) for r in rows] == [(A, "0x1")]   # open bets are not kept
+
+
+def test_api(monkeypatch, gamma):
+    monkeypatch.setenv("DESK_NO_BOTS", "1")
+    from app import main
+    monkeypatch.setattr(db, "connect", lambda *a, **k: db.conn())
+    with TestClient(main.app) as c:
+        d = c.get("/api/predict").json()
+        assert d["enabled"] is False and d["portfolio"]["equity"] == 100 and d["backtest"] is None
+        assert c.post("/api/predict/backtest", headers=H).status_code == 409   # no history yet
+        predict.remember(A, [_hist(A, "0x1", "Yes", db.now() - 86400)])
+        assert c.post("/api/predict/backtest", headers=H).json()["backtest"]["span"]["wallets"] == 1
+        assert c.post("/api/predict/reset-dry", headers=H).json()["ok"]
+        assert "PredictBOT" in c.get("/").text

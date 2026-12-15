@@ -157,6 +157,31 @@ CREATE TABLE IF NOT EXISTS copy_equity (
 );
 CREATE INDEX IF NOT EXISTS copy_equity_mode ON copy_equity(mode, ts);
 
+-- PredictBOT (app/predict.py): resolved bets of the ranked wallets (for the backtest), every outcome it scored,
+-- its simulated trades, the prices of what it holds, and its balance over time. Dry run only.
+CREATE TABLE IF NOT EXISTS predict_history (
+  wallet TEXT NOT NULL, condition_id TEXT NOT NULL, outcome TEXT NOT NULL, cost REAL, pnl REAL, avg_price REAL, exit_price REAL,
+  ts INTEGER, state TEXT, title TEXT, slug TEXT, event_slug TEXT, category TEXT, PRIMARY KEY (wallet, condition_id, outcome)
+);
+CREATE INDEX IF NOT EXISTS predict_history_cond ON predict_history(condition_id);
+CREATE TABLE IF NOT EXISTS predict_picks (
+  id INTEGER PRIMARY KEY, key TEXT UNIQUE NOT NULL, ts INTEGER NOT NULL, updated_ts INTEGER NOT NULL,
+  condition_id TEXT, outcome TEXT, token_id TEXT, title TEXT, slug TEXT, event_slug TEXT,
+  wallets TEXT, against INTEGER, whale_price REAL, price REAL, first_ts INTEGER,
+  score INTEGER, parts TEXT, reasons TEXT, decision TEXT, why TEXT
+);
+CREATE TABLE IF NOT EXISTS predict_trades (
+  id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, pick_id INTEGER, side TEXT NOT NULL,
+  token_id TEXT, condition_id TEXT, outcome TEXT, title TEXT, slug TEXT, event_slug TEXT,
+  usd REAL NOT NULL DEFAULT 0, shares REAL NOT NULL DEFAULT 0, price REAL, score INTEGER, reason TEXT
+);
+CREATE TABLE IF NOT EXISTS predict_prices (
+  token_id TEXT PRIMARY KEY, condition_id TEXT, price REAL, closed INTEGER NOT NULL DEFAULT 0, ts INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS predict_equity (
+  id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, equity REAL NOT NULL, cash REAL, positions REAL NOT NULL, pnl REAL NOT NULL
+);
+
 -- When a Polymarket market's game or event starts and ends (Gamma API), for the WHEN row.
 CREATE TABLE IF NOT EXISTS market_times (
   condition_id TEXT PRIMARY KEY, start_ts INTEGER, start_kind TEXT, end_ts INTEGER, checked_ts INTEGER NOT NULL
@@ -296,3 +321,6 @@ def prune(days: int = 120) -> None:
     run("DELETE FROM copy_equity WHERE ts < ? AND id NOT IN (SELECT MIN(id) FROM copy_equity GROUP BY mode, ts / 3600)",
         (now() - 7 * 86400,))
     run("DELETE FROM hl_moves WHERE ts < ?", (now() - 14 * 86400,))
+    run("DELETE FROM predict_equity WHERE ts < ? AND id NOT IN (SELECT MIN(id) FROM predict_equity GROUP BY ts / 3600)",
+        (now() - 7 * 86400,))
+    run("DELETE FROM predict_picks WHERE decision <> 'bet' AND updated_ts < ?", (now() - 14 * 86400,))
