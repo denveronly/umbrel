@@ -4,7 +4,7 @@ name: Insider Desk
 tagline: Desks that read insider, Congress, whale and crypto moves and ping Telegram
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.13.4"
+version: "1.14.0"
 port: 60088
 description: >-
   Insider Desk watches public record feeds around the clock and pings Telegram
@@ -44,6 +44,9 @@ repo: https://github.com/denveronly/umbrel/tree/main/denveronly-insider-desk/sou
 support: https://github.com/denveronly/umbrel/issues
 gallery: []
 releaseNotes: >-
+  1.14.0: a "Switch to real money" button on each CopyBot tab and on PredictBOT. It reads your real
+  Polymarket balance first and starts the graph afresh from it; each bot is dry or live on its own.
+  PredictBOT can now bet real money from a chosen CopyBot's account.
   Insider Desk now has its own login page. Every page and API call needs a sign-in, with user
   "admin" and the password you chose. Change the user name and password in Settings > Login;
   only a salted hash of the password is stored, and changing it signs out your other browsers.
