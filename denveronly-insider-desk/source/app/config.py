@@ -212,6 +212,13 @@ FIELDS: list[Field] = [
     Field("predict_enabled", False, "bool", "PredictBOT on (dry run)", "PredictBOT",
           "Bets pretend money only where several proven Polymarket wallets bought the same outcome, scored out of 100. "
           "Dry run only: nothing is sent to Polymarket. Needs the Whale Tracker and the Wallet Ranker switched on."),
+    Field("predict_mode", "dry_run", "choice", "Mode", "PredictBOT",
+          "dry_run: pretend money only. live: real orders from the Polymarket account of the CopyBot chosen below, "
+          "inside the bet size, per-bet maximum and daily loss stop. Best switched on the PredictBOT tab: it reads the "
+          "real balance first and starts the live graph afresh.", choices=("dry_run", "live")),
+    Field("predict_account", 1, "int", "Live: trade from the Polymarket account of CopyBot", "PredictBOT",
+          "1, 2 or 3: the account (private key and wallet) set in that CopyBot's settings. Its cash is shared with that "
+          "CopyBot.", lo=1, hi=3),
     Field("predict_dry_balance", 100, "float", "Dry-run starting balance (USD)", "PredictBOT", lo=1, hi=100000000),
     Field("predict_more_wallets", True, "bool", "Watch more wallets: top of 12 leaderboards", "PredictBOT",
           "Besides the Whale Tracker's top 50, rate the top wallets by profit this week, this month and all time, overall "

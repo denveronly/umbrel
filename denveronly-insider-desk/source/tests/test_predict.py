@@ -251,3 +251,94 @@ def test_one_event_and_a_falling_price_are_limited(gamma):
     gamma["price"] = 0.20   # 20¢ under what they paid
     run(predict.run_once())
     assert "price fell" in db.one("SELECT why FROM predict_picks WHERE condition_id='0xbeef'")["why"]
+
+
+class FakeTrader:
+    orders: list = []
+    fail = False
+
+    def __init__(self, client):
+        pass
+
+    async def buy(self, token_id, usd, max_price, ref_price):
+        FakeTrader.orders.append((token_id, usd, max_price))
+        if FakeTrader.fail:
+            return {"ok": False, "error": "no liquidity"}
+        return {"ok": True, "usd": usd, "shares": round(usd / 0.42, 4), "price": 0.42, "order_id": "ord-1"}
+
+
+@pytest.fixture
+def poly(monkeypatch):
+    from app import copytrade
+    state = {"cash": 57.5}
+
+    class Client:
+        async def get_balance_allowance(self, asset_type=None):
+            if state["cash"] is None:
+                raise RuntimeError("bad key")
+            return type("B", (), {"balance": str(int(state["cash"] * 1e6))})()
+
+    async def live_client():
+        return Client()
+    monkeypatch.setattr(copytrade, "live_client", live_client)
+    monkeypatch.setattr(copytrade, "LiveTrader", FakeTrader)
+    FakeTrader.orders, FakeTrader.fail = [], False
+    config.set_many({"polymarket_private_key": "0x" + "1" * 64})
+    return state
+
+
+def test_going_live_reads_the_real_balance_and_bets_real_money(gamma, poly):
+    rank(**{A: ("alpha", good()), B: ("beta", good()), C: ("gamma", good())})
+    config.set_many({"predict_enabled": True})
+    poly["cash"] = None
+    with pytest.raises(RuntimeError):
+        run(predict.go_live())
+    assert config.get("predict_mode") == "dry_run"          # an unreadable balance keeps it in dry run
+    poly["cash"] = 57.5
+    run(predict.go_live())
+    p = predict.portfolio()
+    assert p["mode"] == "live" and p["cash"] == 57.5 and p["start"] is None
+    assert [h["equity"] for h in predict.history()] == [57.5]   # the graph starts afresh at the real balance
+    for w in (A, B, C):
+        buy(w)
+    run(predict.run_once())
+    t = db.one("SELECT * FROM predict_trades")
+    assert t["mode"] == "live" and t["order_id"] == "ord-1" and t["usd"] == int(t["usd"]) >= 1
+    assert FakeTrader.orders and FakeTrader.orders[0][2] <= 0.46     # never above price + the run-up limit
+    assert predict.portfolio("dry")["bets"] == 0                     # the dry ledger is untouched
+    predict.go_dry()
+    assert predict.portfolio()["mode"] == "dry" and predict.portfolio()["bets"] == 0
+
+
+def test_three_failed_live_orders_switch_predictbot_off(gamma, poly):
+    rank(**{A: ("alpha", good()), B: ("beta", good()), C: ("gamma", good())})
+    config.set_many({"predict_enabled": True})
+    run(predict.go_live())
+    FakeTrader.fail = True
+    for i, cond in enumerate(("0xa1", "0xa2", "0xa3")):
+        for w in (A, B, C):
+            buy(w, cond=cond, ago=600 + i)
+        run(predict.run_once())
+    assert len(FakeTrader.orders) == 3 and config.get("predict_enabled") is False
+    assert not db.one("SELECT 1 AS x FROM predict_trades")
+
+
+def test_mode_buttons_over_the_api(monkeypatch, gamma, poly):
+    monkeypatch.setenv("DESK_NO_BOTS", "1")
+    from app import main, copytrade
+    monkeypatch.setattr(db, "connect", lambda *a, **k: db.conn())
+    with TestClient(main.app) as c:
+        d = c.post("/api/predict/mode", json={"mode": "live"}, headers=H).json()
+        assert d["mode"] == "live" and d["portfolio"]["cash"] == 57.5 and d["enabled"] is False
+        assert c.post("/api/predict/enable", json={"enabled": True}, headers=H).json()["enabled"] is True
+        assert c.post("/api/predict/mode", json={"mode": "dry_run"}, headers=H).json()["mode"] == "dry"
+        assert c.post("/api/predict/mode", json={"mode": "x"}, headers=H).status_code == 400
+        # CopyBot: going live reads the balance and starts its graph afresh
+        db.run("INSERT INTO copy_equity(ts,mode,equity,cash,positions,pnl) VALUES(?,?,?,?,?,?)", (db.now() - 999, "live", 13, 13, 0, 0))
+        v = c.post("/api/copy/mode", json={"mode": "live"}, headers=H).json()
+        assert v["mode"] == "live" and v["portfolio"]["cash"] == 57.5 and [h["equity"] for h in v["history"]] == [57.5]
+        assert c.post("/api/copy/enable", json={"enabled": True}, headers=H).json()["enabled"] is True
+        assert c.post("/api/copy/mode", json={"mode": "dry_run"}, headers=H).json()["mode"] == "dry"
+        poly["cash"] = None
+        r = c.post("/api/copy/mode", json={"mode": "live"}, headers=H)
+        assert r.status_code == 400 and copytrade.cfg("copy_mode") == "dry_run"

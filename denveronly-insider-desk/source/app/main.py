@@ -518,6 +518,35 @@ async def copy_unfollow(wallet: str, bot: int = 1) -> dict[str, Any]:
     return {"ok": True, "wallets": [{"name": n, "wallet": x} for n, x in cur], "bots": copytrade.summary()}
 
 
+@app.post("/api/copy/mode")
+async def copy_mode(body: dict[str, Any] = Body(...), bot: int = 1) -> dict[str, Any]:
+    """Dry run or real money for one CopyBot. Going live reads the real Polymarket balance first and starts the graph afresh."""
+    want = str(body.get("mode", ""))
+    if want not in ("live", "dry_run"):
+        raise HTTPException(400, "mode is live or dry_run")
+    with _copybot(bot):
+        if want == "live":
+            try:
+                await copytrade.go_live()
+            except RuntimeError as e:
+                raise HTTPException(400, str(e)) from None
+        else:
+            copytrade.go_dry()
+        if "enabled" in body:
+            config.set_many({copytrade.ckey("copy_enabled"): bool(body["enabled"])})
+        return copytrade.view()
+
+
+@app.post("/api/copy/enable")
+async def copy_enable(body: dict[str, Any] = Body(...), bot: int = 1) -> dict[str, Any]:
+    """Turn one CopyBot on or off (in whatever mode it is in)."""
+    with _copybot(bot):
+        config.set_many({copytrade.ckey("copy_enabled"): bool(body.get("enabled"))})
+        db.log("copy", f"{copytrade.label()} turned {'on' if body.get('enabled') else 'off'} from the dashboard")
+        BY_NAME["copy"].kick.set()
+        return copytrade.view()
+
+
 @app.post("/api/copy/test")
 async def copy_test(bot: int = 1) -> dict[str, Any]:
     """Is this Umbrel allowed to trade (Polymarket's geoblock answer), and does the key sign in? Shows the cash balance."""
@@ -585,6 +614,37 @@ async def predict_backtest() -> dict[str, Any]:
 async def predict_refresh() -> dict[str, Any]:
     """Re-read the prices of PredictBOT's open bets now."""
     await predict.upkeep()
+    return await predict_view()
+
+
+@app.post("/api/predict/mode")
+async def predict_mode(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Dry run or real money for PredictBOT. Going live reads the real Polymarket balance first and starts the graph afresh."""
+    want = str(body.get("mode", ""))
+    if want not in ("live", "dry_run"):
+        raise HTTPException(400, "mode is live or dry_run")
+    if "account" in body:
+        try:
+            config.set_many({"predict_account": int(body["account"])})
+        except (TypeError, ValueError) as e:
+            raise HTTPException(400, str(e)) from None
+    if want == "live":
+        try:
+            await predict.go_live()
+        except RuntimeError as e:
+            raise HTTPException(400, str(e)) from None
+    else:
+        predict.go_dry()
+    if "enabled" in body:
+        config.set_many({"predict_enabled": bool(body["enabled"])})
+        BY_NAME["predict"].kick.set()
+    return await predict_view()
+
+
+@app.post("/api/predict/enable")
+async def predict_enable(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    config.set_many({"predict_enabled": bool(body.get("enabled"))})
+    BY_NAME["predict"].kick.set()
     return await predict_view()
 
 

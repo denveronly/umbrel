@@ -241,6 +241,9 @@ _ADDED = [
     ("signals", "result_detail", "TEXT"),
     ("signals", "result_checked_ts", "INTEGER"),
     ("whale_trades", "outcome_index", "INTEGER"),
+    ("predict_trades", "mode", "TEXT NOT NULL DEFAULT 'dry'"),   # 1.14.0: live PredictBOT
+    ("predict_trades", "order_id", "TEXT"),
+    ("predict_equity", "mode", "TEXT NOT NULL DEFAULT 'dry'"),
 ]
 
 

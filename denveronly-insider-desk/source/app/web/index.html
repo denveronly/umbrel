@@ -253,6 +253,7 @@ table.plain th:first-child, table.plain td:first-child { text-align: left; }
   border-radius: 14px; padding: 14px 18px; }
 .copyhead .big { font-size: 16px; font-weight: 650; }
 .copyhead .live { color: var(--critical); font-weight: 700; }
+.golive { border-color: var(--critical); color: var(--critical); }
 button.kill { background: var(--critical); color: #fff; border-color: var(--critical); font-weight: 650; }
 .ct { width: 100%; border-collapse: collapse; font-size: 12px; }
 .ct td, .ct th { padding: 5px 6px; border-top: 1px solid var(--line); vertical-align: top; text-align: left; }
@@ -486,7 +487,7 @@ table.bets a { text-decoration: none; } table.bets a:hover { text-decoration: un
     <div class="strip" id="pr-kpis" style="margin-top:14px"></div>
     <div class="dryrow" id="pr-dry"></div>
     <div class="panel" style="margin-top:14px">
-      <h2>Dry-run balance over time <small id="pr-eq-sub"></small></h2>
+      <h2><span id="pr-eq-title">Dry-run balance over time</span> <small id="pr-eq-sub"></small></h2>
       <div id="pr-eq"></div>
     </div>
     <div class="panel" style="margin-top:14px">
@@ -1044,12 +1045,51 @@ function renderLiked(d) {
 // --- auto-copy -----------------------------------------------------------------------------
 const COPY_STATUS = { filled: ["ok", "Copied"], dry: ["warn", "Dry run"], failed: ["bad", "Failed"], skipped: ["", "Skipped"] };
 let copyTest = null;
+// Dry run / real money and on / off, the same for every CopyBot and PredictBOT.
+// Going live asks for a second click, then the server reads the real Polymarket balance and starts the graph afresh.
+function modeButtons(o) {
+  const msg = h("span", { class: "down", style: "font-size:13px" });
+  const run = async (btn, path, body) => {
+    btn.disabled = true; msg.textContent = "";
+    try { o.show(await api(path, { method: "POST", body })); }
+    catch (e) { msg.textContent = e.message; btn.disabled = false; btn.dataset.sure = ""; btn.textContent = btn.dataset.label; }
+  };
+  const label = (b) => { b.dataset.label = b.textContent; return b; };
+  const out = [];
+  if (!o.enabled) {
+    const on = h("button", { type: "button", class: "primary", title: o.live ? "Starts betting real money from your Polymarket account" : "Starts betting pretend money" },
+      o.live ? "▶ Start LIVE (real money)" : "▶ Start dry run");
+    label(on);
+    on.addEventListener("click", () => {
+      if (o.live && on.dataset.sure !== "1") { on.dataset.sure = "1"; on.textContent = "Sure? Real orders. Click again"; return; }
+      run(on, o.enablePath, { enabled: true });
+    });
+    out.push(on);
+  }
+  if (o.live) {
+    const back = h("button", { type: "button", title: "Stop using real money. Open real positions stay on Polymarket and are still shown and settled." }, "Back to dry run");
+    back.addEventListener("click", () => run(back, o.modePath, { mode: "dry_run" }));
+    out.push(back);
+  } else {
+    const go = h("button", { type: "button", class: "golive", title: "Reads your real Polymarket balance, starts a new graph from it, then trades with real money" + (o.enabled ? " from the next look" : " once it is on") },
+      "💵 Switch to real money");
+    label(go);
+    go.addEventListener("click", () => {
+      if (go.dataset.sure !== "1") { go.dataset.sure = "1"; go.textContent = `Sure? ${o.who} will place REAL orders from ${o.account}. Click again`; return; }
+      go.textContent = "Reading your Polymarket balance…";
+      run(go, o.modePath, { mode: "live" });
+    });
+    out.push(go);
+  }
+  out.push(msg);
+  return out;
+}
 function renderCopy(d) {
   const me = d.label || "CopyBot", more = (d.bots || []).length > 1;
   const sizing = d.sizing === "fixed" ? `${money(d.fixed_usd)} per buy` : `${d.pct}% of all the whale has in an outcome, rounded up to whole dollars` + (d.ingame_bonus ? ", up to $3 more when it keeps buying in-game" : "");
   $("copy-head").replaceChildren(
     h("span", { class: "big" }, d.enabled ? (d.mode === "live" ? h("span", { class: "live" }, "● LIVE: copying with real money") : "● Dry run: simulating, no money moves")
-      : me + " is off"),
+      : me + " is off" + (d.mode === "live" ? " (set to real money)" : "")),
     h("span", { class: "muted", style: "font-size:12px" }, (more && d.enabled ? me + " · " : "") + sizing + ` · at most ${money(d.max_bet)} a bet, ${money(d.daily_cap)} a day`
       + (d.bot > 1 ? (d.own_account ? " · its own Polymarket account" : " · trades from CopyBot 1's Polymarket account") : "")),
     h("span", { class: "grow" }),
@@ -1061,6 +1101,8 @@ function renderCopy(d) {
       } }, "＋ Add a CopyBot") : "",
     h("button", { type: "button", onclick: testCopy, title: "Asks Polymarket whether this Umbrel may trade, signs in with your key and reads your cash" }, "Test connection"),
     h("button", { type: "button", onclick: () => openSettings(botLabel()) }, me + " settings"),
+    ...modeButtons({ live: d.mode === "live", enabled: d.enabled, who: me, enablePath: "/api/copy/enable", modePath: "/api/copy/mode", show: () => loadCopy(),
+      account: d.bot > 1 && !d.own_account ? "CopyBot 1's Polymarket account" : "your Polymarket account" }),
     d.enabled ? h("button", { type: "button", class: "kill", onclick: async (e) => {
       e.currentTarget.disabled = true;
       try { await api("/api/copy/stop", { method: "POST" }); } finally { loadCopy(); }
@@ -1805,29 +1847,35 @@ function renderPredict(d) {
   predictState = d;
   const p = d.portfolio, r = d.rule;
   $("predictdot").className = "dot " + (d.enabled ? (d.desk.state === "error" ? "bad" : "warn") : "");
-  $("predictdot").title = d.enabled ? "On, dry run" : "Off";
+  const live = d.mode === "live", acct = d.account || "CopyBot";
+  $("predictdot").className = "dot " + (d.enabled ? (d.desk.state === "error" || live ? "bad" : "warn") : "");
+  $("predictdot").title = d.enabled ? (live ? "On, real money" : "On, dry run") : "Off";
   $("pr-head").replaceChildren(
-    h("span", { class: "big" }, d.enabled ? "● Dry run: betting pretend money, nothing goes to Polymarket" : "PredictBOT is off"),
+    h("span", { class: "big" }, d.enabled ? (live ? h("span", { class: "live" }, "● LIVE: betting real money from " + acct + "'s Polymarket account")
+      : "● Dry run: betting pretend money, nothing goes to Polymarket") : "PredictBOT is off" + (live ? " (set to real money)" : "")),
     h("span", { class: "muted", style: "font-size:12px" }, `${r.min_wallets}+ proven wallets agree · score ${r.min_score}+ · ${r.bet_pct}% of the balance a bet (up to ${r.bet_pct * 2}% at 100), at most ${money(r.max_bet_usd)} · daily loss stop ${r.daily_loss_pct}%`),
     h("span", { class: "grow" }),
     h("button", { type: "button", onclick: () => openSettings("PredictBOT") }, "PredictBOT settings"),
-    h("button", { type: "button", class: d.enabled ? "kill" : "primary", onclick: async (e) => {
+    ...modeButtons({ live, enabled: d.enabled, who: "PredictBOT", enablePath: "/api/predict/enable", modePath: "/api/predict/mode",
+      show: (x) => { renderPredict(x); if (x.enabled) setTimeout(loadPredict, 1500); }, account: acct + "'s Polymarket account (Settings > PredictBOT to pick another)" }),
+    d.enabled ? h("button", { type: "button", class: "kill", onclick: async (e) => {
       e.currentTarget.disabled = true;
-      try { await api("/api/settings", { method: "PUT", body: { predict_enabled: !d.enabled } }); if (!d.enabled) await api("/api/desks/predict/run", { method: "POST" }); }
-      finally { setTimeout(loadPredict, 800); }
-    } }, d.enabled ? "⛔ Stop PredictBOT" : "▶ Start dry run"),
+      try { renderPredict(await api("/api/predict/enable", { method: "POST", body: { enabled: false } })); } catch (err) { loadPredict(); }
+    } }, "⛔ Stop PredictBOT") : "",
     d.desk.error ? h("div", { style: "flex-basis:100%;font-size:13px", class: "down" }, d.desk.error)
       : d.enabled && d.desk.note ? h("div", { style: "flex-basis:100%;font-size:12px", class: "muted" }, "Last look " + ago(d.desk.last_run_ts) + ": " + d.desk.note) : "");
   const tiles = [
-    ["Dry-run balance", usd2(p.equity), `started with ${usd2(p.start)}` + (p.growth === null ? "" : ` · ${pct(p.growth)}`) + ` · cash ${usd2(p.cash)}`, null],
-    ["Profit (simulated)", signed2(p.pnl), `closed ${signed2(p.realized)} · open bets ${signed2(p.unrealized)}`, tone(p.pnl)],
+    live ? ["Polymarket balance", p.equity === null ? "–" : usd2(p.equity), p.equity === null ? "not read yet: press ↻" : `cash ${usd2(p.cash)} · in bets ${usd2(p.positions)}`, null]
+      : ["Dry-run balance", usd2(p.equity), `started with ${usd2(p.start)}` + (p.growth === null ? "" : ` · ${pct(p.growth)}`) + ` · cash ${usd2(p.cash)}`, null],
+    [live ? "PredictBOT profit" : "Profit (simulated)", signed2(p.pnl), `closed ${signed2(p.realized)} · open bets ${signed2(p.unrealized)}`, tone(p.pnl)],
     ["ROI", p.roi === null ? "–" : pct(p.roi), p.bought ? `on ${usd2(p.bought)} bet in ${fmt(p.bets)} markets` : "no bets yet", tone(p.roi)],
     ["Won", p.win_rate === null ? "–" : p.win_rate + "%", `${p.wins} of ${p.closed} closed bets` + (d.day_stop ? " · daily loss stop ON" : ""), d.day_stop ? "down" : null],
   ];
   $("pr-kpis").replaceChildren(...tiles.map(([label, value, sub, cls]) =>
     h("div", {}, h("div", { class: "label" }, label), h("div", { class: "value " + (cls || "") }, value), h("div", { class: "sub" }, sub))));
   const row = $("pr-dry");
-  if (!row.contains(document.activeElement)) {
+  row.hidden = live;
+  if (!live && !row.contains(document.activeElement)) {
     const inp = h("input", { type: "number", min: "1", step: "1", value: String(r.dry_balance), "aria-label": "Dry-run starting balance in dollars" });
     const msg = h("span", {});
     const reset = h("button", { type: "button", class: "ghost" }, "Start dry run over");
@@ -1840,12 +1888,13 @@ function renderPredict(d) {
       try { await api("/api/settings", { method: "PUT", body: { predict_dry_balance: inp.value } }); inp.blur(); row.replaceChildren(); loadPredict(); }
       catch (e) { msg.textContent = e.message; msg.className = "down"; } } }, "Save"), reset, msg);
   }
+  $("pr-eq-title").textContent = live ? "Polymarket balance since PredictBOT went live" : "Dry-run balance over time";
   $("pr-eq-sub").replaceChildren(p.prices_ts ? "prices " + ago(p.prices_ts) : "",
     h("button", { type: "button", class: "ghost", style: "font-size:12px;margin-left:8px", title: "Re-read prices now", onclick: async (e) => {
       e.currentTarget.disabled = true; try { renderPredict(await api("/api/predict/refresh", { method: "POST" })); } catch (err) { /* next tick */ } } }, "↻"));
   if (d.history.length < 2) $("pr-eq").replaceChildren(h("p", { class: "muted", style: "margin:0" }, d.enabled
-    ? "The line starts after the first bet, or within the hour." : "Press ▶ Start dry run to begin. A point is added whenever the balance changes."));
-  else drawBalance($("pr-eq"), d.history, p.start);
+    ? "The line starts after the first bet, or within the hour." : "Press ▶ Start to begin. A point is added whenever the balance changes."));
+  else drawBalance($("pr-eq"), d.history, live ? d.history[0].equity : p.start);
   renderBacktest(d);
 
   const mx = d.max;

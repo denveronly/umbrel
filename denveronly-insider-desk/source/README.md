@@ -244,15 +244,24 @@ the whale (that is how quickly trades show up on Polymarket's public feed).
 * **Live mode** needs your Polymarket private key (64 hex characters; email accounts export it at reveal.magic.link/polymarket) and wallet address in Settings. A Relayer API key from Polymarket is optional and does not replace the private key. They are kept
   only in this app's database on your Umbrel and used only to sign orders, through Polymarket's
   official SDK. Use an account that holds only what you are willing to let the bot spend.
+* **💵 Switch to real money** on each CopyBot's tab (1.14.0) reads the real Polymarket balance first (refused, and the
+  bot stays in dry run, when it can't be read) and starts the balance graph afresh from it; **Back to dry run** returns.
+  **▶ Start** turns a bot on in whichever mode it is in. Each CopyBot is dry or live on its own.
 * Press **Test connection** before going live: it asks Polymarket whether your connection may
   trade and shows your cash balance. Polymarket blocks some countries and regions, and some
   internet providers block Polymarket (Ukraine has since January 2026).
 
-## PredictBOT: bet only where proven wallets agree (dry run only)
+## PredictBOT: bet only where proven wallets agree
 
 Copying one wallet copies its ups and downs. PredictBOT (its own tab) waits until several **proven** wallets buy the
-same outcome within a few hours, scores that outcome out of 100 and bets pretend money only above a threshold.
-It never sends an order to Polymarket.
+same outcome within a few hours, scores that outcome out of 100 and bets only above a threshold. Dry run (pretend
+money) by default.
+
+* **Real money** (1.14.0): **💵 Switch to real money** on the tab reads the Polymarket balance of the account chosen in
+  Settings > PredictBOT (a CopyBot's account, shared with that CopyBot) and starts a new graph from it. Live bets are
+  market orders that never pay more than the price plus the run-up limit, in whole dollars, kept in their own ledger
+  apart from the dry run. A market whose order failed is left alone for 30 minutes; 3 failed orders in a row switch
+  PredictBOT off. Won markets must be claimed on polymarket.com (the app only books the payout).
 
 * **Proven wallet**: at least 30 resolved bets, ROI of 5% or more, and not losing money this month (from the Wallet
   Ranker on the Polymarket tab). All adjustable in Settings > PredictBOT.

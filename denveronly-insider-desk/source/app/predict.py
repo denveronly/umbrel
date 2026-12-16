@@ -21,7 +21,9 @@ guide, not a promise: the wallets are today's top list (they are on it because t
 bought is not in Polymarket's position data (only when it resolved), and a wallet's record is taken from its bets
 that resolved at least a day before, so it never sees the result it is scoring.
 
-Nothing is ever sent to Polymarket from here: the ledger (predict_trades) is simulated money.
+Dry run by default: the ledger (predict_trades, mode 'dry') is simulated money. Since 1.14.0 a live mode (Denis's ask)
+places real orders through the Polymarket account of a CopyBot he picks (predict_account), with CopyBot's order code,
+and keeps them apart in the same tables (mode 'live'); the balance is then the real one of that account.
 """
 from __future__ import annotations
 
@@ -88,6 +90,33 @@ def settings(o: dict[str, Any] | None = None) -> Iterator[None]:
 
 def _log(text: str, level: str = "info") -> None:
     db.log(NAME, text, level)
+
+
+def kind() -> str:
+    """'live' or 'dry': which ledger this look writes to and the tab shows."""
+    return "live" if cfg("mode") == "live" else "dry"
+
+
+def account() -> int:
+    """The CopyBot whose Polymarket account PredictBOT trades from in live mode (1 when that CopyBot does not exist)."""
+    from . import copytrade
+    n = int(cfg("account"))
+    return n if n in copytrade.bots() else 1
+
+
+def live_cash() -> float | None:
+    v = db.kv_get("predict_live_cash")
+    return float(v["usd"]) if isinstance(v, dict) and v.get("usd") is not None else None
+
+
+async def read_live_cash(fresh: bool = False) -> float | None:
+    """The real cash of the account PredictBOT trades from (copytrade reads it, as for that CopyBot)."""
+    from . import copytrade
+    with copytrade.use(account()):
+        usd = await copytrade.read_live_cash(fresh)
+    if usd is not None:
+        db.kv_set("predict_live_cash", {"usd": usd, "ts": db.now()})
+    return usd
 
 
 def _clip(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
@@ -256,13 +285,14 @@ async def read_buys(wallets: list[str]) -> int:
 
 # --- the ledger -------------------------------------------------------------------------------
 
-def portfolio() -> dict[str, Any]:
-    """Dry-run balance: the start you set, minus buys, plus payouts; open bets at the latest price."""
+def portfolio(m: str | None = None) -> dict[str, Any]:
+    """Dry run: the start you set, minus buys, plus payouts. Live: the real cash of the account. Open bets at the latest price."""
+    m = m or kind()
     rows = db.all("SELECT token_id, MAX(title) AS title, MAX(outcome) AS outcome, MAX(event_slug) AS event_slug, MAX(id) AS last_id, "
                   "MAX(score) AS score, MAX(condition_id) AS condition_id, "
                   "SUM(CASE WHEN side='BUY' THEN usd ELSE 0 END) AS buy_usd, SUM(CASE WHEN side='BUY' THEN shares ELSE 0 END) AS buy_sh, "
                   "SUM(CASE WHEN side<>'BUY' THEN usd ELSE 0 END) AS out_usd, SUM(CASE WHEN side<>'BUY' THEN shares ELSE 0 END) AS out_sh "
-                  "FROM predict_trades GROUP BY token_id ORDER BY last_id DESC")
+                  "FROM predict_trades WHERE mode=? GROUP BY token_id ORDER BY last_id DESC", (m,))
     prices = {r["token_id"]: r for r in db.all("SELECT * FROM predict_prices")}
     bought = proceeds = realized = unrealized = value = 0.0
     held, closed, wins = [], 0, 0
@@ -288,31 +318,38 @@ def portfolio() -> dict[str, Any]:
         else:
             closed += 1
             wins += got > 0.005
-    start = float(cfg("dry_balance"))
-    cash = start - bought + proceeds
-    equity = cash + value
+    live = m == "live"
+    start = None if live else float(cfg("dry_balance"))
+    cash = live_cash() if live else start - bought + proceeds
+    equity = None if cash is None else cash + value
     pnl = realized + unrealized
-    return {"start": start, "cash": round(cash, 2), "positions": round(value, 2), "equity": round(equity, 2),
+    return {"mode": m, "start": start, "cash": None if cash is None else round(cash, 2), "positions": round(value, 2),
+            "equity": None if equity is None else round(equity, 2),
             "bought": round(bought, 2), "realized": round(realized, 2), "unrealized": round(unrealized, 2), "pnl": round(pnl, 2),
             "roi": round(100 * pnl / bought, 1) if bought > 0 else None,
-            "growth": round(100 * (equity - start) / start, 1) if start else None,
+            "growth": round(100 * (equity - start) / start, 1) if start and equity is not None else None,
             "bets": len(rows), "closed": closed, "wins": wins, "win_rate": round(100 * wins / closed) if closed else None,
             "held": held, "prices_ts": prices_ts}
 
 
 def snapshot(force: bool = False) -> None:
     p = portfolio()
-    last = db.one("SELECT ts, equity FROM predict_equity ORDER BY id DESC LIMIT 1")
+    if p["equity"] is None:
+        return   # live, and the real balance has not been read yet
+    last = db.one("SELECT ts, equity FROM predict_equity WHERE mode=? ORDER BY id DESC LIMIT 1", (p["mode"],))
     if last:
         same, age = abs(last["equity"] - p["equity"]) < 0.005, db.now() - last["ts"]
         if (same and age < 3600) or (not same and not force and age < 60):
             return
-    db.run("INSERT INTO predict_equity(ts,equity,cash,positions,pnl) VALUES(?,?,?,?,?)",
-           (db.now(), p["equity"], p["cash"], p["positions"], p["pnl"]))
+    db.run("INSERT INTO predict_equity(ts,mode,equity,cash,positions,pnl) VALUES(?,?,?,?,?,?)",
+           (db.now(), p["mode"], p["equity"], p["cash"], p["positions"], p["pnl"]))
 
 
 def history(points: int = 400) -> list[dict[str, Any]]:
-    rows = db.all("SELECT ts, equity, pnl FROM predict_equity ORDER BY id")
+    """The balance line of the current mode. Live starts afresh each time live is switched on."""
+    m = kind()
+    since = int(db.kv_get("predict_live_since") or 0) if m == "live" else 0
+    rows = db.all("SELECT ts, equity, pnl FROM predict_equity WHERE mode=? AND ts >= ? ORDER BY id", (m, since))
     step = max(1, len(rows) // points)
     keep = rows[::step] + ([rows[-1]] if rows and (len(rows) - 1) % step else [])
     return [{"ts": r["ts"], "equity": round(r["equity"], 2), "pnl": round(r["pnl"], 2)} for r in keep]
@@ -320,10 +357,11 @@ def history(points: int = 400) -> list[dict[str, Any]]:
 
 def day_start_equity(equity: float) -> float:
     """The balance when today (UTC) began, for the daily loss stop."""
-    d = db.kv_get("predict_day") or {}
+    key = "predict_day" if kind() == "dry" else "predict_day:live"
+    d = db.kv_get(key) or {}
     if d.get("day") != db.today():
         d = {"day": db.today(), "equity": equity}
-        db.kv_set("predict_day", d)
+        db.kv_set(key, d)
     return float(d["equity"])
 
 
@@ -334,9 +372,11 @@ def loss_stopped(equity: float) -> bool:
 
 
 def reset_dry() -> int:
-    n = db.one("SELECT COUNT(*) AS n FROM predict_trades")["n"]
-    for t in ("predict_trades", "predict_equity", "predict_picks"):
-        db.run(f"DELETE FROM {t}")
+    """Forget the simulated bets and their graph. Live trades are never touched."""
+    n = db.one("SELECT COUNT(*) AS n FROM predict_trades WHERE mode='dry'")["n"]
+    for t in ("predict_trades", "predict_equity"):
+        db.run(f"DELETE FROM {t} WHERE mode='dry'")
+    db.run("DELETE FROM predict_picks WHERE key NOT LIKE 'live:%'")
     db.run("DELETE FROM kv WHERE key='predict_day'")
     _log(f"dry run started over ({n} simulated trades erased)")
     return n
@@ -415,19 +455,21 @@ async def refresh_prices() -> int:
 def settle() -> list[dict[str, Any]]:
     """Ended markets pay out: $1 a share for the winning side, nothing for the other."""
     out = []
-    for r in db.all("SELECT t.token_id, MAX(t.condition_id) AS condition_id, MAX(t.title) AS title, MAX(t.outcome) AS outcome, "
+    for r in db.all("SELECT t.token_id, t.mode, MAX(t.condition_id) AS condition_id, MAX(t.title) AS title, MAX(t.outcome) AS outcome, "
                     "MAX(t.slug) AS slug, MAX(t.event_slug) AS event_slug, MAX(t.score) AS score, "
                     "SUM(CASE WHEN t.side='BUY' THEN t.shares ELSE -t.shares END) AS net, "
                     "SUM(CASE WHEN t.side='BUY' THEN t.usd ELSE 0 END) AS cost, "
                     "SUM(CASE WHEN t.side='BUY' THEN t.shares ELSE 0 END) AS bought, p.price "
                     "FROM predict_trades t JOIN predict_prices p ON p.token_id=t.token_id AND p.closed=1 "
-                    "GROUP BY t.token_id HAVING net > 0.01"):
+                    "GROUP BY t.token_id, t.mode HAVING net > 0.01"):
         px = _clip(float(r["price"] or 0))
         paid = round(r["net"] * px, 2)
         cost = r["net"] * (r["cost"] / r["bought"] if r["bought"] else 0)
         why = ("market ended: this side won, " if px >= 0.99 else "market ended: this side lost, " if px <= 0.01
                else f"market ended at {px * 100:.0f}¢ a share, ") + f"{'+' if paid >= cost else '−'}${abs(paid - cost):,.2f}"
-        row = {"ts": db.now(), "pick_id": None, "side": "REDEEM", "token_id": r["token_id"], "condition_id": r["condition_id"],
+        if r["mode"] == "live" and paid > 0:
+            why += ". Claim the winnings on polymarket.com"
+        row = {"ts": db.now(), "mode": r["mode"], "pick_id": None, "side": "REDEEM", "token_id": r["token_id"], "condition_id": r["condition_id"],
                "outcome": r["outcome"], "title": r["title"], "slug": r["slug"], "event_slug": r["event_slug"],
                "usd": paid, "shares": r["net"], "price": px, "score": r["score"], "reason": why}
         db.run(f"INSERT INTO predict_trades({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
@@ -435,7 +477,12 @@ def settle() -> list[dict[str, Any]]:
     return out
 
 
+CASH_EVERY = 60
+
+
 async def upkeep() -> None:
+    if kind() == "live" and db.now() - ((db.kv_get("predict_live_cash") or {}).get("ts") or 0) >= CASH_EVERY:
+        await read_live_cash()
     try:
         await refresh_prices()
     except net.Blocked:
@@ -529,8 +576,8 @@ def candidates(proven: dict[str, dict[str, Any]], ranked: dict[str, dict[str, An
 
 def _open_in_event(slug: str) -> int:
     """Open bets on markets of one event (e.g. every "Bitcoin in December" price line): they win or lose together."""
-    return db.one("SELECT COUNT(*) AS n FROM (SELECT token_id FROM predict_trades WHERE event_slug=? OR slug=? GROUP BY token_id "
-                  "HAVING SUM(CASE WHEN side='BUY' THEN shares ELSE -shares END) > 0.01)", (slug, slug))["n"]
+    return db.one("SELECT COUNT(*) AS n FROM (SELECT token_id FROM predict_trades WHERE mode=? AND (event_slug=? OR slug=?) "
+                  "GROUP BY token_id HAVING SUM(CASE WHEN side='BUY' THEN shares ELSE -shares END) > 0.01)", (kind(), slug, slug))["n"]
 
 
 def bots() -> set[str]:
@@ -545,12 +592,21 @@ def bots() -> set[str]:
         "GROUP BY wallet HAVING COUNT(*) > ?", (since, since, lim))}
 
 
+RETRY_FAILED_S = 1800   # a market whose live order failed is left alone this long (an empty book stays empty for a while)
+
+
 def _held_markets() -> set[str]:
-    return {str(r["c"]).lower() for r in db.all("SELECT DISTINCT condition_id AS c FROM predict_trades WHERE side='BUY'")}
+    """Markets not to look at again: bet on already, or (live) the order failed lately."""
+    out = {str(r["c"]).lower() for r in db.all("SELECT DISTINCT condition_id AS c FROM predict_trades WHERE side='BUY' AND mode=?",
+                                               (kind(),))}
+    if kind() == "live":
+        out |= {str(r["c"]).lower() for r in db.all("SELECT condition_id AS c FROM predict_picks WHERE decision='failed' "
+                                                    "AND key LIKE 'live:%' AND updated_ts>=?", (db.now() - RETRY_FAILED_S,))}
+    return out
 
 
 def _pick(c: dict[str, Any], **kw: Any) -> int:
-    key = f"{c['condition_id']}:{c['outcome']}"
+    key = ("live:" if kind() == "live" else "") + f"{c['condition_id']}:{c['outcome']}"
     row = {"key": key, "ts": db.now(), "condition_id": c["condition_id"], "outcome": c["outcome"], "title": c.get("title") or "",
            "slug": c.get("slug") or "", "event_slug": c.get("event_slug") or "",
            "wallets": json.dumps([{"name": a["name"], "wallet": a["wallet"], "usd": round(a["usd"], 2), "q": a["q"], "holds": a.get("holds", False)}
@@ -570,10 +626,85 @@ def _pick(c: dict[str, Any], **kw: Any) -> int:
 
 def card(row: dict[str, Any], c: dict[str, Any]) -> str:
     e = html.escape
-    return "\n".join([f"🔮 <b>PredictBOT dry run: would bet</b> · score {row['score']}/100",
+    head = "🔴 <b>PredictBOT LIVE: bought</b>" if row.get("mode") == "live" else "🔮 <b>PredictBOT dry run: would bet</b>"
+    return "\n".join([f"{head} · score {row['score']}/100",
                       f"<b>{e(row['title'] or 'market')}</b>", f"Outcome: {e(row['outcome'] or '?')}",
                       f"Bet: ${row['usd']:,.2f} at {row['price'] * 100:.1f}¢",
                       "Wallets: " + e(", ".join(a["name"] for a in c["agree"][:6]))])
+
+
+FAIL_LIMIT = 3      # live orders failing in a row before PredictBOT switches itself off
+
+
+async def _live_buy(token_id: str, usd: float, price: float, c: dict[str, Any]) -> dict[str, Any]:
+    """A real market order (fill-and-kill) through the chosen CopyBot's account, never above price + the run-up limit.
+    Takes that CopyBot's lock, so its own orders and this one never cross."""
+    from . import copytrade
+    worst = min(0.99, price + float(cfg("max_move")), (c.get("whale_price") or 1) + float(cfg("max_move")))
+    try:
+        with copytrade.use(account()):
+            async with copytrade._busy():
+                res = await copytrade.LiveTrader(await copytrade.live_client()).buy(token_id, usd, worst, price)
+    except Exception as e:
+        res = {"ok": False, "error": f"{type(e).__name__}: {e}"[:300]}
+    if res.get("ok") and float(res.get("shares") or 0) > 0:
+        db.kv_set("predict_fails", 0)
+        cash = live_cash()
+        if cash is not None:
+            db.kv_set("predict_live_cash", {"usd": round(cash - float(res["usd"]), 2), "ts": db.now() - CASH_EVERY + 5})
+        return res
+    if res.get("ok"):
+        res = {"ok": False, "error": "nothing filled at or under " + f"{worst * 100:.1f}¢"}
+    fails = int(db.kv_get("predict_fails") or 0) + 1
+    db.kv_set("predict_fails", fails)
+    _log(f"LIVE order failed ({fails} in a row): {res.get('error')}", "warn")
+    if fails >= FAIL_LIMIT:
+        config.set_many({"predict_enabled": False})
+        db.kv_set("predict_fails", 0)
+        _log(f"PredictBOT switched itself off after {FAIL_LIMIT} failed live orders in a row", "error")
+        if brief.configured():
+            try:
+                await brief.send_html(f"⛔ <b>PredictBOT stopped</b>: {FAIL_LIMIT} live orders failed in a row. "
+                                      f"Last: {html.escape(str(res.get('error')))}")
+            except Exception:
+                pass
+    return res
+
+
+async def go_live() -> dict[str, Any]:
+    """Switch to real money: read the real balance first (refused if it can't be read), then start the live graph afresh."""
+    from . import copytrade
+    with copytrade.use(account()):
+        if not str(copytrade.cfg("polymarket_private_key")).strip():
+            raise RuntimeError(f"PredictBOT stays in dry run: {_acct_label()} has no Polymarket private key (Settings > {_acct_label()})")
+    o = config.get("predict_mode")
+    config.set_many({"predict_mode": "live"})
+    try:
+        usd = await read_live_cash(fresh=True)
+    except Exception as e:
+        usd, err = None, f"{type(e).__name__}: {e}"
+    else:
+        err = "" if usd is not None else "the balance could not be read (see the log)"
+    if usd is None:
+        config.set_many({"predict_mode": o})
+        raise RuntimeError("PredictBOT stays in dry run: " + err)
+    db.kv_set("predict_live_since", db.now())
+    db.kv_set("predict_fails", 0)
+    db.run("DELETE FROM kv WHERE key='predict_day:live'")
+    with settings():
+        snapshot(force=True)
+    _log(f"switched to LIVE: real orders from {_acct_label()}'s Polymarket account, balance ${usd:,.2f}")
+    return {"ok": True, "cash": usd}
+
+
+def go_dry() -> None:
+    config.set_many({"predict_mode": "dry_run"})
+    _log("switched back to dry run (live positions are kept and still valued and settled)")
+
+
+def _acct_label() -> str:
+    n = account()
+    return "CopyBot" if n == 1 else f"CopyBot {n}"
 
 
 async def run_once() -> str | None:
@@ -599,7 +730,8 @@ async def _run_once() -> str | None:
     fresh_cands = [c for c in cands if c["condition_id"] not in held]
     info = await markets([c["condition_id"] for c in fresh_cands], closed_too=True) if fresh_cands else {}
     p = portfolio()
-    stopped = loss_stopped(p["equity"])
+    live = p["mode"] == "live"
+    stopped = p["equity"] is not None and loss_stopped(p["equity"])
     cash = p["cash"]
     made = 0
     max_px, min_px, max_move = float(cfg("max_price")), float(cfg("min_price")), float(cfg("max_move"))
@@ -638,26 +770,41 @@ async def _run_once() -> str | None:
             skip = f"market ends in {(times['end_ts'] - db.now()) // 86400} days (limit {max_days})"
         elif stopped:
             skip = f"daily loss stop: the balance fell over {float(cfg('daily_loss_pct')):g}% today"
+        elif cash is None:
+            skip = "the Polymarket balance has not been read yet"
         usd = 0.0
         if not skip:
             usd = min(stake(p["equity"], sc), round(cash, 2))
+            if live:
+                usd = math.floor(usd)   # whole dollars, as CopyBot sends them; Polymarket's least order is $1
             if usd < 1:
-                skip = "not enough dry-run cash left"
+                skip = "not enough " + ("cash in the Polymarket account" if live else "dry-run cash") + " left"
+        fill_res: dict[str, Any] = {}
+        if not skip and live:
+            fill_res = await _live_buy(side["token_id"], usd, price, c)
+            if not fill_res.get("ok"):
+                skip = "order failed: " + str(fill_res.get("error") or "no answer")
         pid = _pick(c, score=sc, parts=json.dumps(parts), reasons=json.dumps(why), price=price,
-                    token_id=side["token_id"] if side else None, decision="skip" if skip else "bet", why=skip)
+                    token_id=side["token_id"] if side else None,
+                    decision=("failed" if fill_res and not fill_res.get("ok") else "skip") if skip else "bet", why=skip)
         if skip:
             continue
-        fill = min(0.99, price + FILL_SLIP)
-        row = {"ts": db.now(), "pick_id": pid, "side": "BUY", "token_id": side["token_id"], "condition_id": c["condition_id"],
+        if live:
+            usd, fill = float(fill_res["usd"]), float(fill_res["price"] or price)
+            shares = float(fill_res["shares"])
+        else:
+            fill = min(0.99, price + FILL_SLIP)
+            shares = round(usd / fill, 4)
+        row = {"ts": db.now(), "mode": p["mode"], "pick_id": pid, "side": "BUY", "token_id": side["token_id"], "condition_id": c["condition_id"],
                "outcome": c["outcome"], "title": c.get("title") or "", "slug": c.get("slug") or "", "event_slug": c.get("event_slug") or "",
-               "usd": usd, "shares": round(usd / fill, 4), "price": fill, "score": sc,
-               "reason": f"score {sc}: " + "; ".join(why[:2])}
+               "usd": usd, "shares": shares, "price": fill, "score": sc,
+               "reason": f"score {sc}: " + "; ".join(why[:2]), "order_id": fill_res.get("order_id") or ""}
         db.run(f"INSERT INTO predict_trades({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
         db.run("INSERT INTO predict_prices(token_id,condition_id,price,closed,ts) VALUES(?,?,?,0,?) ON CONFLICT(token_id) "
                "DO UPDATE SET price=excluded.price, ts=excluded.ts", (side["token_id"], c["condition_id"], price, db.now()))
         cash -= usd
         made += 1
-        _log(f"dry bet ${usd:,.2f} on {c['outcome']} at {fill * 100:.1f}¢ (score {sc}): {c.get('title')}")
+        _log(f"{'LIVE' if live else 'dry'} bet ${usd:,.2f} on {c['outcome']} at {fill * 100:.1f}¢ (score {sc}): {c.get('title')}")
         if cfg("telegram") and brief.configured():
             try:
                 slug = c.get("event_slug") or c.get("slug")
@@ -907,18 +1054,19 @@ def _view() -> dict[str, Any]:
             x[k] = json.loads(x[k]) if x.get(k) else ([] if k != "parts" else {})
         x["url"] = f"https://polymarket.com/event/{x['event_slug'] or x['slug']}" if (x["event_slug"] or x["slug"]) else ""
         picks.append(x)
-    trades = [dict(r) for r in db.all("SELECT * FROM predict_trades ORDER BY id DESC LIMIT 60")]
+    trades = [dict(r) for r in db.all("SELECT * FROM predict_trades WHERE mode=? ORDER BY id DESC LIMIT 60", (p["mode"],))]
     for t in trades:
         t["url"] = f"https://polymarket.com/event/{t['event_slug'] or t['slug']}" if (t["event_slug"] or t["slug"]) else ""
     proven, ranked = proven_wallets()
     bt = db.kv_get("predict_backtest")
     hist = db.one("SELECT COUNT(*) AS n, COUNT(DISTINCT wallet) AS w, MIN(ts) AS t FROM predict_history")
-    return {"enabled": bool(cfg("enabled")), "mode": "dry", "portfolio": p, "held": held, "history": history(),
+    return {"enabled": bool(cfg("enabled")), "mode": p["mode"], "account": _acct_label(),
+            "live_cash_ts": (db.kv_get("predict_live_cash") or {}).get("ts"), "portfolio": p, "held": held, "history": history(),
             "picks": picks, "trades": trades, "max": MAX,
             "proven": sorted(({"wallet": w, **v} for w, v in proven.items()), key=lambda x: -x["q"]), "ranked": len(ranked),
             "pool": len(pool()),
             "rule": {k: cfg(k) for k in ("min_wallets", "min_score", "bet_pct", "max_bet_usd", "daily_loss_pct", "window_h",
                                          "min_usd", "max_price", "min_price", "max_move", "max_days", "min_resolved", "min_roi",
                                          "dry_balance")},
-            "day_stop": loss_stopped(p["equity"]) if p["bets"] else False,
+            "day_stop": loss_stopped(p["equity"]) if p["bets"] and p["equity"] is not None else False,
             "backtest": bt, "backtest_running": backtest_running(), "history_rows": {"bets": hist["n"], "wallets": hist["w"], "from_ts": hist["t"]}}

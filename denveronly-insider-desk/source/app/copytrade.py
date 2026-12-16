@@ -629,13 +629,14 @@ def live_cash() -> float | None:
     return float(v["usd"]) if isinstance(v, dict) and v.get("usd") is not None else None
 
 
-async def read_live_cash() -> float | None:
+async def read_live_cash(fresh: bool = False) -> float | None:
+    """Ask Polymarket for the account's cash. On failure: the last known amount, or None when fresh=True."""
     try:
         c = await live_client()
         usd = round(int((await c.get_balance_allowance(asset_type="COLLATERAL")).balance) / 1e6, 2)
     except Exception as e:
         _log(f"could not read the Polymarket balance: {type(e).__name__}: {e}"[:300], "warn")
-        return live_cash()
+        return None if fresh else live_cash()
     db.kv_set(K("copy_live_cash"), {"usd": usd, "ts": db.now()})
     return usd
 
@@ -772,7 +773,9 @@ def snapshot(m: str | None = None, force: bool = False) -> None:
 
 
 def history(m: str, points: int = 400) -> list[dict[str, Any]]:
-    rows = db.all("SELECT ts, equity, pnl FROM copy_equity WHERE mode=? ORDER BY id", (m,))
+    """Chart points. Live: only since the last switch to live, so the graph starts afresh at the real balance."""
+    since = int(db.kv_get(K("copy_live_since"), 0) or 0) if is_live(m) else 0
+    rows = db.all("SELECT ts, equity, pnl FROM copy_equity WHERE mode=? AND ts>=? ORDER BY id", (m, since))
     step = max(1, len(rows) // points)
     keep = rows[::step] + ([rows[-1]] if rows and (len(rows) - 1) % step else [])
     return [{"ts": r["ts"], "equity": round(r["equity"], 2), "pnl": round(r["pnl"], 2)} for r in keep]
@@ -1033,6 +1036,31 @@ def _fails(n: int | None = None) -> int:
         db.kv_set(K("copy_fail_streak"), n)
         return n
     return int(db.kv_get(K("copy_fail_streak"), 0))
+
+
+async def go_live() -> dict[str, Any]:
+    """Switch the current CopyBot to real money: read the real Polymarket balance first, start the graph afresh.
+
+    Refused (RuntimeError) without a private key or when Polymarket does not tell the balance. Does not turn the bot on.
+    """
+    if not str(cfg("polymarket_private_key")).strip():
+        raise RuntimeError(f"{label()} has no Polymarket private key: add it in Settings > {label()} first")
+    before = cfg("copy_mode")
+    config.set_many({ckey("copy_mode"): "live"})
+    usd = await read_live_cash(fresh=True)
+    if usd is None:
+        config.set_many({ckey("copy_mode"): before})
+        raise RuntimeError("could not read the Polymarket balance: check the key with Test connection, the bot stays in dry run")
+    db.kv_set(K("copy_live_since"), db.now())
+    db.kv_set(K("copy_fail_streak"), 0)
+    snapshot(force=True)
+    _log(f"{label()} switched to LIVE (real money), Polymarket balance ${usd:,.2f}", "warn")
+    return {"cash": usd}
+
+
+def go_dry() -> None:
+    config.set_many({ckey("copy_mode"): "dry_run"})
+    _log(f"{label()} switched back to dry run")
 
 
 async def stop(why: str) -> None:
