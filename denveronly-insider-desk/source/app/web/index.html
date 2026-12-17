@@ -488,16 +488,17 @@ table.bets a { text-decoration: none; } table.bets a:hover { text-decoration: un
     <div class="dryrow" id="pr-dry"></div>
     <div class="panel" style="margin-top:14px">
       <h2><span id="pr-eq-title">Dry-run balance over time</span> <small id="pr-eq-sub"></small></h2>
+      <p id="pr-real" style="margin:0 0 10px;font-size:15px" hidden></p>
       <div id="pr-eq"></div>
     </div>
-    <div class="panel" style="margin-top:14px">
-      <h2>Backtest: the last 60 days replayed <small id="pr-bt-sub"></small></h2>
-      <div id="pr-bt"></div>
-    </div>
+    <details class="panel" style="margin-top:14px" id="pr-bt-box">
+      <summary><h2 style="display:inline">History replay (not your money): the last 60 days with your rule <small id="pr-bt-sub"></small></h2></summary>
+      <div id="pr-bt" style="margin-top:10px"></div>
+    </details>
     <div class="grid2">
       <div class="panel"><h2>Scored outcomes <small>where proven wallets agree · newest first · ▸ shows why</small></h2><div id="pr-picks"></div></div>
       <div class="panel"><h2>Open bets</h2><div id="pr-held"></div>
-        <h2 style="margin-top:18px">Simulated trades</h2><div id="pr-trades"></div>
+        <h2 style="margin-top:18px" id="pr-trades-title">Simulated trades</h2><div id="pr-trades"></div>
         <h2 style="margin-top:18px">Proven wallets <small id="pr-proven-sub"></small></h2><div id="pr-proven"></div></div>
     </div>
     <p class="hint" id="pr-hint"></p>
@@ -1890,6 +1891,16 @@ function renderPredict(d) {
       catch (e) { msg.textContent = e.message; msg.className = "down"; } } }, "Save"), reset, msg);
   }
   $("pr-eq-title").textContent = live ? "Polymarket balance since PredictBOT went live" : "Dry-run balance over time";
+  $("pr-trades-title").textContent = live ? "Real trades" : "Simulated trades";
+  const btBox = $("pr-bt-box");
+  if (btBox.dataset.mode !== d.mode) { btBox.open = !live; btBox.dataset.mode = d.mode; }   // live: real result first, the replay folded away
+  if (live && d.history.length && p.equity !== null) {
+    const s0 = d.history[0].equity, chg = p.equity - s0;
+    $("pr-real").replaceChildren("Real result since going live " + ago(d.history[0].ts) + ": ",
+      h("b", { class: tone(chg) || "" }, signed2(chg) + (s0 ? ` (${pct(Math.round(1000 * chg / s0) / 10)})` : "")),
+      ` · ${usd2(s0)} → ${usd2(p.equity)} · in ${fmt(p.bets)} bets ${usd2(p.bought)}, worth ${usd2(p.positions)} now`);
+    $("pr-real").hidden = false;
+  } else $("pr-real").hidden = true;
   $("pr-eq-sub").replaceChildren(p.prices_ts ? "prices " + ago(p.prices_ts) : "",
     h("button", { type: "button", class: "ghost", style: "font-size:12px;margin-left:8px", title: "Re-read prices now", onclick: async (e) => {
       e.currentTarget.disabled = true; try { renderPredict(await api("/api/predict/refresh", { method: "POST" })); } catch (err) { /* next tick */ } } }, "↻"));
