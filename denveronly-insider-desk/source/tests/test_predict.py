@@ -451,3 +451,55 @@ def test_live_bet_is_sold_for_real_when_the_wallets_leave(gamma, poly, monkeypat
     assert sold and sold[0]["mode"] == "live" and sold[0]["order_id"] == "ord-2"
     s = FakeTrader.orders[-1]
     assert s[0] == "sell" and s[2] == pytest.approx(t["shares"]) and s[3] == pytest.approx(0.41 - 0.05)
+
+
+def test_manual_bet_is_followed_out_with_its_wallets(monkeypatch, gamma):
+    monkeypatch.setenv("DESK_NO_BOTS", "1")
+    from app import main, copytrade
+    monkeypatch.setattr(db, "connect", lambda *a, **k: db.conn())
+    config.set_many({"predict_enabled": True, "predict_min_score": 99})   # PredictBOT itself skips everything
+    rank(**{A: ("alpha", good()), B: ("beta", good()), C: ("gamma", good())})
+    for w in (A, B, C):
+        buy(w)
+    run(predict.run_once())
+    pick = db.one("SELECT * FROM predict_picks")
+    assert pick["decision"] == "skip" and not db.one("SELECT 1 AS x FROM predict_trades")
+    with TestClient(main.app) as c:
+        assert c.post("/api/predict/bet", json={"pick_id": pick["id"], "usd": 0.5}, headers=H).status_code == 409
+        d = c.post("/api/predict/bet", json={"pick_id": pick["id"], "usd": 7}, headers=H).json()
+        assert d["portfolio"]["bought"] == 7 and d["held"][0]["condition_id"] == COND
+        assert c.post("/api/predict/bet", json={"pick_id": pick["id"], "usd": 7}, headers=H).status_code == 409   # one bet a market
+        assert c.post("/api/predict/bet", json={"pick_id": 999, "usd": 7}, headers=H).status_code == 404
+    t = db.one("SELECT * FROM predict_trades")
+    assert t["pick_id"] == pick["id"] and "your own bet" in t["reason"]
+    assert db.one("SELECT decision, why FROM predict_picks WHERE id=?", (pick["id"],))["why"] == "your own bet"
+    # the wallets leave: the manual bet is sold like PredictBOT's own
+
+    async def open_positions(wallet, cond, check=False):
+        return {}, True
+    monkeypatch.setattr(copytrade, "open_positions", open_positions)
+    db.run("UPDATE predict_trades SET ts=ts-3600")
+    db.run("UPDATE predict_prices SET ts=?", (db.now(),))
+    assert run(predict.follow_exits()) == []
+    st = db.kv_get("predict_exit")
+    for v in st.values():
+        v["out_since"] -= 60
+    db.kv_set("predict_exit", st)
+    assert run(predict.follow_exits())[0]["side"] == "SELL"
+
+
+def test_manual_live_bet_places_a_real_order(gamma, poly):
+    rank(**{A: ("alpha", good()), B: ("beta", good()), C: ("gamma", good())})
+    config.set_many({"predict_enabled": True, "predict_min_score": 99})
+    run(predict.go_live())
+    for w in (A, B, C):
+        buy(w)
+    run(predict.run_once())
+    pick = db.one("SELECT * FROM predict_picks")
+    row = run(predict.manual_bet(pick["id"], 5.7))
+    assert row["mode"] == "live" and row["order_id"] == "ord-1" and FakeTrader.orders[-1][1] == 5   # whole dollars
+    FakeTrader.fail = True
+    db.run("DELETE FROM predict_trades")
+    with pytest.raises(RuntimeError):
+        run(predict.manual_bet(pick["id"], 5))
+    assert config.get("predict_enabled") is True and not db.kv_get("predict_fails")   # a failed manual bet doesn't count toward stopping

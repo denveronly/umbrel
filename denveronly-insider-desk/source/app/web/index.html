@@ -1909,7 +1909,23 @@ function renderPredict(d) {
   else drawBalance($("pr-eq"), d.history, live ? d.history[0].equity : p.start);
   renderBacktest(d);
 
-  const mx = d.max;
+  const mx = d.max, heldConds = new Set(d.held.map((x) => (x.condition_id || "").toLowerCase()));
+  const canBet = (x) => x.decision !== "bet" && !heldConds.has((x.condition_id || "").toLowerCase());
+  const suggest = Math.max(1, Math.min(r.max_bet_usd, Math.floor((p.equity || 0) * r.bet_pct / 100) || 1));
+  const betForm = (x) => {   // your own bet on this outcome: followed out with its wallets like PredictBOT's own
+    const inp = h("input", { type: "number", min: "1", step: "1", value: String(suggest), style: "width:70px", "aria-label": "Bet in dollars" });
+    const msg = h("span", { style: "margin-left:8px" });
+    const label = live ? "Bet real money" : "Bet (dry run)";
+    const go = h("button", { type: "button", class: live ? "golive" : "primary" }, label);
+    go.addEventListener("click", async () => {
+      if (live && go.dataset.sure !== "1") { go.dataset.sure = "1"; go.textContent = "Sure? A real order for $" + inp.value + ". Click again"; return; }
+      go.disabled = true; msg.className = ""; msg.textContent = "placing…";
+      try { renderPredict(await api("/api/predict/bet", { method: "POST", body: { pick_id: x.id, usd: Number(inp.value) } })); }
+      catch (e) { msg.className = "down"; msg.textContent = e.message; go.disabled = false; go.dataset.sure = ""; go.textContent = label; }
+    });
+    return h("div", { style: "margin:8px 0 4px", onclick: (e) => e.stopPropagation() }, "Bet it yourself: $", inp, " ", go, msg,
+      h("div", { class: "muted", style: "font-size:12px" }, "At the price now. It is sold when most of these wallets sell, like PredictBOT's own bets."));
+  };
   $("pr-picks").replaceChildren(d.picks.length ? h("table", { class: "plain" },
     h("thead", {}, h("tr", {}, ["", "Market · outcome", "Wallets", "Score", "Price", "Decision"].map((t) => h("th", {}, t)))),
     h("tbody", {}, d.picks.flatMap((x) => {
@@ -1920,9 +1936,15 @@ function renderPredict(d) {
         h("td", {}, String(x.wallets.length) + (x.against ? ` vs ${x.against}` : "")),
         h("td", {}, h("b", { class: x.score >= r.min_score ? "up" : "" }, String(x.score))),
         h("td", {}, x.price === null ? "–" : (x.price * 100).toFixed(1) + "¢"),
-        h("td", { style: "text-align:left", class: x.decision === "bet" ? "up" : "muted" }, x.decision === "bet" ? "bet" : x.why || "skipped"));
+        h("td", { style: "text-align:left", class: x.decision === "bet" ? "up" : "muted", title: x.why || "" },
+          x.decision === "bet" ? (x.why === "your own bet" ? "bet (yours)" : "bet") : x.decision === "failed" ? "failed" : "skip",
+          canBet(x) ? h("button", { type: "button", class: "ghost", style: "font-size:11px;margin-left:8px", title: "Bet on this outcome yourself",
+            onclick: (e) => { e.stopPropagation(); prOpen.add(x.id); renderPredict(predictState); } }, "Bet…") : ""));
       if (!open) return [tr];
-      return [tr, h("tr", {}, h("td", { colspan: "6", style: "text-align:left" }, scoreParts(x.parts, mx),
+      return [tr, h("tr", {}, h("td", { colspan: "6", style: "text-align:left" },
+        x.decision !== "bet" && x.why ? h("div", { class: "muted", style: "margin-bottom:6px" }, (x.decision === "failed" ? "Failed: " : "Skipped: ") + x.why) : "",
+        canBet(x) ? betForm(x) : "",
+        scoreParts(x.parts, mx),
         h("ul", { style: "margin:4px 0 6px 18px;padding:0" }, x.reasons.map((t) => h("li", {}, t))),
         h("div", { class: "muted" }, "Wallets: " + x.wallets.map((w) => `${w.name} ${money(w.usd)}${w.holds ? " (already held)" : ""}`).join(", ")
           + (x.whale_price ? ` · they paid ${(x.whale_price * 100).toFixed(1)}¢ on average` : ""))))];

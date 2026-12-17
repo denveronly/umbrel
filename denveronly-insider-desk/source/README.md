@@ -292,6 +292,9 @@ money) by default.
   minus the run-up limit. Not in the first 10 minutes after the bet, not when the price is under 2¢ or over 98¢, and
   nothing is sold when any of the wallets can't be read. Bets placed before 1.15.0 are followed too. Settings >
   PredictBOT, "Sell when most of the bet's wallets have sold" (on by default).
+* **Your own bets** (1.16.0): the Decision column says bet or skip (the reason shows on hover and in the opened row).
+  **Bet…** on a skipped outcome opens a small form: your amount, at the price now (live: a real order, two clicks).
+  It is linked to that outcome's wallets, so it is sold when most of them sell, like PredictBOT's own bets.
 * Needs the Whale Tracker (its feed of the top wallets' buys) and the Wallet Ranker switched on.
 
 ## Liked signals

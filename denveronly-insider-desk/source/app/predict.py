@@ -309,7 +309,7 @@ def portfolio(m: str | None = None) -> dict[str, Any]:
             px = float(p["price"]) if p and p["price"] is not None else avg
             if p:
                 prices_ts = min(prices_ts or p["ts"], p["ts"])
-            held.append({"token_id": r["token_id"], "title": r["title"], "outcome": r["outcome"], "shares": round(left, 2),
+            held.append({"token_id": r["token_id"], "condition_id": r["condition_id"], "title": r["title"], "outcome": r["outcome"], "shares": round(left, 2),
                          "avg_price": round(avg, 4), "price": round(px, 4), "cost": round(left * avg, 2), "score": r["score"],
                          "value": round(left * px, 2), "pnl": round(left * (px - avg), 2),
                          "url": f"https://polymarket.com/event/{r['event_slug']}" if r["event_slug"] else ""})
@@ -752,7 +752,7 @@ def card(row: dict[str, Any], c: dict[str, Any]) -> str:
 FAIL_LIMIT = 3      # live orders failing in a row before PredictBOT switches itself off
 
 
-async def _live_buy(token_id: str, usd: float, price: float, c: dict[str, Any]) -> dict[str, Any]:
+async def _live_buy(token_id: str, usd: float, price: float, c: dict[str, Any], manual: bool = False) -> dict[str, Any]:
     """A real market order (fill-and-kill) through the chosen CopyBot's account, never above price + the run-up limit.
     Takes that CopyBot's lock, so its own orders and this one never cross."""
     from . import copytrade
@@ -771,6 +771,8 @@ async def _live_buy(token_id: str, usd: float, price: float, c: dict[str, Any]) 
         return res
     if res.get("ok"):
         res = {"ok": False, "error": "nothing filled at or under " + f"{worst * 100:.1f}¢"}
+    if manual:
+        return res   # you see it at once; it does not count toward switching PredictBOT off
     fails = int(db.kv_get("predict_fails") or 0) + 1
     db.kv_set("predict_fails", fails)
     _log(f"LIVE order failed ({fails} in a row): {res.get('error')}", "warn")
@@ -943,6 +945,66 @@ async def _run_once() -> str | None:
     note = (f"{len(proven)} proven wallets, {len(cands)} outcomes with {cfg('min_wallets')}+ of them, "
             f"{made} new bet{'s' if made != 1 else ''} this look, {open_n} open")
     return note + (" · daily loss stop on" if stopped else "")
+
+
+async def manual_bet(pick_id: int, usd: float) -> dict[str, Any]:
+    """Your own bet on a scored outcome, at the price now. It is linked to that outcome's wallets like any other bet,
+    so it is sold when most of them sell (setting predict_follow_exit). Raises LookupError / ValueError / RuntimeError."""
+    with settings():
+        return await _manual_bet(pick_id, usd)
+
+
+async def _manual_bet(pick_id: int, usd: float) -> dict[str, Any]:
+    pick = db.one("SELECT * FROM predict_picks WHERE id=?", (pick_id,))
+    if not pick:
+        raise LookupError("no such scored outcome")
+    cond = str(pick["condition_id"]).lower()
+    live = kind() == "live"
+    if cond in {str(r["c"]).lower() for r in db.all("SELECT DISTINCT condition_id AS c FROM predict_trades WHERE side='BUY' AND mode=?", (kind(),))}:
+        raise ValueError("PredictBOT already has a bet in this market")
+    m = (await markets([cond], closed_too=True)).get(cond)
+    side = side_of(m, pick["outcome"], None) if m else None
+    if not side:
+        raise RuntimeError("Polymarket did not list this market")
+    if m.get("closed") or m.get("active") is False:
+        raise ValueError("this market is closed")
+    price = side["price"]
+    if not 0.01 <= price <= 0.98:
+        raise ValueError(f"the price is {price * 100:.1f}¢: nothing to win at this price")
+    p = portfolio()
+    if p["cash"] is None:
+        raise RuntimeError("the Polymarket balance has not been read yet: press ↻")
+    usd = math.floor(usd) if live else round(usd, 2)
+    if usd < 1:
+        raise ValueError("the least bet is $1")
+    if usd > p["cash"]:
+        raise ValueError(f"only ${p['cash']:,.2f} left in " + ("the Polymarket account" if live else "the dry run"))
+    c = {"whale_price": pick["whale_price"], "agree": json.loads(pick["wallets"] or "[]")}
+    if live:
+        res = await _live_buy(side["token_id"], usd, price, {"whale_price": None}, manual=True)
+        if not res.get("ok"):
+            raise RuntimeError("Polymarket did not fill the order: " + str(res.get("error") or "no answer"))
+        usd, fill, shares, order_id = float(res["usd"]), float(res["price"] or price), float(res["shares"]), res.get("order_id") or ""
+    else:
+        fill = min(0.99, price + FILL_SLIP)
+        shares, order_id = round(usd / fill, 4), ""
+    row = {"ts": db.now(), "mode": kind(), "pick_id": pick_id, "side": "BUY", "token_id": side["token_id"], "condition_id": pick["condition_id"],
+           "outcome": pick["outcome"], "title": pick["title"] or "", "slug": pick["slug"] or "", "event_slug": pick["event_slug"] or "",
+           "usd": usd, "shares": shares, "price": fill, "score": pick["score"],
+           "reason": f"your own bet (score {pick['score']})", "order_id": order_id}
+    db.run(f"INSERT INTO predict_trades({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
+    db.run("INSERT INTO predict_prices(token_id,condition_id,price,closed,ts) VALUES(?,?,?,0,?) ON CONFLICT(token_id) "
+           "DO UPDATE SET price=excluded.price, ts=excluded.ts", (side["token_id"], pick["condition_id"], price, db.now()))
+    db.run("UPDATE predict_picks SET decision='bet', why='your own bet', updated_ts=? WHERE id=?", (db.now(), pick_id))
+    snapshot(force=True)
+    _log(f"{'LIVE' if live else 'dry'} bet by hand ${usd:,.2f} on {pick['outcome']} at {fill * 100:.1f}¢ (score {pick['score']}): {pick['title']}")
+    if cfg("telegram") and brief.configured():
+        try:
+            slug = pick["event_slug"] or pick["slug"]
+            await brief.send_html(card(row, c), ("Open market", f"https://polymarket.com/event/{slug}" if slug else ""))
+        except Exception:
+            pass
+    return row
 
 
 # --- backtest -----------------------------------------------------------------------------------

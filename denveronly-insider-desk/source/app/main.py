@@ -652,6 +652,20 @@ async def predict_enable(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     return await predict_view()
 
 
+@app.post("/api/predict/bet")
+async def predict_bet(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """Bet by hand on a scored outcome (live: real money). Followed out with its wallets like any other bet."""
+    try:
+        await predict.manual_bet(int(body.get("pick_id") or 0), float(body.get("usd") or 0))
+    except LookupError as e:
+        raise HTTPException(404, str(e)) from None
+    except (ValueError, TypeError) as e:
+        raise HTTPException(409, str(e)) from None
+    except RuntimeError as e:
+        raise HTTPException(502, str(e)) from None
+    return await predict_view()
+
+
 @app.post("/api/predict/reset-dry")
 async def predict_reset() -> dict[str, Any]:
     return {"ok": True, "forgotten": predict.reset_dry()}
