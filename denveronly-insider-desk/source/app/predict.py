@@ -345,14 +345,32 @@ def snapshot(force: bool = False) -> None:
            (db.now(), p["mode"], p["equity"], p["cash"], p["positions"], p["pnl"]))
 
 
+def live_base() -> tuple[float, float] | None:
+    """(balance, profit) when live was switched on: the first point of the live graph."""
+    r = db.one("SELECT equity, pnl FROM predict_equity WHERE mode='live' AND ts >= ? ORDER BY id LIMIT 1",
+               (int(db.kv_get("predict_live_since") or 0),))
+    return (float(r["equity"]), float(r["pnl"])) if r else None
+
+
+def result_equity(p: dict[str, Any]) -> float | None:
+    """The balance as PredictBOT's own trading made it. Live: the balance when live began plus the profit of the bets
+    since, so money you put in or take out of the Polymarket account (or that a CopyBot on it spends) is no profit or loss."""
+    if p["mode"] != "live":
+        return p["equity"]
+    b = live_base()
+    return p["equity"] if b is None else round(b[0] + p["pnl"] - b[1], 2)
+
+
 def history(points: int = 400) -> list[dict[str, Any]]:
-    """The balance line of the current mode. Live starts afresh each time live is switched on."""
+    """The balance line of the current mode. Live starts afresh each time live is switched on, and shows the result of
+    the bets only (start + profit), so a deposit or withdrawal is not a jump."""
     m = kind()
     since = int(db.kv_get("predict_live_since") or 0) if m == "live" else 0
     rows = db.all("SELECT ts, equity, pnl FROM predict_equity WHERE mode=? AND ts >= ? ORDER BY id", (m, since))
     step = max(1, len(rows) // points)
     keep = rows[::step] + ([rows[-1]] if rows and (len(rows) - 1) % step else [])
-    return [{"ts": r["ts"], "equity": round(r["equity"], 2), "pnl": round(r["pnl"], 2)} for r in keep]
+    b0 = (rows[0]["equity"], rows[0]["pnl"]) if rows and m == "live" else None
+    return [{"ts": r["ts"], "equity": round(b0[0] + r["pnl"] - b0[1] if b0 else r["equity"], 2), "pnl": round(r["pnl"], 2)} for r in keep]
 
 
 def day_start_equity(equity: float) -> float:
@@ -859,7 +877,7 @@ async def _run_once() -> str | None:
     info = await markets([c["condition_id"] for c in fresh_cands], closed_too=True) if fresh_cands else {}
     p = portfolio()
     live = p["mode"] == "live"
-    stopped = p["equity"] is not None and loss_stopped(p["equity"])
+    stopped = p["equity"] is not None and loss_stopped(result_equity(p))
     cash = p["cash"]
     made = 0
     max_px, min_px, max_move = float(cfg("max_price")), float(cfg("min_price")), float(cfg("max_move"))
@@ -1256,6 +1274,7 @@ def _view() -> dict[str, Any]:
             "rule": {k: cfg(k) for k in ("min_wallets", "min_score", "bet_pct", "max_bet_usd", "daily_loss_pct", "window_h",
                                          "min_usd", "max_price", "min_price", "max_move", "max_days", "min_resolved", "min_roi",
                                          "dry_balance")},
-            "day_stop": loss_stopped(p["equity"]) if p["bets"] and p["equity"] is not None else False,
+            "day_stop": loss_stopped(result_equity(p)) if p["bets"] and p["equity"] is not None else False,
+            "result": ({"start": live_base()[0], "pnl": round(p["pnl"] - live_base()[1], 2)} if p["mode"] == "live" and live_base() else None),
             "stopped": None if cfg("enabled") else db.kv_get("predict_stopped"),
             "backtest": bt, "backtest_running": backtest_running(), "history_rows": {"bets": hist["n"], "wallets": hist["w"], "from_ts": hist["t"]}}

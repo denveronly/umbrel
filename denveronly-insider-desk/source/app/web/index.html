@@ -1894,11 +1894,11 @@ function renderPredict(d) {
   $("pr-trades-title").textContent = live ? "Real trades" : "Simulated trades";
   const btBox = $("pr-bt-box");
   if (btBox.dataset.mode !== d.mode) { btBox.open = !live; btBox.dataset.mode = d.mode; }   // live: real result first, the replay folded away
-  if (live && d.history.length && p.equity !== null) {
-    const s0 = d.history[0].equity, chg = p.equity - s0;
+  if (live && d.result && d.history.length && p.equity !== null) {
+    const s0 = d.result.start, chg = d.result.pnl;   // profit of the bets: money put in or taken out is not counted
     $("pr-real").replaceChildren("Real result since going live " + ago(d.history[0].ts) + ": ",
       h("b", { class: tone(chg) || "" }, signed2(chg) + (s0 ? ` (${pct(Math.round(1000 * chg / s0) / 10)})` : "")),
-      ` · ${usd2(s0)} → ${usd2(p.equity)} · in ${fmt(p.bets)} bets ${usd2(p.bought)}, worth ${usd2(p.positions)} now`);
+      ` · from bets only, deposits not counted · in ${fmt(p.bets)} bets ${usd2(p.bought)}, worth ${usd2(p.positions)} now`);
     $("pr-real").hidden = false;
   } else $("pr-real").hidden = true;
   $("pr-eq-sub").replaceChildren(p.prices_ts ? "prices " + ago(p.prices_ts) : "",

@@ -503,3 +503,24 @@ def test_manual_live_bet_places_a_real_order(gamma, poly):
     with pytest.raises(RuntimeError):
         run(predict.manual_bet(pick["id"], 5))
     assert config.get("predict_enabled") is True and not db.kv_get("predict_fails")   # a failed manual bet doesn't count toward stopping
+
+
+def test_a_deposit_is_not_profit(gamma, poly):
+    rank(**{A: ("alpha", good()), B: ("beta", good()), C: ("gamma", good())})
+    config.set_many({"predict_enabled": True, "predict_daily_loss_pct": 5})
+    run(predict.go_live())                       # $57.50
+    for w in (A, B, C):
+        buy(w)
+    run(predict.run_once())
+    bet = db.one("SELECT usd FROM predict_trades")["usd"]
+    poly["cash"] = 57.5 - bet + 100              # you add $100 to the account
+    db.kv_set("predict_live_cash", {"usd": 0, "ts": 0})
+    run(predict.upkeep())
+    predict.snapshot(force=True)
+    v = predict.view()
+    assert v["portfolio"]["cash"] == pytest.approx(157.5 - bet)   # sizing sees the new money
+    assert abs(v["result"]["pnl"]) < 0.5 and abs(v["history"][-1]["equity"] - 57.5) < 0.5   # the graph does not jump
+    poly["cash"] = 1.0                           # and taking it out again is no loss: no daily stop
+    db.kv_set("predict_live_cash", {"usd": 0, "ts": 0})
+    run(predict.upkeep())
+    assert predict.view()["day_stop"] is False
