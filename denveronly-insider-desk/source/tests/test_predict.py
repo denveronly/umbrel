@@ -320,6 +320,7 @@ def test_three_failed_live_orders_switch_predictbot_off(gamma, poly):
             buy(w, cond=cond, ago=600 + i)
         run(predict.run_once())
     assert len(FakeTrader.orders) == 3 and config.get("predict_enabled") is False
+    assert "no liquidity" in predict.view()["stopped"]["why"]   # the tab says why, the log may have rolled over
     assert not db.one("SELECT 1 AS x FROM predict_trades")
 
 
@@ -342,3 +343,20 @@ def test_mode_buttons_over_the_api(monkeypatch, gamma, poly):
         poly["cash"] = None
         r = c.post("/api/copy/mode", json={"mode": "live"}, headers=H)
         assert r.status_code == 400 and copytrade.cfg("copy_mode") == "dry_run"
+
+
+def test_price_limits_are_whole_cents():
+    """Polymarket refused "max_price must conform to tick size 0.01" for 0.301 (price + run-up limit)."""
+    from app import copytrade
+    sent = {}
+
+    class Client:
+        async def place_market_order(self, **kw):
+            sent.update(kw)
+            return type("R", (), {"ok": True, "making_amount": "3", "taking_amount": "10", "order_id": "x"})()
+    t = copytrade.LiveTrader(Client())
+    run(t.buy("1", 3, 0.211 + 0.09, 0.211))
+    assert sent["max_price"] == "0.30"
+    run(t.sell("1", 10, 0.553, 0.6))
+    assert sent["min_price"] == "0.56"
+    assert copytrade.LiveTrader.cents_down(0.3) == 0.3 and copytrade.LiveTrader.cents_down(0.999) == 0.99

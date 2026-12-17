@@ -308,9 +308,19 @@ class LiveTrader:
         return {"ok": True, "usd": round(usd, 4), "shares": round(shares, 4),
                 "price": round(usd / shares, 4) if shares else None, "order_id": str(r.order_id)}
 
+    # Polymarket refuses a price limit off the market's tick ("max_price must conform to tick size 0.01"). Whole cents
+    # fit every tick (0.01 or 0.001): a buy's limit is rounded down, a sale's up, so neither ever gets worse.
+    @staticmethod
+    def cents_down(p: float) -> float:
+        return min(0.99, max(0.01, math.floor(round(p * 100, 6)) / 100))
+
+    @staticmethod
+    def cents_up(p: float) -> float:
+        return min(0.99, max(0.01, math.ceil(round(p * 100, 6)) / 100))
+
     async def buy(self, token_id: str, usd: float, max_price: float, ref_price: float) -> dict[str, Any]:
         r = await self.c.place_market_order(token_id=token_id, side="BUY", amount=f"{usd:.2f}",
-                                            max_price=f"{max_price:.3f}", order_type="FAK")
+                                            max_price=f"{self.cents_down(max_price):.2f}", order_type="FAK")
         return self._result(r, "BUY")
 
     async def sell(self, token_id: str, shares: float, min_price: float, ref_price: float) -> dict[str, Any]:
@@ -318,7 +328,7 @@ class LiveTrader:
         if shares < 0.01:
             return {"ok": False, "error": "not_filled: less than 0.01 shares to sell"}
         r = await self.c.place_market_order(token_id=token_id, side="SELL", shares=f"{shares:.2f}",
-                                            min_price=f"{min_price:.3f}", order_type="FAK")
+                                            min_price=f"{self.cents_up(min_price):.2f}", order_type="FAK")
         return self._result(r, "SELL")
 
     async def shares(self, token_id: str) -> float | None:

@@ -1862,6 +1862,7 @@ function renderPredict(d) {
       e.currentTarget.disabled = true;
       try { renderPredict(await api("/api/predict/enable", { method: "POST", body: { enabled: false } })); } catch (err) { loadPredict(); }
     } }, "⛔ Stop PredictBOT") : "",
+    d.stopped ? h("div", { style: "flex-basis:100%;font-size:13px", class: "down" }, `⛔ Switched itself off ${ago(d.stopped.ts)}: ${d.stopped.why}`) : "",
     d.desk.error ? h("div", { style: "flex-basis:100%;font-size:13px", class: "down" }, d.desk.error)
       : d.enabled && d.desk.note ? h("div", { style: "flex-basis:100%;font-size:12px", class: "muted" }, "Last look " + ago(d.desk.last_run_ts) + ": " + d.desk.note) : "");
   const tiles = [

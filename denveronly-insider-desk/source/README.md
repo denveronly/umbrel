@@ -260,8 +260,9 @@ money) by default.
 * **Real money** (1.14.0): **💵 Switch to real money** on the tab reads the Polymarket balance of the account chosen in
   Settings > PredictBOT (a CopyBot's account, shared with that CopyBot) and starts a new graph from it. Live bets are
   market orders that never pay more than the price plus the run-up limit, in whole dollars, kept in their own ledger
-  apart from the dry run. A market whose order failed is left alone for 30 minutes; 3 failed orders in a row switch
-  PredictBOT off. Won markets must be claimed on polymarket.com (the app only books the payout).
+  apart from the dry run. A market whose order failed is left alone for 3 hours; 3 failed orders in a row switch
+  PredictBOT off, and the tab says why. Price limits are sent in whole cents (1.14.1: Polymarket refused
+  limits like 30.1¢ with "must conform to tick size 0.01", which switched PredictBOT off on its first live night). Won markets must be claimed on polymarket.com (the app only books the payout).
 
 * **Proven wallet**: at least 30 resolved bets, ROI of 5% or more, and not losing money this month (from the Wallet
   Ranker on the Polymarket tab). All adjustable in Settings > PredictBOT.

@@ -644,6 +644,10 @@ async def predict_mode(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
 @app.post("/api/predict/enable")
 async def predict_enable(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     config.set_many({"predict_enabled": bool(body.get("enabled"))})
+    if body.get("enabled"):
+        db.kv_set("predict_stopped", None)
+        db.kv_set("predict_fails", 0)
+    db.log("predict", "PredictBOT turned " + ("on" if body.get("enabled") else "off") + " from the dashboard")
     BY_NAME["predict"].kick.set()
     return await predict_view()
 

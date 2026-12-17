@@ -592,7 +592,7 @@ def bots() -> set[str]:
         "GROUP BY wallet HAVING COUNT(*) > ?", (since, since, lim))}
 
 
-RETRY_FAILED_S = 1800   # a market whose live order failed is left alone this long (an empty book stays empty for a while)
+RETRY_FAILED_S = 3 * 3600   # a market whose live order failed is left alone this long (an empty book stays empty for a while)
 
 
 def _held_markets() -> set[str]:
@@ -661,6 +661,8 @@ async def _live_buy(token_id: str, usd: float, price: float, c: dict[str, Any]) 
     if fails >= FAIL_LIMIT:
         config.set_many({"predict_enabled": False})
         db.kv_set("predict_fails", 0)
+        # kept apart from the log: the log keeps only the last 2000 lines, which CopyBot can fill in a night
+        db.kv_set("predict_stopped", {"ts": db.now(), "why": f"{FAIL_LIMIT} live orders failed in a row. Last: {res.get('error')}"[:400]})
         _log(f"PredictBOT switched itself off after {FAIL_LIMIT} failed live orders in a row", "error")
         if brief.configured():
             try:
@@ -690,6 +692,7 @@ async def go_live() -> dict[str, Any]:
         raise RuntimeError("PredictBOT stays in dry run: " + err)
     db.kv_set("predict_live_since", db.now())
     db.kv_set("predict_fails", 0)
+    db.kv_set("predict_stopped", None)
     db.run("DELETE FROM kv WHERE key='predict_day:live'")
     with settings():
         snapshot(force=True)
@@ -1069,4 +1072,5 @@ def _view() -> dict[str, Any]:
                                          "min_usd", "max_price", "min_price", "max_move", "max_days", "min_resolved", "min_roi",
                                          "dry_balance")},
             "day_stop": loss_stopped(p["equity"]) if p["bets"] and p["equity"] is not None else False,
+            "stopped": None if cfg("enabled") else db.kv_get("predict_stopped"),
             "backtest": bt, "backtest_running": backtest_running(), "history_rows": {"bets": hist["n"], "wallets": hist["w"], "from_ts": hist["t"]}}
