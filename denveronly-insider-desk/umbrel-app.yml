@@ -4,7 +4,7 @@ name: Insider Desk
 tagline: Desks that read insider, Congress, whale and crypto moves and ping Telegram
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.15.0"
+version: "1.16.0"
 port: 60088
 description: >-
   Insider Desk watches public record feeds around the clock and pings Telegram
@@ -44,6 +44,8 @@ repo: https://github.com/denveronly/umbrel/tree/main/denveronly-insider-desk/sou
 support: https://github.com/denveronly/umbrel/issues
 gallery: []
 releaseNotes: >-
+  1.16.0: PredictBOT lets you bet on a scored outcome yourself (Bet...); your bet is sold when most of
+  its wallets sell. The Decision column says bet or skip.
   1.15.0: PredictBOT follows the wallets out: when more than half of the wallets behind a bet have
   sold, it sells the bet too (real sale in live). Settings > PredictBOT turns it off.
   1.14.2: PredictBOT in live shows the real result since going live above its graph; the 60-day
