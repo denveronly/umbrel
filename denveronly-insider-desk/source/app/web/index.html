@@ -316,7 +316,7 @@ legend { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; colo
 .uipick { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .uipick button { text-align: left; padding: 10px 12px; border-radius: 10px; }
 .uipick button[aria-pressed="true"] { border-color: var(--accent); background: rgba(51,140,237,.12); }
-.uipick b { display: block; font-size: 13px; } .uipick span { font-size: 12px; color: var(--text-secondary); }
+.uipick button:nth-child(3) {grid-column:1/-1;} .uipick b { display: block; font-size: 13px; } .uipick span { font-size: 12px; color: var(--text-secondary); }
 #msg { font-size: 12px; flex: 1; min-width: 160px; overflow-wrap: anywhere; }
 #msg.err { color: var(--critical); font-weight: 600; font-size: 13px; }
 #msg.ok { color: var(--good-glow); font-weight: 600; }
@@ -409,7 +409,7 @@ table.bets a { text-decoration: none; } table.bets a:hover { text-decoration: un
     <button role="tab" data-view="signals" aria-selected="true">Signals <span class="count" id="n-signals"></span></button>
     <button role="tab" data-view="liked" aria-selected="false">Liked <span class="count" id="n-liked"></span></button>
     <button role="tab" data-view="poly" aria-selected="false">Polymarket</button>
-    <button role="tab" data-view="copy" aria-selected="false">CopyBot <span class="dot" id="copydot"></span></button>
+    <a href="/lab" style="display:inline-block;color:inherit;padding:6px 10px;font-weight:600;white-space:nowrap;flex:none">Strategy Lab</a><button role="tab" data-view="copy" aria-selected="false">CopyBot <span class="dot" id="copydot"></span></button>
     <button role="tab" data-view="predict" aria-selected="false">PredictBOT <span class="dot" id="predictdot"></span></button>
     <button role="tab" data-view="system" aria-selected="false">System <span class="dot" id="sysdot"></span></button>
   </nav>
@@ -1100,6 +1100,18 @@ function renderCopy(d) {
         try { await api("/api/settings", { method: "PUT", body: { copy_bots: d.bots.length + 1 } }); setBots((await api("/api/copy/bots")).bots); selectBot(d.bots.length + 1); }
         catch (err) { e.currentTarget.textContent = "Could not add: " + err.message; }
       } }, "＋ Add a CopyBot") : "",
+    ...Object.entries(d.review||{}).map(([token,q])=>h("div",{class:"down",style:"flex-basis:100%;overflow-wrap:anywhere"},
+      "LIVE · Покупки приостановлены. Сверьте "+q.side+" · "+(q.title||token)+" · "+whenLocal(q.ts)+" · "+(q.order_id||"без номера")+" · "+q.reason+" ",
+      h("button",{type:"button",onclick:async()=>{
+        const v=prompt("Сначала проверьте итог на бирже. Если заявка ещё обрабатывается — Отмена. Введите 0 при подтверждённом отсутствии исполнения или фактические акции и сумму USD через пробел. Пример 10 4.82");
+        if(!v||!v.trim())return;
+        const values=v.trim().replaceAll(",",".").split(/\s+/).map(Number);
+        const filled=values.length===2;
+        if(!(filled&&values.every(x=>Number.isFinite(x)&&x>0))&&!(values.length===1&&values[0]===0))return alert("Проверьте числовые значения");
+        if(!confirm("Изменить журнал LIVE и снять ограничение после сверки? "+(filled?values[0]+" акций, $"+values[1]:"Нет исполнения")))return;
+        try{await api("/api/copy/reconcile?bot="+d.bot,{method:"POST",body:{token,ref:q.ref,filled,shares:values[0],usd:values[1]||0}});await loadCopy()}catch(err){alert(err.message)}
+      }},"Сверить"))),
+    h("a", { href: "/api/copy/audit.json?bot=" + (d.bot || 1), title: "Current bot and mode. Includes amounts, market names and balance history. Wallet addresses are replaced." }, "Export audit JSON"),
     h("button", { type: "button", onclick: testCopy, title: "Asks Polymarket whether this Umbrel may trade, signs in with your key and reads your cash" }, "Test connection"),
     h("button", { type: "button", onclick: () => openSettings(botLabel()) }, me + " settings"),
     ...modeButtons({ live: d.mode === "live", enabled: d.enabled, who: me, enablePath: "/api/copy/enable", modePath: "/api/copy/mode", show: () => loadCopy(),
@@ -1203,7 +1215,7 @@ function renderCopy(d) {
   $("copy-hint").textContent = "Buys and sells are read from Polymarket's public trade feed every " + d.interval_s + " seconds and copied with a market order "
     + "that never pays more than the whale's price plus your slippage setting; whatever can't fill is cancelled. Sells copy the same share "
     + "the whale sold, and only of what the bot bought; a sell is followed even when it shows up late. If a wallet no longer holds a position and no sale was copied, the bot sells yours too (Settings > CopyBot). Balance = cash plus open bets at their current Polymarket price, re-read every " + d.price_interval_s + " seconds while CopyBot is on or this tab is open; "
-    + "a market that ends pays $1 a share or nothing. Dry run fills at the whale's price, so real results will be a little worse. Polymarket is blocked by Ukrainian internet providers since January 2026: press Test connection before going live.";
+    + "a market that ends pays $1 a share or nothing. Dry run uses public order book depth and estimated fees. Fills may be partial or unavailable. Polymarket is blocked by Ukrainian internet providers since January 2026: press Test connection before going live.";
 }
 const heldOpen = new Set(), heldDetails = new Map();   // positions the person opened, and the whales read for them
 async function freshenHeld(tok, force) {   // the whale's side of a position: read when opened, then at most every 30 s while open
@@ -1609,7 +1621,7 @@ async function loginFieldset(field) {
 
 // --- settings -----------------------------------------------------------------------------
 let settingsMeta = [];
-const UI_CHOICES = { new: ["Signal desk", "List and the open signal side by side"], classic: ["Classic", "The original one-page dashboard"] };
+const UI_CHOICES = { midnight: ["Midnight", "Тёмная панель · портфель, риски и Strategy Lab"], new: ["Signal desk", "List and the open signal side by side"], classic: ["Classic", "The original one-page dashboard"] };
 async function openSettings(only) {
   // only = one group's name (the CopyBot tab opens just "CopyBot"); anything else = every setting
   only = typeof only === "string" ? only : "";
@@ -1617,7 +1629,7 @@ async function openSettings(only) {
   const groups = {};
   const nBots = (settingsMeta.find((s) => s.key === "copy_bots") || {}).value || 1;
   const spare = (g) => { const m = /^CopyBot (\d)$/.exec(g); return !!m && +m[1] > nBots; };   // settings of a CopyBot that does not exist yet
-  for (const s of settingsMeta) if (only ? s.group === only : !spare(s.group)) (groups[s.group] ||= []).push(s);
+  for (const s of settingsMeta) if (only ? (s.group === only || s.key === "ui") : !spare(s.group)) (groups[s.group] ||= []).push(s);
   $("settings-title").textContent = only ? only + " settings" : "Settings";
   $("settings-all").hidden = !only;
   for (const id of ["test-claude", "test-digest"]) $(id).hidden = !!only;

@@ -139,7 +139,8 @@ def test_split_fills_are_one_copy_and_caps_hold(setup):
     feed, fake, _ = setup
     run()
     config.set_many({"copy_max_bet_usd": 100, "copy_daily_usd": 120})
-    feed.trades = [trade(i, usd=170_000, price=0.5 + i / 1000) for i in range(10)]  # $1.7M in 10 fills
+    stamp = db.now() - 5
+    feed.trades = [dict(trade(i, usd=170_000, price=0.5 + i / 1000, ts=stamp), transactionHash="0xsame") for i in range(10)]  # $1.7M in 10 fills
     run()
     assert len(fake.calls) == 1 and fake.calls[0][2] == 100      # one order, clipped to the per-bet cap
     feed.trades.append(trade(99, usd=500_000, tok="999"))
@@ -1014,7 +1015,7 @@ def test_fills_add_up_when_polymarket_does_not_list_the_position(setup):
     assert len(fake.calls) == 2 and last_row()["reason"].startswith("nothing to add")
 
 
-def test_position_sizing_keeps_the_cap_and_fixed_sizing_is_per_buy(setup):
+def test_position_cap_also_applies_after_switching_to_fixed(setup):
     feed, fake, _ = setup
     config.set_many({"copy_max_bet_usd": 50})
     run()
@@ -1030,7 +1031,7 @@ def test_position_sizing_keeps_the_cap_and_fixed_sizing_is_per_buy(setup):
     config.set_many({"copy_sizing": "fixed", "copy_fixed_usd": 5})
     feed.trades.append(trade(4, usd=400_000))
     run()
-    assert fake.calls[-1][2] == 5 and spent() == 55
+    assert len(fake.calls) == 2 and spent() == 50 and "cap" in last_row()["reason"]
 
 
 def test_after_a_whale_sale_the_size_comes_from_what_it_still_holds(setup):

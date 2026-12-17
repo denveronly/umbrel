@@ -6,6 +6,7 @@ to change is editable on the dashboard's Settings panel and stored in SQLite.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from dataclasses import dataclass, replace
@@ -38,8 +39,8 @@ FIELDS: list[Field] = [
     # --- Interface --------------------------------------------------------
     Field("ui", "new", "choice", "Dashboard design", "Interface",
           "new: the signal desk (list on the left, the open signal on the right; Liked and System as tabs). "
-          "classic: the original single-page dashboard. The page reloads when you save.",
-          choices=("new", "classic")),
+          "midnight: dark portfolio overview. classic: the original single-page dashboard. The page reloads when you save.",
+          choices=("new", "classic", "midnight")),
     # --- Claude -----------------------------------------------------------
     Field("claude_code_oauth_token", "", "secret", "Claude subscription token", "Claude",
           "Run `claude setup-token` in a terminal (a shell command, not inside a Claude chat) and paste "
@@ -127,7 +128,7 @@ FIELDS: list[Field] = [
           "account of its own or from this one's. New ones start switched off and in dry run. Lowering the number stops "
           "the extra ones; their trades are kept and come back when you raise it again.", lo=1, hi=3),
     Field("copy_mode", "dry_run", "choice", "Mode", "CopyBot",
-          "dry_run: nothing is sent to Polymarket; trades are simulated at the whale's price so you can see what "
+          "dry_run: nothing is sent to Polymarket; simulation uses public book depth and estimated fees so you can see what "
           "would happen. live: real orders with real money from your Polymarket account.",
           choices=("dry_run", "live")),
     Field("copy_dry_balance", 100, "float", "Dry-run starting balance (USD)", "CopyBot",
@@ -149,13 +150,19 @@ FIELDS: list[Field] = [
           lo=0.0001, hi=100),
     Field("copy_fixed_usd", 5, "float", "Fixed amount per buy (USD)", "CopyBot", "Used when sizing is fixed.",
           lo=1, hi=100000),
+    Field("copy_group_s", 2, "int", "Split order window in seconds", "CopyBot",
+          "Combine adjacent same-side fills for one outcome within this window, in one poll. Zero requires a common transaction.",lo=0,hi=5),
+    Field("copy_accumulate", False, "bool", "Wait for a full dollar before buying", "CopyBot",
+          "Percent sizing only. Round the target down and wait for further buys instead of rounding small positions up."),
+    Field("copy_event_cap", 0, "float", "Open cost limit per event (USD)", "CopyBot",
+          "Across outcomes of this bot sharing the event slug. Zero disables this extra cap.", lo=0, hi=1000000),
     Field("copy_ingame_bonus", False, "bool", "Double dollar rule: extra dollars when the whale keeps buying in-game", "CopyBot",
           "When the whale has bought the same outcome more than 4 times after the game started, your bet gets $1 on top "
           "of the percent; more than 6 times, $2; more than 8 times, $3. Buys within the same minute count as one, as "
           "in the list under a position. Percent sizing only, inside your per-bet and daily limits, and only in markets "
           "that have a game start time."),
     Field("copy_max_bet_usd", 200, "float", "Most to put into one bet (USD)", "CopyBot",
-          "The most you can have in one outcome, top-ups included (with fixed sizing: the most for one buy).", lo=1, hi=1000000),
+          "Open cost cap per outcome across wallets within this bot, including fixed orders.", lo=1, hi=1000000),
     Field("copy_daily_usd", 500, "float", "Most to spend per day (USD)", "CopyBot",
           "Total of copied buys since midnight UTC. Further buys are skipped until tomorrow; sells still copy.",
           lo=1, hi=10000000),
@@ -392,6 +399,8 @@ def _coerce(f: Field, raw: Any) -> Any:
         v: Any = int(float(raw))
     elif f.kind == "float":
         v = float(raw)
+        if not math.isfinite(v):
+            raise ValueError(f"{f.key}: must be finite")
     else:
         if f.key == "claude_code_oauth_token":
             return clean_token(raw)
@@ -448,6 +457,11 @@ def source(key: str) -> str:
     return "default"
 
 
+# Обновление настроек отменяет устаревшие решения, даже если режим успели вернуть.
+epochs = {1: 0, 2: 0, 3: 0}
+decisions = dict(epochs)
+
+
 def set_many(values: dict[str, Any]) -> None:
     """Validate everything first, then write. Empty secret = leave unchanged; None = clear."""
     todo: list[tuple[str, Any]] = []
@@ -461,12 +475,29 @@ def set_many(values: dict[str, Any]) -> None:
         if f.kind == "secret" and str(raw).strip() == "":
             continue
         todo.append((key, _coerce(f, raw)))
+    for key, value in todo:
+        match = re.match(r"^(copy|polymarket)([23]?)_(.*)", key)
+        if not match or get(key) == value:
+            continue
+        family, num, field = match.groups()
+        targets = {int(num or 1)}
+        if key == "copy_bots":
+            targets = {i for i in (2, 3) if i > min(get(key), value or 1)}
+        elif family == "polymarket" and not num:
+            targets.update(i for i in (2, 3) if not get(f"polymarket{i}_private_key"))
+        for n in targets:
+            if family == "polymarket" or field in ("enabled", "mode", "wallets", "bots"):
+                epochs[n] += 1
+            if field not in ("telegram", "tell_skips", "price_interval_s", "interval_s"):
+                decisions[n] += 1
     for key, v in todo:
         if v is None:
             db.run("DELETE FROM settings WHERE key=?", (key,))
         else:
-            db.run("INSERT INTO settings(key,value) VALUES(?,?) "
-                   "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(v)))
+            db.run(
+                "INSERT INTO settings(key,value) VALUES(?,?) " "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, json.dumps(v)),
+            )
 
 
 def public() -> list[dict[str, Any]]:

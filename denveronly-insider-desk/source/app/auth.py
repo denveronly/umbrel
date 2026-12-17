@@ -126,3 +126,9 @@ def change(current: str, user: str, password: str, keep_token: str | None) -> No
         new_hash = c["hash"]
     db.kv_set("login", {"user": user, "hash": new_hash, "ts": db.now()})
     db.run("DELETE FROM auth_sessions WHERE token_hash <> ?", (_digest(keep_token or ""),))
+
+
+def bootstrap(directory: str) -> None:
+    """Kept for 1.18.0's startup call. The initial login stays the one chosen at install (DEFAULT_HASH): no random
+    first-login password is made, so an install that never changed its password keeps working after the update."""
+    return None

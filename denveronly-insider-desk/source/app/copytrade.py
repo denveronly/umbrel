@@ -6,7 +6,7 @@ the whale's (by default 0.01% of their stake, rounded up to whole dollars); a ne
 share of the position the bot built for you (whale sold half -> you sell half).
 
 Safety, because this spends real money:
-  * off by default, and in dry-run mode by default (orders are simulated at the whale's price);
+  * off by default, and in dry-run mode by default (simulated using public order books);
   * per-bet and daily caps; a price cap so it never buys near-certain outcomes or chases the price;
   * no buys in markets that end more than a set number of days away (money locked for months);
   * trades older than a couple of minutes are never copied (no back-filling history on first start);
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import secrets
 import json
 import math
 import re
@@ -30,7 +31,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Iterator, Protocol
 
-from . import config, db, net
+from . import config, db, net, paper
 from .bots import brief, whales
 from .bots.whales import _api as _data_api, _f, _pick, norm_trade, unwrap
 
@@ -280,7 +281,7 @@ class Trader(Protocol):
 
 
 class DryTrader:
-    """Pretends every order fills at the whale's price. Nothing is sent anywhere."""
+    """Legacy fixture for offline tests only. The actual dry-run path uses paper.BookTrader."""
 
     async def buy(self, token_id: str, usd: float, max_price: float, ref_price: float) -> dict[str, Any]:
         px = max(0.001, ref_price)
@@ -293,20 +294,80 @@ class DryTrader:
         return None
 
 
+def order_error(exc, preparing):
+    """Отказ в подготовке и явный HTTP-отказ не равны потере ответа после POST."""
+    import httpx
+    from polymarket import errors as sdk
+
+    status = getattr(exc, "status", None) or getattr(getattr(exc, "response", None), "status_code", None)
+    limited = isinstance(exc, sdk.RateLimitError) or status == 429
+    if limited:
+        delay = getattr(exc, "retry_after", None) or 10
+        db.kv_set(K("copy_backoff"), db.now() + max(1, math.ceil(float(delay))))
+    local = isinstance(
+        exc,
+        (
+            sdk.UserInputError,
+            sdk.SigningError,
+            sdk.CancelledSigningError,
+            sdk.InsufficientLiquidityError,
+            sdk.InsufficientAllowanceError,
+        ),
+    )
+    conn = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, ConnectionRefusedError))
+    label = type(exc).__name__ + (f" HTTP {status}" if status else "")
+    if preparing or local or conn or limited or status in (400, 401, 403, 404, 405, 413, 415, 422):
+        return dict(
+            ok=False,
+            definite=True,
+            retryable=limited or conn or (preparing and not local and not status),
+            error=("Order not sent: " if preparing or local or conn else "Order rejected: ") + label,
+        )
+    return dict(ok=False, uncertain=True, error=f"Order state unknown ({label}), check account")
+
+
 class LiveTrader:
     """Polymarket's official SDK. Market orders, fill-and-kill, bounded by a worst acceptable price."""
 
     def __init__(self, client: Any):
         self.c = client
+        self.before_post = None
+
+    async def _place(self, **kw):
+        # Для CopyBot отделяем сетевую подготовку подписи от единственного POST.
+        if self.before_post and hasattr(self.c, "create_market_order") and hasattr(self.c, "post_order"):
+            try:
+                signed = await self.c.create_market_order(**kw)
+            except Exception as exc:
+                return order_error(exc, True)
+            self.before_post()
+            response = await self.c.post_order(signed)
+        else:
+            if self.before_post:
+                self.before_post()
+            response = await self.c.place_market_order(**kw)
+        return self._result(response, kw["side"])
 
     @staticmethod
     def _result(r: Any, side: str) -> dict[str, Any]:
         if not getattr(r, "ok", False):
             return {"ok": False, "error": f"{getattr(r, 'code', 'rejected')}: {getattr(r, 'message', '')}"[:300]}
         making, taking = float(r.making_amount), float(r.taking_amount)
+        if getattr(r, "status", "matched") != "matched" or not (0 < making < math.inf and 0 < taking < math.inf):
+            return {
+                "ok": False,
+                "uncertain": True,
+                "order_id": str(r.order_id),
+                "error": f"Unconfirmed order {r.order_id}: check executions before restarting",
+            }
         usd, shares = (making, taking) if side == "BUY" else (taking, making)
-        return {"ok": True, "usd": round(usd, 4), "shares": round(shares, 4),
-                "price": round(usd / shares, 4) if shares else None, "order_id": str(r.order_id)}
+        return {
+            "ok": True,
+            "usd": round(usd, 4),
+            "shares": round(shares, 4),
+            "price": round(usd / shares, 4) if shares else None,
+            "order_id": str(r.order_id),
+        }
 
     # Polymarket refuses a price limit off the market's tick ("max_price must conform to tick size 0.01"). Whole cents
     # fit every tick (0.01 or 0.001): a buy's limit is rounded down, a sale's up, so neither ever gets worse.
@@ -319,17 +380,25 @@ class LiveTrader:
         return min(0.99, max(0.01, math.ceil(round(p * 100, 6)) / 100))
 
     async def buy(self, token_id: str, usd: float, max_price: float, ref_price: float) -> dict[str, Any]:
-        r = await self.c.place_market_order(token_id=token_id, side="BUY", amount=f"{usd:.2f}",
-                                            max_price=f"{self.cents_down(max_price):.2f}", order_type="FAK")
-        return self._result(r, "BUY")
+        return await self._place(
+            token_id=token_id,
+            side="BUY",
+            amount=f"{usd:.2f}",
+            max_price=f"{self.cents_down(max_price):.2f}",
+            order_type="FAK",
+        )
 
     async def sell(self, token_id: str, shares: float, min_price: float, ref_price: float) -> dict[str, Any]:
-        shares = math.floor(shares * 100 + 1e-6) / 100   # rounded down: 2.857 held must not become an order for 2.86
+        shares = math.floor(shares * 100 + 1e-6) / 100  # rounded down: 2.857 held must not become an order for 2.86
         if shares < 0.01:
             return {"ok": False, "error": "not_filled: less than 0.01 shares to sell"}
-        r = await self.c.place_market_order(token_id=token_id, side="SELL", shares=f"{shares:.2f}",
-                                            min_price=f"{self.cents_up(min_price):.2f}", order_type="FAK")
-        return self._result(r, "SELL")
+        return await self._place(
+            token_id=token_id,
+            side="SELL",
+            shares=f"{shares:.2f}",
+            min_price=f"{self.cents_up(min_price):.2f}",
+            order_type="FAK",
+        )
 
     async def shares(self, token_id: str) -> float | None:
         try:
@@ -385,7 +454,7 @@ async def _new_client(key: str, wallet: str, wallet_id: tuple[str, str]) -> Any:
 
 
 async def trader() -> Trader:
-    return LiveTrader(await live_client()) if is_live() else DryTrader()
+    return LiveTrader(await live_client()) if is_live() else paper.BookTrader()
 
 
 # --- reading the whale -------------------------------------------------------------------------
@@ -395,7 +464,8 @@ def norm(row: dict[str, Any], wallet: str) -> dict[str, Any] | None:
     if not t or t["side"] not in ("BUY", "SELL"):
         return None
     t["token_id"] = str(_pick(row, "asset", "asset_id", "token_id", "tokenId", default=""))
-    return t if t["token_id"] else None
+    t["tx"] = _pick(row, "transaction_hash", "transactionHash", "tx_hash", "id")
+    return t if t["token_id"] and 0 < t["price"] <= 1 and 0 < t["usd"] < math.inf and math.isfinite(t["size"]) else None
 
 
 def _fresh(params: dict[str, Any]) -> dict[str, Any]:
@@ -526,21 +596,36 @@ async def whale_left(wallet: str, t: dict[str, Any]) -> float | None:
     return 0.0 if complete else None   # no open position in it any more: they sold everything
 
 
-def merge(trades: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One big order fills against many resting orders and shows up as many trades. Copy it once:
-    same outcome and side within one check = one trade, at the size-weighted price."""
-    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
-    for t in trades:
-        groups.setdefault((t["token_id"], t["side"]), []).append(t)
+def merge(trades: list[dict[str, Any]], window: int = 0, cutoff: int = 0) -> list[dict[str, Any]]:
+    # Время считаем от первого фрагмента. Цепочка мелких покупок не растягивает окно.
+    groups = []
+    for t in sorted(trades, key=lambda x: x["ts"]):
+        key = (t["wallet"], t["token_id"], t["side"], t["ts"] < cutoff)
+        if groups:
+            first = groups[-1][0]
+            same_tx = t.get("tx") and t.get("tx") == first.get("tx") and t["ts"] == first["ts"]
+        if not groups or key != previous or not (same_tx or window and t["ts"] - first["ts"] <= window):
+            groups.append([])
+        groups[-1].append(t)
+        previous = key
     out = []
-    for g in groups.values():
+    for g in groups:
         if len(g) == 1:
             out.append(g[0])
             continue
         size = sum(t["size"] for t in g)
         usd = sum(t["usd"] for t in g)
-        out.append({**g[-1], "uid": g[0]["uid"] + f"+{len(g) - 1}", "uids": [t["uid"] for t in g], "size": size, "usd": usd,
-                    "price": round(usd / size, 4) if size else g[-1]["price"], "fills": len(g)})
+        out.append(
+            {
+                **g[-1],
+                "uid": g[0]["uid"] + f"+{len(g) - 1}",
+                "uids": [t["uid"] for t in g],
+                "size": size,
+                "usd": usd,
+                "price": round(usd / size, 4) if size else g[-1]["price"],
+                "fills": len(g),
+            }
+        )
     return sorted(out, key=lambda t: t["ts"])
 
 
@@ -618,7 +703,7 @@ def settle() -> list[dict[str, Any]]:
     for r in rows:
         px = max(0.0, min(1.0, float(r["price"] or 0)))
         paid = round(r["net"] * px, 2)
-        cost = r["net"] * (r["bought_usd"] / r["bought_sh"] if r["bought_sh"] else 0)
+        cost = basis(r["mode"], r["token_id"])[r["token_id"]][1]
         why = ("market ended: this side won, " if px >= 0.99 else "market ended: this side lost, " if px <= 0.01
                else f"market ended at {px * 100:.0f}¢ a share, ") + f"{'+' if paid >= cost else '−'}{brief.money(abs(paid - cost))}"
         if is_live(r["mode"]) and paid > 0:
@@ -651,6 +736,26 @@ async def read_live_cash(fresh: bool = False) -> float | None:
     return usd
 
 
+def basis(m, token=None):
+    """Скользящая себестоимость. Закрытая позиция не меняет цену следующего входа."""
+    where = " AND token_id=?" if token is not None else ""
+    args = (m, token) if token is not None else (m,)
+    state = {}
+    for r in db.all("SELECT token_id,side,shares,usd FROM copy_trades WHERE mode=? AND " + DONE + where + " ORDER BY id", args):
+        key = r["token_id"]
+        qty, cost, realized = state.get(key, (0., 0., 0.))
+        if r["side"] == "BUY":
+            qty += r["shares"]
+            cost += r["usd"]
+        else:
+            removed = cost * min(1., r["shares"]/qty) if qty > 0 else 0.
+            realized += r["usd"] - removed
+            qty = max(0., qty-r["shares"])
+            cost = max(0., cost-removed)
+        state[key] = (qty, cost, realized)
+    return state
+
+
 def portfolio(m: str | None = None) -> dict[str, Any]:
     """Balance, profit and ROI of one mode, from the bot's own ledger and the latest prices.
 
@@ -666,12 +771,13 @@ def portfolio(m: str | None = None) -> dict[str, Any]:
     whales_in = whale_states(m)
     bought = proceeds = realized = unrealized = value = 0.0
     held, prices_ts, checked_ts = [], None, 0
+    history = basis(m)
     for r in rows:
-        avg = r["buy_usd"] / r["buy_sh"] if r["buy_sh"] else 0.0
-        left = max(0.0, r["buy_sh"] - r["out_sh"])
+        left, cost, closed_profit = history[r["token_id"]]
+        avg = cost / left if left else 0.
         bought += r["buy_usd"]
         proceeds += r["out_usd"]
-        realized += r["out_usd"] - avg * min(r["out_sh"], r["buy_sh"])
+        realized += closed_profit
         if left > 0.01:
             p = prices.get(r["token_id"])
             px = float(p["price"]) if p and p["price"] is not None else avg   # no price yet: counted at what was paid
@@ -704,53 +810,66 @@ def portfolio(m: str | None = None) -> dict[str, Any]:
 def by_wallet(m: str | None = None) -> dict[str, dict[str, Any]]:
     """What copying each wallet has brought so far in one mode: bets, money, profit, ROI and wins.
 
-    A bet belongs to the wallet whose buy was copied. If two copied wallets bought the same outcome, its sales,
-    payout and open value are shared by how many of the shares each one brought, so the wallets add up to the total.
+    Attribute copied sales to the source wallet and distribute manual exits among current holders.
     """
     m = m or mode()
-    rows = db.all("SELECT token_id, wallet, MAX(title) AS title, MAX(outcome) AS outcome, MAX(event_slug) AS event_slug, MAX(ts) AS ts, "
-                  "SUM(CASE WHEN side='BUY' THEN usd ELSE 0 END) AS buy_usd, SUM(CASE WHEN side='BUY' THEN shares ELSE 0 END) AS buy_sh, "
-                  "SUM(CASE WHEN side<>'BUY' THEN usd ELSE 0 END) AS out_usd, SUM(CASE WHEN side<>'BUY' THEN shares ELSE 0 END) AS out_sh "
-                  "FROM copy_trades WHERE mode=? AND " + DONE + " GROUP BY token_id, wallet", (m,))
+    # Считаем в момент сделки: будущая покупка не получает часть прошлой продажи.
     prices = {r["token_id"]: r for r in db.all("SELECT token_id, price FROM copy_prices")}
-    tokens: dict[str, dict[str, Any]] = {}
-    for r in rows:
-        t = tokens.setdefault(r["token_id"], {"buy_sh": 0.0, "out_usd": 0.0, "out_sh": 0.0, "ts": 0, "rows": []})
-        t["buy_sh"] += r["buy_sh"]
-        t["out_usd"] += r["out_usd"]
-        t["out_sh"] += r["out_sh"]
-        t["ts"] = max(t["ts"], r["ts"])
-        t["rows"].append(r)
+    tokens = {}
+    for r in db.all("SELECT * FROM copy_trades WHERE mode=? AND " + DONE + " ORDER BY id", (m,)):
+        wallet = r["wallet"].lower()
+        pieces = tokens.setdefault(r["token_id"], {})
+        if r["side"] == "BUY":
+            piece = pieces.setdefault(wallet, dict(wallet=wallet, title=r["title"], outcome=r["outcome"],
+                event_slug=r["event_slug"], qty=0., cost=0., buy_usd=0., proceeds=0., realized=0.))
+            piece["qty"] += r["shares"]
+            piece["cost"] += r["usd"]
+            piece["buy_usd"] += r["usd"]
+            piece["ts"] = r["ts"]
+            continue
+        total = sum(x["qty"] for x in pieces.values())
+        if total <= 0 or r["shares"] <= 0:
+            continue
+        # Обычная продажа относится к конкретному киту, общая — ко всем текущим долям.
+        own = pieces.get(wallet, {}).get("qty", 0.)
+        direct = not _own(r["whale_uid"]) and own >= r["shares"] - 1e-7
+        for w, piece in pieces.items():
+            if not piece["qty"] or (direct and w != wallet):
+                continue
+            fraction = 1. if direct else piece["qty"]/total
+            sold = min(piece["qty"], r["shares"]*fraction)
+            removed = piece["cost"]*sold/piece["qty"]
+            piece["qty"] -= sold
+            piece["cost"] -= removed
+            piece["proceeds"] += r["usd"]*fraction
+            piece["realized"] += r["usd"]*fraction - removed
+            piece["ts"] = r["ts"]
     out: dict[str, dict[str, Any]] = {}
 
     def blank() -> dict[str, Any]:
         return {"bets": 0, "open": 0, "closed": 0, "wins": 0, "bought": 0.0, "proceeds": 0.0, "value": 0.0, "realized": 0.0,
                 "unrealized": 0.0, "buys": 0, "sells": 0, "skipped": 0, "failed": 0, "since": None, "positions": []}
 
-    for tok, t in tokens.items():
-        left = max(0.0, t["buy_sh"] - t["out_sh"])
-        for r in t["rows"]:
-            if r["buy_sh"] <= 0:
-                continue   # this wallet only sold: the bet belongs to the wallet whose buy was copied
-            f = r["buy_sh"] / t["buy_sh"]
-            avg = r["buy_usd"] / r["buy_sh"]
+    for tok, pieces in tokens.items():
+        for r in pieces.values():
+            mine = r["qty"]
+            avg = r["cost"]/mine if mine else 0.
             p = prices.get(tok)
             px = float(p["price"]) if p and p["price"] is not None else avg
-            mine = f * left
-            realized = f * t["out_usd"] - avg * f * min(t["out_sh"], t["buy_sh"])
+            realized = r["realized"]
             unrealized = mine * (px - avg)
-            is_open = left > 0.01
+            is_open = mine > 0.01
             w = out.setdefault(r["wallet"].lower(), blank())
             w["bets"] += 1
             w["open" if is_open else "closed"] += 1
             w["wins"] += int(not is_open and realized > 0.005)
             w["bought"] += r["buy_usd"]
-            w["proceeds"] += f * t["out_usd"]
+            w["proceeds"] += r["proceeds"]
             w["value"] += mine * px if is_open else 0.0
             w["realized"] += realized
             w["unrealized"] += unrealized if is_open else 0.0
             w["positions"].append({"title": r["title"], "outcome": r["outcome"], "cost": round(r["buy_usd"], 2), "open": is_open,
-                                   "pnl": round(realized + (unrealized if is_open else 0.0), 2), "ts": t["ts"],
+                                   "pnl": round(realized + (unrealized if is_open else 0.0), 2), "ts": r["ts"],
                                    "url": f"https://polymarket.com/event/{r['event_slug']}" if r["event_slug"] else ""})
     for r in db.all("SELECT wallet, status, side, COUNT(*) AS n, MIN(ts) AS first FROM copy_trades WHERE mode=? AND side<>'REDEEM' "
                     "AND whale_uid NOT LIKE 'manual:%' GROUP BY wallet, status, side", (m,)):
@@ -912,7 +1031,7 @@ async def manual_sell(token_id: str, seen_price: float | None = None) -> dict[st
 
 
 async def _manual_sell(token_id: str, seen_price: float | None) -> dict[str, Any]:
-    m = mode()
+    m, revision = mode(), config.epochs[bot()]
     pos = db.one("SELECT MAX(condition_id) AS condition_id, MAX(title) AS title, MAX(outcome) AS outcome, MAX(slug) AS slug, "
                  "MAX(event_slug) AS event_slug, MAX(wallet) AS wallet, "
                  "SUM(CASE WHEN side='BUY' THEN usd ELSE 0 END) AS buy_usd, SUM(CASE WHEN side='BUY' THEN shares ELSE 0 END) AS buy_sh "
@@ -924,7 +1043,8 @@ async def _manual_sell(token_id: str, seen_price: float | None) -> dict[str, Any
     except Exception:
         pass
     p = db.one("SELECT price, closed FROM copy_prices WHERE token_id=?", (token_id,))
-    avg = pos["buy_usd"] / pos["buy_sh"] if pos["buy_sh"] else 0.0
+    q, cost, _ = basis(m, token_id)[token_id]
+    avg = cost / q if q else 0.
     px = float(p["price"]) if p and p["price"] is not None else avg
     if p and p["closed"]:
         raise ValueError("this market has already ended: it is paid out by itself")
@@ -941,16 +1061,23 @@ async def _manual_sell(token_id: str, seen_price: float | None) -> dict[str, Any
             qty = min(qty, real)
     if qty <= 0.01:
         raise LookupError("CopyBot no longer holds these shares" if not is_live(m) else "your Polymarket account no longer holds these shares")
+    if revision != config.epochs[bot()]:
+        raise ValueError("Settings changed. Review the position again")
     cond = str(pos["condition_id"]).lower()
     # Block first: even if the order fails, the wish "not this one any more" stands.
     db.run("INSERT OR REPLACE INTO copy_blocks(bot,token_id,condition_id,title,outcome,ts) VALUES(?,?,?,?,?,?)",
            (bot(), token_id, cond, pos["title"], pos["outcome"], db.now()))
-    t = {"wallet": pos["wallet"], "uid": f"manual:{token_id}:{db.now()}", "side": "SELL", "token_id": token_id,
+    t = {"_mode": m, "wallet": pos["wallet"], "uid": f"manual:{token_id}:{db.now()}", "side": "SELL", "token_id": token_id,
          "condition_id": pos["condition_id"], "outcome": pos["outcome"], "title": pos["title"], "slug": pos["slug"] or "",
          "event_slug": pos["event_slug"] or "", "usd": 0.0, "price": px, "ts": db.now()}
-    result = await tr.sell(token_id, qty, floor, px)
+    guard=Guarded(tr,revision)
+    guard.manual=True
+    try:
+        result = await guard._send(tr.sell, (token_id, qty, floor, px))
+    except ReviewDecision as exc:
+        raise ValueError("Settings changed before sale") from exc
     if not result.get("ok"):
-        row = _record(t, "failed", "sold by you: " + (result.get("error") or "order refused"))
+        row = _record(t, "failed", "sold by you: " + (result.get("error") or "order refused"), result)
     else:
         got, cost = float(result.get("usd") or 0), float(result.get("shares") or 0) * avg
         if is_live(m) and live_cash() is not None:
@@ -974,6 +1101,9 @@ async def _manual_sell(token_id: str, seen_price: float | None) -> dict[str, Any
 def reset_dry() -> int:
     """Start the dry run over: forget its simulated trades and its chart. Live trades are never touched."""
     dry = book("dry")
+    for key in list(_pending):
+        if key[0] == dry:
+            del _pending[key]
     n = db.one("SELECT COUNT(*) AS n FROM copy_trades WHERE mode=?", (dry,))["n"]
     db.run("DELETE FROM copy_trades WHERE mode=?", (dry,))
     db.run("DELETE FROM copy_equity WHERE mode=?", (dry,))
@@ -996,13 +1126,20 @@ async def market_end(condition_id: str) -> int | None:
 
 def _record(t: dict[str, Any], status: str, reason: str = "", fill: dict[str, Any] | None = None) -> dict[str, Any]:
     fill = fill or {}
-    row = {"ts": db.now(), "mode": mode(), "wallet": t["wallet"], "whale_uid": t["uid"], "side": t["side"],
+    row = {"ts": db.now(), "mode": t.get("_mode", mode()), "wallet": t["wallet"], "whale_uid": t["uid"], "side": t["side"],
            "token_id": t["token_id"], "condition_id": t["condition_id"], "outcome": t["outcome"], "title": t["title"],
            "slug": t.get("slug", ""), "event_slug": t.get("event_slug", ""), "whale_usd": round(t["usd"], 2),
-           "whale_price": t["price"], "whale_ts": t["ts"], "usd": round(float(fill.get("usd") or 0), 2),
+           "whale_price": t["price"], "whale_ts": t["ts"], "usd": round(float(fill.get("usd") or 0), 6),
            "shares": float(fill.get("shares") or 0), "price": fill.get("price"), "status": status,
            "reason": reason[:300], "order_id": fill.get("order_id") or ""}
-    db.run(f"INSERT INTO copy_trades({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
+    row_id=db.run(f"INSERT INTO copy_trades({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
+    if fill.get("uncertain"):
+        pending=reviews()
+        tok=row["token_id"]
+        if tok in pending:
+            pending[tok]["row_id"]=row_id
+            pending[tok]["title"]=row["title"]
+            db.kv_set(K("copy_review"),pending)
     return row
 
 
@@ -1055,12 +1192,13 @@ async def go_live() -> dict[str, Any]:
     """
     if not str(cfg("polymarket_private_key")).strip():
         raise RuntimeError(f"{label()} has no Polymarket private key: add it in Settings > {label()} first")
-    before = cfg("copy_mode")
-    config.set_many({ckey("copy_mode"): "live"})
+    revision = config.epochs[bot()]
     usd = await read_live_cash(fresh=True)
     if usd is None:
-        config.set_many({ckey("copy_mode"): before})
         raise RuntimeError("could not read the Polymarket balance: check the key with Test connection, the bot stays in dry run")
+    if revision != config.epochs[bot()]:
+        raise RuntimeError("Settings changed during balance check")
+    config.set_many({ckey("copy_mode"): "live"})
     db.kv_set(K("copy_live_since"), db.now())
     db.kv_set(K("copy_fail_streak"), 0)
     snapshot(force=True)
@@ -1139,8 +1277,10 @@ async def whale_stake(t: dict[str, Any], l: dict[str, Any]) -> float:
         last = db.one("SELECT MAX(id) AS id FROM copy_trades WHERE token_id=? AND mode=? AND " + DONE, (tok, m))
         since, oldest = (last["id"] or 0) + 1, t["ts"] - SEEN_BACK
     seen = this
-    for r in db.all("SELECT side, whale_usd, whale_uid FROM copy_trades WHERE token_id=? AND mode=? AND wallet=? AND id>=? AND whale_ts>=?",
+    for r in db.all("SELECT side, whale_usd, whale_uid, reason FROM copy_trades WHERE token_id=? AND mode=? AND wallet=? AND id>=? AND whale_ts>=?",
                     (tok, m, wallet, since, oldest)):
+        if (r["reason"] or "").startswith("too late"):
+            continue
         if not _own(r["whale_uid"]) and not str(r["whale_uid"]).endswith(":cover"):
             seen += (r["whale_usd"] or 0.0) * (1 if r["side"] == "BUY" else -1)
     seen = max(this, seen)
@@ -1209,6 +1349,7 @@ def _now_price(token_id: str) -> float | None:
 async def handle(t: dict[str, Any], tr: Trader, whale_name: str, sell_only: bool = False) -> dict[str, Any]:
     """Decide on one new whale trade and act. Returns the row written to copy_trades."""
     async with _busy():
+        if isinstance(tr,Guarded):tr.check()
         return await _handle(t, tr, whale_name, sell_only)
 
 
@@ -1216,6 +1357,8 @@ QUEUE_GRACE = 60        # a trade seen in time is still copied if its turn came 
 
 
 async def _handle(t: dict[str, Any], tr: Trader, whale_name: str, sell_only: bool) -> dict[str, Any]:
+    m = mode()
+    t = dict(t, _mode=m)
     age, limit = db.now() - t["ts"], int(cfg("copy_max_age_s"))
     # Late or not is decided at the moment the bot saw the trade: waiting its turn behind other trades of the
     # same look must not turn a trade seen in time into a late one.
@@ -1224,11 +1367,15 @@ async def _handle(t: dict[str, Any], tr: Trader, whale_name: str, sell_only: boo
         result = await _buy(t, tr, age, late, sell_only)
     else:
         result = await _sell(t, tr, age, late)
+    if result.get("retryable") and t["side"]=="SELL" and isinstance(tr,Guarded) and not tr.manual:
+        raise ConnectionError(result["error"])
     if "skip" in result:
         return _record(result.get("as", t), "skipped", result["skip"])
-    t = result.pop("as", t)   # a buy of the other side is booked as a sale of yours
+    t = dict(result.pop("as", t), _mode=m)   # a buy of the other side is booked as a sale of yours
     if not result.get("ok"):
-        row = _record(t, "failed", result.get("error") or "order refused")
+        row = _record(t, "failed", result.get("error") or "order refused", result)
+        if result.get("uncertain") or result.get("definite") or result.get("blocked") or result.get("retryable"):
+            return row
         if "not_filled" not in row["reason"] and "unmatched" not in row["reason"]:
             if _fails(_fails() + 1) >= FAIL_LIMIT:
                 await _tell(row, t, whale_name)
@@ -1236,11 +1383,14 @@ async def _handle(t: dict[str, Any], tr: Trader, whale_name: str, sell_only: boo
                 raise Stopped(row["reason"])
         return row
     _fails(0)
-    if is_live() and live_cash() is not None:
+    if is_live(m) and live_cash() is not None:
         moved = float(result.get("usd") or 0)
         db.kv_set(K("copy_live_cash"), {"usd": round(live_cash() + (moved if t["side"] == "SELL" else -moved), 2), "ts": db.now()})
-    row = _record(t, "dry" if not is_live() else "filled", result.get("reason", ""), result)
-    snapshot(force=True)
+    row = _record(t, "dry" if not is_live(m) else "filled", result.get("reason", ""), result)
+    if result.get("residual"):
+        last = db.one("SELECT MAX(id) AS id FROM copy_trades")["id"]
+        _pending[m, t["token_id"], t["wallet"]] = (t, last, db.now()+60, getattr(tr, "revision", config.epochs[bot()]), result["residual"])
+    snapshot(m, force=True)
     return row
 
 
@@ -1306,7 +1456,7 @@ async def _buy(t: dict[str, Any], tr: Trader, age: int, late: bool, sell_only: b
         pass
     if is_blocked(t["token_id"], t["condition_id"]):
         return {"skip": "you sold this by hand, so CopyBot does not buy it again"}
-    if t["price"] > float(cfg("copy_max_price")):
+    if max(ref, t["price"]) > float(cfg("copy_max_price")):
         return {"skip": f"price {t['price'] * 100:.0f}¢ is above the {float(cfg('copy_max_price')) * 100:.0f}¢ cap"}
     max_days = int(cfg("copy_max_days"))
     if max_days > 0:
@@ -1327,6 +1477,10 @@ async def _buy(t: dict[str, Any], tr: Trader, age: int, late: bool, sell_only: b
         if whole < least:
             return {"skip": f"the whale has {brief.money(whole)} in this outcome, under the minimum to copy"}
         base, bonus, buys = size_usd(whole), 0, 0
+        if cfg("copy_accumulate"):
+            base = math.floor(whole * float(cfg("copy_pct")) / 100 + 1e-8)
+            if not base:
+                return {"skip": "waiting for accumulated stake to reach $1"}
         if cfg("copy_ingame_bonus"):
             buys = await ingame_buys(t)
             bonus = sum(1 for n in BONUS_AFTER if buys > n)
@@ -1339,19 +1493,36 @@ async def _buy(t: dict[str, Any], tr: Trader, age: int, late: bool, sell_only: b
             return {"skip": f"nothing to add: {note} and you have {brief.money(have)} in it"}
         if have >= 0.01:
             note += f", you had {brief.money(have)}"
+    # Лимит относится к исходу целиком, включая покупки по другим кошелькам.
+    holdings = basis(mode())
+    available = cap - holdings.get(t["token_id"], (0., 0., 0.))[1]
+    event_cap = float(cfg("copy_event_cap"))
+    if event_cap:
+        if not t.get("event_slug"):
+            return {"skip": "event cap: missing event id"}
+        tokens = db.all("SELECT DISTINCT token_id FROM copy_trades WHERE mode=? AND event_slug=?", (mode(), t["event_slug"]))
+        available = min(available, event_cap - sum(holdings.get(x["token_id"], (0, 0))[1] for x in tokens))
+    if available < 1 - 1e-8:
+        return {"skip": "outcome or event cap reached"}
+    usd = min(usd, math.floor(available + 1e-8))
     left = float(cfg("copy_daily_usd")) - spent_today()
     if left < MIN_ORDER_USD:
         return {"skip": "daily limit reached"}
     usd = math.floor(min(usd, left))
     cash = portfolio()["cash"]   # dry run: the pretend balance; live: Polymarket cash as last read (None = unknown)
+    if cash is None and isinstance(getattr(tr, "inner", tr), LiveTrader):
+        return {"skip": "unknown live balance: check connection"}
     if cash is not None and cash < usd:
         if cash < MIN_ORDER_USD:
             return {"skip": f"not enough {'dry-run ' if not is_live() else ''}balance: {brief.money(cash)} left"}
         usd = math.floor(cash)
-    result = await tr.buy(t["token_id"], usd, min(0.99, t["price"] + slip), ref)
+    bound = min(float(cfg("copy_max_price")), t["price"] + slip, 0.99)
+    if bound < 0.01:
+        return {"skip": "limit below supported cent precision"}
+    result = await tr.buy(t["token_id"], usd, bound, ref)
     note = "; ".join(x for x in (note, late_note) if x)
-    if note and result.get("ok") and not result.get("reason"):
-        result["reason"] = note
+    if note and result.get("ok"):
+        result["reason"] = "; ".join(filter(None, (note, result.get("reason"))))
     return result
 
 
@@ -1432,11 +1603,65 @@ async def _sell(t: dict[str, Any], tr: Trader, age: int, late: bool) -> dict[str
             qty = mine  # too small to split: follow the whale's direction with all of it
         else:
             return {"skip": f"whale sold {frac:.0%}; your share of that is under $1, so it goes with the whale's next sale"}
-    result = await tr.sell(t["token_id"], qty, max(0.01, min(t["price"], ref) - slip), ref)
+    floor = max(0.01, min(t["price"], ref) - slip)
+    result = await tr.sell(t["token_id"], qty, floor, ref)
     if result.get("ok"):
+        paper_note = result.get("reason")
         result["reason"] = f"whale sold {frac:.0%} of their position" + (
             f"; seen {age // 60} min late, sold at the current price" if late else "")
+        if paper_note:
+            result["reason"] += "; " + paper_note
+        remaining = qty - float(result["shares"])
+        if remaining >= 0.01:
+            result["reason"] += f"; partial FAK: {remaining:.2f} shares unfilled"
+            if left_after is not None:
+                result["residual"] = (remaining, floor, ref, left_after)
     return result
+
+
+# Повторяем один раз только подтверждённый остаток. После смены настроек,
+# нового движения, перезапуска или таймаута старое намерение не исполняем.
+_pending = {}
+
+
+async def retry_partial(tr, m, revision, wallets, keys):
+    for key, job in list(_pending.items()):
+        if key[0] != m or key not in keys:
+            continue
+        t, last_id, expires, rev, (qty, floor, ref, expected) = job
+        tok, wallet = t["token_id"], t["wallet"]
+        _pending.pop(key, None)
+        if revision != rev or wallet not in wallets or db.now() > expires or not cfg("copy_sells"):
+            continue
+        async with _busy():
+            try:
+                pos, complete = await open_positions(wallet, t["condition_id"], check=True)
+                if not complete or abs(pos.get(tok, (0., None))[0] - expected) > 0.01:
+                    continue
+                real = await tr.shares(tok) if is_live(m) else None
+            except Exception:
+                _log("Partial sale: could not verify balances, review position", "warn")
+                continue
+            latest = db.one("SELECT MAX(id) AS id FROM copy_trades WHERE mode=? AND token_id=?", (m, tok))
+            if latest["id"] != last_id or db.now() > expires:
+                continue
+            current = lot(tok, m)
+            if is_live(m) and (real is None or abs(real-current["held"]) > 0.01):
+                _log("Partial sale: account balance differs, review position", "warn")
+                continue
+            qty = math.floor(100 * min(qty, _mine(current, wallet)) + 1e-6)/100
+            if qty < 0.01 or qty * ref < MIN_ORDER_USD:
+                continue
+            result = await tr.sell(tok, qty, floor, ref)
+            sale = dict(t, uid=f"residual:{last_id}", usd=0., ts=db.now())
+            status = ("filled" if is_live(m) else "dry") if result.get("ok") else "failed"
+            reason = result.get("error") or f"FAK retry: sold {result['shares']:.2f} of {qty:.2f}"
+            row = _record(sale, status, reason, result)
+            if result.get("ok") and is_live(m) and live_cash() is not None:
+                db.kv_set(K("copy_live_cash"), {"usd": round(live_cash()+result["usd"], 2), "ts": db.now()})
+            snapshot(m, force=True)
+            _later(_tell(row, sale, wallet[:10]))
+
 
 
 # --- following a whale out when no sale was seen ------------------------------------------------
@@ -1499,6 +1724,7 @@ async def follow_exits(force: bool = False) -> list[dict[str, Any]]:
     if not force and db.now() - int(db.kv_get(K("copy_exit_ts"), 0)) < EXIT_EVERY:
         return []
     db.kv_set(K("copy_exit_ts"), db.now())
+    revision = config.epochs[bot()]
     m, out, tr, asked = mode(), [], None, 0
     for x in portfolio(m)["held"]:
         tok, key = x["token_id"], K(f"copy_exit:{x['token_id']}")
@@ -1525,7 +1751,9 @@ async def follow_exits(force: bool = False) -> list[dict[str, Any]]:
             continue
         tr = tr or await trader()
         async with _busy():
-            sold = await _exit(x, tr, m, row, seen, tries)
+            if revision != config.epochs[bot()] or not cfg("copy_enabled"):
+                return out
+            sold = await _exit(x, Guarded(tr, revision), m, row, seen, tries)
         if sold is None:
             continue
         out.append(sold)
@@ -1552,7 +1780,7 @@ async def _exit(x: dict[str, Any], tr: Trader, m: str, row: Any, seen: dict[str,
     if qty <= 0.01:
         return None
     px = x["price"]
-    t = {"wallet": x["whales"][0]["wallet"], "uid": f"exit:{tok}:{db.now()}", "side": "SELL", "token_id": tok, "condition_id": row["cond"],
+    t = {"_mode": m, "wallet": x["whales"][0]["wallet"], "uid": f"exit:{tok}:{db.now()}", "side": "SELL", "token_id": tok, "condition_id": row["cond"],
          "outcome": x["outcome"], "title": x["title"], "slug": "", "event_slug": x["url"].rsplit("/", 1)[-1] if x["url"] else "",
          "usd": 0.0, "price": px, "ts": db.now()}
     who = ", ".join(w["name"] for w in x["whales"])
@@ -1565,8 +1793,9 @@ async def _exit(x: dict[str, Any], tr: Trader, m: str, row: Any, seen: dict[str,
         db.kv_set(key, {})
         snapshot(force=True)
     else:
-        sold = _record(t, "failed", f"{who} no longer holds this; selling yours failed: " + (result.get("error") or "order refused"))
+        sold = _record(t, "failed", f"{who} no longer holds this; selling yours failed: " + (result.get("error") or "order refused"), result)
         db.kv_set(key, {"ts": seen["ts"], "tries": tries + 1})
+
     return sold
 
 
@@ -1585,6 +1814,144 @@ UPKEEP_WAIT = 240       # prices, exits and the balance of one CopyBot may take 
 _upkeeps: dict[int, asyncio.Task[Any]] = {}
 
 
+class ReviewDecision(Exception):
+    """Лимит изменился во время ожидания, ордер ещё не отправлен."""
+
+
+def reviews():
+    return db.kv_get(K("copy_review"), {})
+
+
+def hold_review(tok, side, result, requested):
+    pending = reviews()
+    pending[tok] = dict(
+        side=side,
+        requested=requested,
+        ts=db.now(),
+        ref=secrets.token_hex(12),
+        order_id=result.get("order_id", ""),
+        reason=result.get("error", "")[:250],
+    )
+    db.kv_set(K("copy_review"), pending)
+    _log(f"{side} {tok}: unconfirmed; new entries paused. Check account.", "error")
+
+
+def reconcile(tok, ref, filled, shares=0.0, usd=0.0):
+    """Только после сверки пользователем. Изменяем журнал, не создаём заявку."""
+    pending = reviews()
+    job = pending.get(tok)
+    if not job or job["ref"] != ref or not job.get("row_id"):
+        raise ValueError("Review has changed, reload the dashboard")
+    if not isinstance(filled, bool):
+        raise ValueError("Confirm order state")
+    mode_id = book("live")
+    if filled:
+        if not (0 < shares < 1e12 and 0 < usd <= shares * 1.10):
+            raise ValueError("Check shares and amount")
+        if job["side"] == "SELL" and shares > min(job["requested"], held_shares(tok, mode_id)) + 0.0001:
+            raise ValueError("Sale exceeds requested or recorded shares")
+        if job["side"] == "BUY" and usd > job["requested"] * 1.1 + 0.01:
+            raise ValueError("Purchase exceeds request")
+    elif shares or usd:
+        raise ValueError("Nonzero amount")
+    db.run("SAVEPOINT review_fill")
+    try:
+        cur = db.conn().execute(
+            """UPDATE copy_trades SET status=?,shares=?,usd=?,price=?,reason=?
+            WHERE id=? AND mode=? AND token_id=? AND side=? AND status='failed'""",
+            (
+                "filled" if filled else "failed",
+                shares,
+                usd,
+                usd / shares if filled else None,
+                "Manually verified: " + ("filled" if filled else "not executed") + " · " + job["reason"],
+                job["row_id"],
+                mode_id,
+                tok,
+                job["side"],
+            ),
+        )
+        if cur.rowcount != 1:
+            raise ValueError("Ledger mismatch")
+        del pending[tok]
+        db.kv_set(K("copy_review"), pending)
+        db.kv_set(K("copy_live_cash"), {})
+        db.run("RELEASE review_fill")
+    except Exception:
+        db.run("ROLLBACK TO review_fill")
+        db.run("RELEASE review_fill")
+        raise
+
+
+class Guarded:
+    """Последняя проверка перед вызовом клиента. Уже отправленную заявку отменить нельзя."""
+
+    def __init__(self, inner, revision):
+        self.inner, self.revision = inner, revision
+        self.decision = config.decisions[bot()]
+        self.live = is_live() or isinstance(inner, LiveTrader)
+        self.uids = []
+        self.manual = False
+
+    def check(self):
+        if (
+            self.revision != config.epochs[bot()]
+            or (not self.manual and not cfg("copy_enabled"))
+            or bot() not in bots()
+        ):
+            raise Stopped("CopyBot stopped or settings changed")
+        if self.decision != config.decisions[bot()]:
+            raise ReviewDecision()
+
+    async def buy(self, *args):
+        self.check()
+        return await self._send(self.inner.buy, args)
+
+    async def sell(self, *args):
+        self.check()
+        return await self._send(self.inner.sell, args)
+
+    async def _send(self, call, args):
+        side = "BUY" if call == self.inner.buy else "SELL"
+        tok = args[0]
+        pending = reviews() if self.live else {}
+        if pending and (side == "BUY" or tok in pending):
+            return {"ok": False, "blocked": True, "error": "Check unconfirmed order in CopyBot before continuing"}
+        if self.live and db.now() < db.kv_get(K("copy_backoff"), 0):
+            return {"ok": False, "retryable": True, "error": "Rate limit cooldown"}
+
+        def before_post():
+            if not self.manual:
+                self.check()
+            elif self.revision != config.epochs[bot()] or self.decision != config.decisions[bot()]:
+                raise ReviewDecision()
+            # Метка относится только к конкретной попытке, не ко всей очереди.
+            for uid in self.uids:
+                db.mark_seen(_seen(), uid)
+
+        try:
+            if isinstance(self.inner, LiveTrader):
+                self.inner.before_post = before_post
+            else:
+                before_post()
+            result = await call(*args)
+        except (Stopped, ReviewDecision):
+            raise
+        except Exception as exc:
+            if not isinstance(self.inner, LiveTrader):
+                raise
+            result = order_error(exc, False)
+        finally:
+            if isinstance(self.inner, LiveTrader):
+                self.inner.before_post = None
+        if result.get("uncertain") and self.live:
+            hold_review(tok, side, result, args[1])
+        return result
+
+    async def shares(self, token_id):
+        return await self.inner.shares(token_id)
+
+
 async def run_once() -> str | None:
     """One look for every CopyBot that is switched on. One bot failing does not stop the others.
 
@@ -1595,6 +1962,7 @@ async def run_once() -> str | None:
     on = [n for n in bots() if config.get(numbered("copy_enabled", n))]
     if not on:
         return "every CopyBot is off"
+    revisions = dict(config.epochs)
     began = time.monotonic()
     plans: dict[int, tuple[list[tuple[str, str]], list[tuple[str, str]]]] = {}
     for n in on:
@@ -1606,6 +1974,8 @@ async def run_once() -> str | None:
             follow, gone = plans[n]
             if not follow and not gone:
                 return f"waiting: add a wallet to copy in Settings > {label()}"
+            if revisions[n] != config.epochs[n]:
+                return "settings changed before feed processing"
             return await _copy(follow, gone)
 
     _feed, _pos = {}, {}
@@ -1646,6 +2016,8 @@ def _start_upkeep(on: list[int]) -> None:
 
 
 async def _copy(follow: list[tuple[str, str]], gone: list[tuple[str, str]]) -> str:
+    revision, ledger = config.epochs[bot()], mode()
+    old_pending = dict(_pending)
     tr: Trader | None = None
     done, down = 0, []
     max_age = int(cfg("copy_max_age_s"))
@@ -1657,7 +2029,7 @@ async def _copy(follow: list[tuple[str, str]], gone: list[tuple[str, str]]) -> s
             trades = await whale_trades(wallet)
         except net.Blocked:
             raise
-        except Exception as e:   # one wallet's feed failing must not stop the others
+        except Exception as e:  # one wallet's feed failing must not stop the others
             down.append(f"{name}: {type(e).__name__}: {e}"[:200])
             continue
         seen_ts, prev_look = db.now(), _looked.get((bot(), wallet))
@@ -1676,26 +2048,28 @@ async def _copy(follow: list[tuple[str, str]], gone: list[tuple[str, str]]) -> s
                 continue
             old = db.now() - t["ts"] > max_age
             if t["side"] == "BUY":
-                db.mark_seen(_seen(), t["uid"])   # a buy is tried once and never again, whatever happens next
                 if cfg("copy_sells") and other_side(t):
-                    fresh.append(t)   # buying the other side of what you hold is the whale getting out, however late
+                    fresh.append(t)  # buying the other side of what you hold is the whale getting out, however late
                 elif sell_only:
+                    db.mark_seen(_seen(), t["uid"])
                     continue
                 elif old:
                     late += 1  # made while copying was off or the feed lagged: never chase it
                     if db.now() - t["ts"] <= LATE_SHOWN:
-                        fresh.append(t)   # not bought, but written down as skipped so the list says why
+                        fresh.append(t)  # not bought, but written down as skipped so the list says why
+                    else:
+                        db.mark_seen(_seen(), t["uid"])
                 else:
                     fresh.append(t)
             elif cfg("copy_sells") and held_shares(t["token_id"]) > 0.01:
-                fresh.append(t)   # a sell of what you hold is followed however late, and until it has been dealt with
+                fresh.append(t)  # a sell of what you hold is followed however late, and until it has been dealt with
             elif old:
                 db.mark_seen(_seen(), t["uid"])
             else:
-                fresh.append(t)   # nothing to sell: written down as skipped, so the list says why
+                fresh.append(t)  # nothing to sell: written down as skipped, so the list says why
         if late:
             _log(f"{name}: {late} trade(s) older than {max_age} s not copied", "warn")
-        todo = merge(fresh)
+        todo = merge(fresh, int(cfg("copy_group_s")), seen_ts - max_age)
         for t in todo:
             t["seen_ts"], t["prev_look"] = seen_ts, prev_look
         if todo:
@@ -1704,7 +2078,7 @@ async def _copy(follow: list[tuple[str, str]], gone: list[tuple[str, str]]) -> s
     for _, _, todo in work:
         for t in todo:
             _ask_ahead(t["wallet"], str(t["condition_id"]))
-    if conds:   # game start times, for the "mid-game" mark and the end-date limit (one request, remembered)
+    if conds:  # game start times, for the "mid-game" mark and the end-date limit (one request, remembered)
         try:
             await asyncio.wait_for(whales._lookup_times(conds), 8)
         except Exception:
@@ -1713,11 +2087,37 @@ async def _copy(follow: list[tuple[str, str]], gone: list[tuple[str, str]]) -> s
         for t in todo:
             uids = t.get("uids") or [t["uid"]]
             try:
+                if revision != config.epochs[bot()] or not cfg("copy_enabled"):
+                    raise Stopped("Stopped or mode/account changed; queued order not submitted")
                 if tr is None:
-                    tr = await trader()
-                row = await handle(t, tr, name, sell_only)
-            except Stopped:
-                raise
+                    tr = Guarded(await trader(), revision)
+                tr.uids = uids if t["side"] == "BUY" else []
+                for attempt in range(2):
+                    tr.decision = config.decisions[bot()]
+                    try:
+                        tr.check()
+                        row = await handle(t, tr, name, sell_only)
+                        break
+                    except ReviewDecision:
+                        if attempt:
+                            row = _record(dict(t, _mode=ledger), "skipped", "Limits changed twice during evaluation")
+            except Stopped as exc:
+                # При аварийной остановке текущий отказ уже записан. Остальные видны в истории.
+                failed = db.one(
+                    "SELECT 1 FROM copy_trades WHERE mode=? AND whale_uid=? AND status='failed'", (ledger, t["uid"])
+                )
+                if failed:
+                    for uid in uids:
+                        db.mark_seen(_seen(), uid)
+                    for _, _, items in work:
+                        for waiting in items:
+                            ids = waiting.get("uids") or [waiting["uid"]]
+                            if not any(db.is_seen(_seen(), u) for u in ids):
+                                _record(dict(waiting, _mode=ledger), "skipped", "Queue stopped after failures")
+                                for u in ids:
+                                    db.mark_seen(_seen(), u)
+                    raise
+                row = _record(dict(t, _mode=ledger), "skipped", str(exc))
             except Exception as e:
                 why = f"{type(e).__name__}: {e}"[:200]
                 rk = f"{bot()}:{uids[0]}"
@@ -1725,23 +2125,36 @@ async def _copy(follow: list[tuple[str, str]], gone: list[tuple[str, str]]) -> s
                 if t["side"] == "SELL" and tries < 5 and not all(db.is_seen(_seen(), u) for u in uids):
                     _log(f"SELL {t['title'][:60]} could not be handled ({why}): trying again at the next look", "warn")
                     continue
-                row = _record(t, "failed", why)
+                row = _record(dict(t, _mode=ledger), "failed", why)
             for u in uids:
                 db.mark_seen(_seen(), u)
             _retries.pop(f"{bot()}:{uids[0]}", None)
             done += 1
             if row["status"] != "skipped" or cfg("copy_tell_skips"):
-                _later(_tell(row, t, name))   # Telegram takes a second a message: the next trade does not wait for it
-            what = ", ".join(x for x in (brief.money(row["usd"]) if row["status"] in ("filled", "dry") else "", row["reason"]) if x)
-            _log(f"{row['status']}: {row['side']} {row['title'][:60]} ({what})",
-                   "error" if row["status"] == "failed" else "info")
+                _later(_tell(row, t, name))  # Telegram takes a second a message: the next trade does not wait for it
+            what = ", ".join(
+                x for x in (brief.money(row["usd"]) if row["status"] in ("filled", "dry") else "", row["reason"]) if x
+            )
+            _log(
+                f"{row['status']}: {row['side']} {row['title'][:60]} ({what})",
+                "error" if row["status"] == "failed" else "info",
+            )
+    if any(key[0] == ledger for key in _pending) and config.epochs[bot()] == revision and not down:
+        # В этом же цикле повтор запрещён: бирже нужно время для обновления баланса.
+        pending_at_start = [k for k in old_pending if _pending.get(k) is old_pending[k]]
+        if pending_at_start:
+            tr = tr or Guarded(await trader(), revision)
+            tr.uids = []
+            tr.decision = config.decisions[bot()]
+            await retry_partial(tr, ledger, revision, {w for _, w in follow + gone}, pending_at_start)
     for line in down:
         _log(f"trade feed not read for {line}", "warn")
     if down and len(down) == len(follow) + len(gone):
         raise RuntimeError("Polymarket's trade feed could not be read: " + down[0])
     spent = spent_today()
-    return (f"{kind()} · {len(follow)} wallet(s) · {done} new trade(s) · spent {brief.money(spent)} today"
-            + (f" · {len(down)} wallet feed(s) not read" if down else ""))
+    return f"{kind()} · {len(follow)} wallet(s) · {done} new trade(s) · spent {brief.money(spent)} today" + (
+        f" · {len(down)} wallet feed(s) not read" if down else ""
+    )
 
 
 # --- dashboard --------------------------------------------------------------------------------
@@ -1922,7 +2335,7 @@ def view(limit: int = 50) -> dict[str, Any]:
     p["mode"] = kind
     held = p.pop("held")
     made = by_wallet(m)
-    return {"bot": bot(), "label": label(), "bots": summary(), "own_account": own_account(),
+    return {"review": reviews(), "bot": bot(), "label": label(), "bots": summary(), "own_account": own_account(),
             "enabled": bool(cfg("copy_enabled")), "mode": kind,
             "wallets": [{"name": n, "wallet": w, "stats": made.get(w)} for n, w in follow_list()],
             "key_set": bool(str(cfg("polymarket_private_key")).strip()),

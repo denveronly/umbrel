@@ -1,0 +1,60 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strategy Lab · Insider Desk</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1260px;padding:22px;background:#0d1520;color:#ecf1f6;font:15px/1.5 system-ui}
+header,.bar,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{justify-content:space-between}h1{font-size:30px;letter-spacing:-1px;margin:12px 0}h2{font-size:18px;margin:0 0 14px}
+a,.good,summary{color:#70e4c5}small,p,label{color:#abbace}p{margin:8px 0}.bad{color:#ff957e}
+button,select,input,textarea{color:inherit;border:1px solid #395166;background:#142333;border-radius:8px;padding:10px;font:inherit}button,summary{cursor:pointer}button:hover,.active{background:#70e4c5;color:#0a2531}
+section,details,article{border:1px solid #293848;border-radius:13px;background:#131e2c;padding:18px;margin:14px 0}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(154px,1fr))}article{margin:0}strong{display:block;font-size:24px}
+.scroll{overflow:auto}table{width:100%;white-space:nowrap;text-align:right;border-collapse:collapse;font-variant-numeric:tabular-nums}
+td,th{padding:10px;border-bottom:1px solid #293848}td:first-child,th:first-child{text-align:left}th{color:#9db2ca;font-size:13px}
+input[type=number],textarea{width:100%;display:block;margin:5px 0}input[type=checkbox]{accent-color:#70e4c5}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}#error{position:sticky;top:0;background:#331d20}#error:empty{display:none}
+@media(max-width:600px){body{padding:12px;font-size:14px}section,details,article{padding:12px}.grid{grid-template-columns:1fr 1fr}h1{font-size:24px}}
+</style>
+<header><a href="/">← Insider Desk</a><small>1.18.0　 /　 Только симуляция</small></header>
+<div id="error" class="bad"></div><h1>Strategy Lab</h1>
+<div id="metrics" class="grid"></div><p id="state"></p>
+<details id="prefs"><summary>Источники и лимиты эксперимента</summary>
+<form id="options"><p><label><input type="checkbox" name="enabled"> Включить сбор данных и симуляцию</label>　<label><input type="checkbox" name="auto"> Дополнить список адресами из рейтингов</label></p>
+<label>Публичные адреса через пробел или с новой строки. Адреса CopyBot добавляются автоматически. <textarea name="addresses" rows="3" placeholder="0x…"></textarea></label>
+<div class="grid" id="fields"></div>
+<p>Лимиты действуют на каждую стратегию отдельно. Стартовый виртуальный банк $1 000. Пауза останавливает и обработку выходов. Первый опрос каждого адреса задаёт исходную точку.</p>
+<button class="active">Сохранить настройки</button> <small id="saved"></small></form></details>
+<section><header><h2>Сравнение результатов</h2><select id="days"><option>7</option><option selected>30</option><option>60</option><option>90</option></select> дней</header>
+<nav id="tabs"></nav><div id="table" class="scroll"></div>
+<p>Базовый выход через 15 минут. J и P ждут расчёта, K ждёт продажу источника или расчёт, L выходит через 5 минут. Группы по адресам, категориям и ценам используют правило A. Период задаёт дату входного сигнала. ROI рассчитан по закрытым сделкам. Просадка учитывает зафиксированный результат. PF — сумма прибылей, делённая на сумму убытков. Δ — медиана разницы между ask и ценой кита.</p></section>
+<section><h2>Последние сигналы</h2><div class="scroll" id="signals"></div>
+<p>В колонках времени показаны bid / ask в центах после обнаружения. Прочерк означает отсутствие свежего наблюдения. P — прогноз победы исхода на момент входа.</p></section>
+<details><summary>Windows · CatBoost и Ollama по желанию</summary><p id="model"></p>
+<p>Для связи с ПК используйте отдельный ключ. Он позволяет читать признаки и заголовки, загружать отчёт и модель только в лабораторию. Скопируйте его один раз в настройки Windows. Выпуск заменит предыдущий ключ.</p>
+<div class="bar"><button id="issue">Создать ключ</button><button id="revoke">Отозвать ключ</button><button id="remove">Убрать модель</button><a href="/api/lab/data" download="lab-data.json">Данные JSON</a></div><label>Импорт из Windows · candidate.json <input type="file" id="upload" accept=".json"></label><pre id="secret"></pre>
+<h2>Обзор Ollama</h2><pre id="news"></pre></details>
+<script>
+const el=id=>document.getElementById(id), form=el('options'), num=(x,k=2)=>x==null?'—':Number(x).toFixed(k), cents=x=>x==null?'—':num(100*x,1), short=x=>x.slice(0,8)+'…'+x.slice(36,42)+x.slice(42);
+let d,tab='rules',started=false;
+for(const [key,label] of Object.entries({count:'Адресов · 1–200',stake:'Ставка $ · 1–50',event:'На событие $',wallet:'На адрес $',exposure:'Всего открыто $',dayloss:'Убыток за UTC-сутки $',drawdown:'Стоп по просадке $',slip:'Допуск ¢ · 0–10',maxage:'Возраст, с · 5–180'})){
+const l=document.createElement('label'),i=document.createElement('input');l.textContent=label;i.type='number';i.name=key;i.required=true;l.append(i);el('fields').append(l)}
+async function api(path,body){const r=await fetch('/api/lab'+path,body?{method:'POST',headers:{'X-Desk':'1','Content-Type':'application/json'},body:JSON.stringify(body)}:{});if(!r.ok)throw Error((await r.json()).detail||r.status);return r.json()}
+window.onunhandledrejection=e=>el('error').textContent=e.reason.message;
+function table(id,headers,rows){let t=document.createElement('table');el(id).replaceChildren(t);
+for(const [i,a] of [headers,...rows].entries()){let tr=t.insertRow();a.forEach((x,j)=>{let cell=document.createElement(i?'td':'th');cell.textContent=x??'—';if(i&&id==='table'&&[4,5].includes(j))cell.className=+x>0?'good':+x<0?'bad':'';tr.append(cell)})}
+if(!rows.length)el(id).append('Пока нет данных. Проверьте сбор и источники.')}
+function render(){
+el('tabs').replaceChildren();for(const [k,v] of Object.entries({rules:'Стратегии',whales:'Кошельки',categories:'Специализация',prices:'Цена входа'})){let b=document.createElement('button');b.textContent=v;b.className=tab===k?'active':'';b.onclick=()=>{tab=k;render()};el('tabs').append(b)}
+let rows=d.stats[tab];if(tab==='rules')rows=Object.keys(d.names).map(k=>rows.find(r=>r.k===k)||{k});
+table('table',['Группа','Закрыто','Событий','Открыто','P&L $','ROI %','Просадка $','PF','Победы %','В работе $','Задержка с','Δ ¢'],rows.map(r=>[tab==='rules'?r.k+' · '+d.names[r.k]:tab==='prices'?r.k:short(r.k),r.n||0,r.events||0,r.open||0,num(r.profit),num(r.roi),num(r.dd),num(r.pf),r.win,num(r.tied),r.lag,r.slip]));
+const h=[1,5,15,30,60,300,900];table('signals',['Рынок','Время','Адрес','Кит ¢','Ask ¢','P %',...h.map(x=>x+' с'),'Примечание'],d.rows.map(r=>{let m=JSON.parse(r.marks);return [r.title,new Date(r.ts*1000).toLocaleString(),short(r.w),cents(r.px),cents(r.ask),cents(r.p),...h.map(x=>m[x]?cents(m[x][1])+' / '+cents(m[x][2]):'—'),r.note]}))}
+async function load(){d=await api('?days='+el('days').value);el('error').textContent='';
+if(!started){for(const [k,v] of Object.entries(d.config)){const f=form.elements[k];if(f.type==='checkbox')f.checked=v;else f.value=v}el('prefs').open=!d.config.enabled;started=true}
+el('metrics').replaceChildren();for(const [k,v] of [['Сбор',d.config.enabled?'Включён':'Пауза'],['Адреса',d.health.feeds],['Сигналы',d.counts.total],['Со стаканом',d.counts.quotes],['Для обучения',d.counts.labels]]){let a=document.createElement('article'),s=document.createElement('strong');s.textContent=v;a.append(k,s);el('metrics').append(a)}
+el('state').textContent='WebSocket · '+d.health.ws+'　Ошибки и предупреждения · '+d.health.errors+'　'+d.health.message+'　Цикл · '+(d.health.last?new Date(d.health.last*1000).toLocaleTimeString():'—');
+el('model').textContent=d.model.train?'Обучение / контроль '+d.model.train+' / '+d.model.test+' · Brier модели '+num(d.model.brier,4)+' · рынка '+num(d.model.market,4)+' · среднего '+num(d.model.baseline,4)+' (меньше лучше)':'Модели нет. Правила A–O работают самостоятельно.';
+el('news').textContent=d.news.text?new Date(d.news.ts*1000).toLocaleString()+'\n'+d.news.text:'Пока нет обзора';render()}
+form.onsubmit=async e=>{e.preventDefault();let v={};for(const i of form.elements)if(i.name)v[i.name]=i.type==='checkbox'?i.checked:i.type==='number'?+i.value:i.value.trim();await api('/settings',v);el('saved').textContent='Сохранено';await load()};
+for(const id of ['issue','revoke'])el(id).onclick=async()=>{if(confirm('Заменить или отозвать прежний ключ?'))el('secret').textContent=(await api('/key',{issue:id==='issue'})).key||'Отозван'};
+el('remove').onclick=async()=>{if(confirm('Удалить прогнозную модель?')){await api('/remove',{});await load()}};
+el('upload').onchange=async e=>{const f=e.target.files[0];if(!f)return;if(f.size>1499000)throw Error('Файл слишком большой');const model=JSON.parse(await f.text());if(confirm('Заменить модель в симуляции P?')){await api('/result',{model});await load()}e.target.value=''};
+el('days').onchange=load;load();setInterval(()=>{if(!document.hidden)load()},15000)
+</script></html>

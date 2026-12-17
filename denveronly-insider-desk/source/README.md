@@ -1,3 +1,5 @@
+> **Local build 1.18.0** — See RELEASE_RU.md before deployment. Historical notes below describe older releases.
+
 # Insider Desk
 
 Small desks in one Docker container that read public filings and market
@@ -236,7 +238,7 @@ the whale (that is how quickly trades show up on Polymarket's public feed).
   in the list under the positions undoes that); the other outcome of the same market can still be copied. Selling a winner moves its profit from "open bets" to "closed"; the
   total does not change.
   **↻ Refresh** re-reads the prices at once.
-* **Safety**: off and in dry-run mode by default (dry run simulates fills at the whale's price);
+* **Safety**: off and in dry-run mode by default (dry run estimates fills from public CLOB depth and fees);
   per-bet and daily caps; never buys above 95¢; skips markets that end more than 30 days away; never pays more than the whale's price plus 3¢
   (unfilled remainder is cancelled); trades older than 2 minutes are not chased (unless you tick that they may be while the price holds); a Telegram
   message for every copied or failed trade; **Stop all copying** on the CopyBot tab; it switches

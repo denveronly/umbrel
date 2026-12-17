@@ -18,6 +18,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
 from . import __version__, auth, config, copytrade, db, deep, llm, marks, net, predict, scoring, wallets
+from . import lab
 from .bots import brief, chain, congress, convergence, form4, hyper, results, whales
 
 WEB = os.path.join(os.path.dirname(__file__), "web")
@@ -113,6 +114,13 @@ async def _loop(d: Desk, delay: float) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.connect()
+    lab.init()
+    if os.environ.get("DESK_NO_BOTS") != "1":
+        auth.bootstrap(config.DATA_DIR)
+        # Первый запуск после обновления не возобновляет торговлю сам.
+        if not db.kv_get("copy_v117_paused"):
+            config.set_many({copytrade.numbered("copy_enabled", i): False for i in (1, 2, 3)})
+            db.kv_set("copy_v117_paused", True)
     db.prune()
     auth.prune()
     marks.backfill()
@@ -120,6 +128,7 @@ async def lifespan(app: FastAPI):
     tasks = []
     if os.environ.get("DESK_NO_BOTS") != "1":
         tasks = [asyncio.create_task(_loop(d, 2 + i * 3)) for i, d in enumerate(DESKS)]
+        tasks.extend(asyncio.create_task(worker()) for worker in (lab.scan,lab.track,lab.stream,lab.delayed,lab.settlements))
         db.log("desk", f"Insider Desk {__version__} started")
     yield
     for t in tasks:
@@ -133,6 +142,8 @@ app = FastAPI(title="Insider Desk", version=__version__, lifespan=lifespan, docs
 
 PUBLIC = {"/healthz", "/login", "/api/login"}
 
+
+app.include_router(lab.api)
 
 @app.middleware("http")
 async def guard(request: Request, call_next):
@@ -150,7 +161,8 @@ async def guard(request: Request, call_next):
         if not ok:
             return Response("Sign in", 401, {"WWW-Authenticate": 'Basic realm="Insider Desk"'})
     # The login portal: everything but the login page itself needs a signed-in browser.
-    if auth.enabled() and path not in PUBLIC and not auth.session_ok(request.cookies.get(auth.COOKIE)):
+    worker = (request.method,path) in {("GET","/api/lab/data"),("POST","/api/lab/result")} and lab.authorized(request)
+    if not worker and auth.enabled() and path not in PUBLIC and not auth.session_ok(request.cookies.get(auth.COOKIE)):
         if path.startswith("/api/"):
             return JSONResponse({"detail": "sign in first"}, 401)
         if request.method in ("GET", "HEAD"):
@@ -232,7 +244,13 @@ async def change_account(request: Request, body: dict[str, Any] = Body(...)) -> 
 
 
 @app.get("/")
-async def index() -> FileResponse:
+async def index() -> Response:
+    if config.get("ui") == "midnight":
+        from pathlib import Path
+
+        page = (Path(WEB) / "index.html").read_text(encoding="utf8")
+        theme = (Path(WEB) / "midnight.html").read_text(encoding="utf8")
+        return Response(page.replace("</body>", theme + "</body>"), media_type="text/html")
     page = "classic.html" if config.get("ui") == "classic" else "index.html"
     return FileResponse(os.path.join(WEB, page), media_type="text/html")
 
@@ -422,10 +440,52 @@ async def copy_view(limit: int = 50, bot: int = 1) -> dict[str, Any]:
         return copytrade.view(limit)
 
 
+@app.get("/api/copy/audit.json")
+async def copy_audit(bot: int = 1) -> Response:
+    """Выгрузка по белому списку. Адреса заменяются внутри каждого отчёта."""
+    with _copybot(bot):
+        m = copytrade.mode()
+        rows = db.all("SELECT id,ts,mode,wallet,side,token_id,condition_id,outcome,title,event_slug,"
+                      "whale_usd,whale_price,whale_ts,usd,shares,price,status,whale_uid FROM copy_trades "
+                      "WHERE mode=? ORDER BY id", (m,))
+        aliases, trades = {}, []
+        for row in rows:
+            item = dict(row)
+            w = item.pop("wallet").lower()
+            item["wallet"] = aliases.setdefault(w, f"W{len(aliases)+1}")
+            uid = item.pop("whale_uid") or ""
+            item["source"] = next((k for k in ("manual", "settle", "exit", "residual") if uid.startswith(k+":")), "feed")
+            trades.append(item)
+        prices = db.all("SELECT token_id,price,closed,ts FROM copy_prices WHERE token_id IN "
+                        "(SELECT token_id FROM copy_trades WHERE mode=?)", (m,))
+        equity = db.all("SELECT ts,equity,cash,positions,pnl FROM copy_equity WHERE mode=? ORDER BY id", (m,))
+        return JSONResponse({"version": __version__, "mode": m, "copy_trades": trades,
+                             "copy_prices": [dict(x) for x in prices], "copy_equity": [dict(x) for x in equity]},
+                            headers={"Cache-Control": "no-store", "Content-Disposition":
+                                     f'attachment; filename="copybot-{bot}-{copytrade.kind()}-audit.json"'})
+
+
 @app.get("/api/copy/bots")
 async def copy_bots() -> dict[str, Any]:
     """Every CopyBot in short: name, on or off, dry or live, and the wallets it copies."""
     return {"bots": copytrade.summary(), "max": copytrade.MAX_BOTS}
+
+
+@app.post("/api/copy/reconcile")
+async def reconcile_copy(body: dict = Body(...), bot: int = 1):
+    with _copybot(bot):
+        async with copytrade._busy():
+            try:
+                copytrade.reconcile(
+                    str(body["token"]),
+                    body["ref"],
+                    body["filled"],
+                    float(body.get("shares", 0)),
+                    float(body.get("usd", 0)),
+                )
+            except (KeyError, TypeError, ValueError, OverflowError) as e:
+                raise HTTPException(400, str(e)) from None
+        return {"ok": True}
 
 
 @app.post("/api/copy/stop")

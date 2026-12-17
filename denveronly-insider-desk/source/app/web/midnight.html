@@ -1,0 +1,135 @@
+<style>
+:root{color-scheme:dark;--page:#090e15;--surface-1:#111924;--surface-2:#192432;--surface-3:#213345;--line:#273443;--text-primary:#edf4fa;--text-secondary:#a1b1c4;--text-faint:#8597ad;--accent:#54debf;--accent-track:#164139;--focus:#83ffe2;--good:#49cdab;--good-glow:#5fe4be;--critical:#ff8190;--grid:#213040}
+body:has(#view-midnight:not([hidden])) #setup{display:none}
+body{font-variant-numeric:tabular-nums;height:100dvh;overflow:hidden;background:radial-gradient(ellipse at 80% 0,#0e1e2b,transparent 62%),var(--page)}
+main,.view,.page,.pwrap,.panel,.grid2>*{min-width:0}
+.bar{height:62px;background:transparent;padding:0 24px;gap:12px}
+.brand .logo{background:#143a37;border:1px solid #24685d;border-radius:9px;width:32px;height:32px}
+.brand .logo path{stroke:var(--accent)}.brand .name{font-weight:700;font-size:17px}
+.bar button{border-radius:10px}.bar #open-wallet,.gear{background:var(--surface-2);border-color:var(--line)}
+nav.tabs{gap:5px}nav.tabs a,nav.tabs button{white-space:nowrap;text-decoration:none;font-size:14px}
+nav.tabs button[aria-selected=true]{color:var(--accent);background:#143330}
+nav.tabs a{color:#c2cdfb!important;text-align:left}
+button.primary,.mn-action{color:#06231e;background:var(--accent);font-weight:650}
+.panel,.copyhead,.strip{border-radius:15px;background:var(--surface-1)}
+.pwrap{max-width:1440px;padding:24px 3% 80px}
+#view-midnight{overflow:auto;min-width:0}
+#view-midnight .pwrap{max-width:1380px}
+.mn-head,.mn-line{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.mn-head h1{margin:4px 0 0;font-size:clamp(24px,3vw,34px);font-weight:650;letter-spacing:-.04em;line-height:1.25}
+.mn-eyebrow{color:var(--accent);font-size:11px;font-weight:700;letter-spacing:.16em}
+.mn-tag{font-size:12px;padding:6px 10px;border:1px solid #305e59;border-radius:100px;background:#102a28;color:#85e6d2}
+.mn-tag.real{color:#ff99a4;background:#351821;border-color:#713748}
+.mn-layout{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(270px,1fr);gap:16px;margin:22px 0}
+.mn-box{min-width:0;border:1px solid var(--line);background:var(--surface-1);border-radius:18px;padding:20px}
+.mn-box h2{font-size:16px;letter-spacing:-.015em;margin:0;font-weight:630}
+.mn-box a{color:var(--accent);text-decoration:none;font-size:13px}
+.mn-balance{background:linear-gradient(120deg,#11282e,#111c29 70%);border-color:#294347}
+.mn-amount{font-size:clamp(31px,4vw,46px);letter-spacing:-.04em;font-weight:600;margin:4px 0}
+.mn-up{color:var(--good-glow)}.mn-down{color:var(--critical)}
+.mn-chart{height:145px;display:grid;align-items:center;margin:4px 0 10px;position:relative}
+.mn-chart:has(.mn-empty){height:120px;background:repeating-linear-gradient(to bottom,transparent 0 29px,#27414a 30px);text-align:center}.mn-chart .mn-empty{background:#11222c;margin:auto;padding:12px;border-radius:10px;font-size:13px}.mn-chart svg{width:100%;height:100%;position:absolute;inset:0}
+.mn-numbers{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;border-top:1px solid var(--line);padding-top:16px}
+.mn-numbers b{display:block;font-size:clamp(14px,1.65vw,21px);font-weight:600;letter-spacing:-.02em;overflow-wrap:anywhere}
+.mn-numbers small,.mn-sub{color:var(--text-secondary);font-size:12px}
+.mn-row{display:flex;align-items:center;gap:12px;padding:13px 0;border-bottom:1px solid var(--line)}
+.mn-row:last-child{border:0;padding-bottom:0}
+.mn-name{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mn-right{white-space:nowrap;text-align:right}.mn-row b{font-weight:600}
+.mn-side{display:grid;grid-template-rows:auto 1fr;gap:16px;min-width:0}
+.mn-meter{margin:14px 0 8px;background:#273646;height:7px;border-radius:10px;overflow:hidden}
+.mn-meter i{display:block;height:100%;background:var(--accent);border-radius:inherit}
+.mn-empty{padding:22px 0 10px;color:var(--text-secondary);line-height:1.7}
+#mn-alert{display:block;color:#ffb38e;margin-top:6px}
+#mn-alert:empty{display:none}
+#mn-pick{padding:7px 12px;background:var(--surface-2);border:1px solid var(--line);border-radius:10px}
+@media(min-width:1050px){
+body{padding-left:202px}
+nav.tabs{position:fixed;inset:0 auto 0 0;display:flex;flex-direction:column;width:202px;margin:0;padding:100px 12px 22px;background:#0e151e;border-right:1px solid var(--line);overflow:auto}
+nav.tabs:before{content:"РАЗДЕЛЫ";font-size:10px;letter-spacing:.18em;font-weight:600;color:var(--text-faint);margin:0 14px 12px}
+nav.tabs button,nav.tabs a{padding:12px 14px!important;border-radius:10px;min-height:44px}
+nav.tabs a{margin-top:8px;border:1px solid #33415e;background:#182136;order:2}
+nav.tabs button[data-view=system]{margin-top:auto;order:3}
+.bar .brand{position:fixed;left:18px;top:16px;z-index:1}.brand small{display:none}
+.bar:before{content:"MIDNIGHT   /   1.18";font-size:11px;letter-spacing:.16em;color:var(--text-faint)}
+}
+@media(max-width:1049px){
+nav.tabs a{order:-1}nav.tabs button[data-view=midnight]{order:-3}nav.tabs button[data-view=copy]{order:-2}
+.bar{height:auto;flex-wrap:wrap;padding:10px 12px 0;gap:8px}.brand .name{display:inline}.bar .grow{display:block}.pulse{display:none}
+nav.tabs{order:10;flex:1 0 100%;overflow:auto;margin:0 -2px;scrollbar-width:none;padding-bottom:8px}
+nav.tabs button,nav.tabs a{flex:none;padding:8px 10px!important;font-size:13px}
+}
+@media(max-width:780px){
+.mn-layout{grid-template-columns:minmax(0,1fr);gap:12px;margin:14px 0}.mn-side{gap:12px}.mn-box{padding:15px}
+.mn-head{gap:9px}.mn-line{gap:7px}.mn-chart{height:115px}.mn-numbers small{font-size:11px}.mn-numbers{gap:6px}
+.pwrap{padding:16px 12px 110px}.bar #open-wallet{font-size:12px!important}
+#mn-positions{order:2}.mn-box h2{font-size:15px}.setupline{max-height:72px;overflow:auto;font-size:12px}
+}
+@media(max-width:350px){.brand .name{display:none}}
+</style>
+<script>
+(()=>{
+const nav=document.querySelector("nav.tabs");
+const home=h('button',{type:'button',role:'tab','data-view':'midnight',onclick:()=>show('midnight')},'Обзор');
+nav.prepend(home);
+const pane=h('section',{id:'view-midnight',class:'view page',hidden:true});
+document.querySelector('main').prepend(pane);
+pane.innerHTML=`<div class="pwrap">
+<div class="mn-head"><div><div class="mn-eyebrow">INSIDER DESK　/　ОБЗОР</div><h1>Портфель</h1></div>
+<div class="mn-line"><select id="mn-pick" aria-label="Выбрать CopyBot"></select><span id="mn-mode" class="mn-tag">Загрузка</span></div></div>
+<div id="mn-alert"></div><div class="mn-layout">
+<div class="mn-box mn-balance"><div class="mn-line"><h2>Стоимость портфеля</h2><span class="mn-sub" id="mn-at"></span></div>
+<div id="mn-eq" class="mn-amount">—</div><div id="mn-change"></div><div class="mn-chart" id="mn-plot"></div><div class="mn-numbers" id="mn-kpi"></div></div>
+<div class="mn-side"><div class="mn-box"><div class="mn-line"><h2>Покупки сегодня</h2><span class="mn-sub">UTC</span></div>
+<div class="mn-meter"><i id="mn-meter"></i></div><div class="mn-line"><b id="mn-used">—</b><span id="mn-cap" class="mn-sub"></span></div></div>
+<div class="mn-box"><div class="mn-line"><h2>Копирование</h2><button id="mn-open">К боту</button></div><div id="mn-info"></div></div></div>
+<div class="mn-box"><div class="mn-line"><h2>Последние операции</h2><button id="mn-trades" class="ghost">Все</button></div><div id="mn-recent"></div></div>
+<div class="mn-box"><div class="mn-line"><h2>Strategy Lab</h2><a href="/lab">Открыть</a></div><p class="mn-sub">Симуляция за 30 дней · по числу закрытых сделок</p><div id="mn-lab"></div></div>
+</div><div class="mn-line"><span class="mn-sub">Настройки оформления сохраняются для всей панели.</span><button id="mn-theme">Сменить интерфейс</button></div></div>`;
+const money=x=>x==null?'—':x.toLocaleString('en-US',{style:'currency',currency:'USD'}),tone=x=>x>0?'mn-up':x<0?'mn-down':'';
+const row=(name,note,val,cl='')=>h('div',{class:'mn-row'},h('div',{class:'mn-name',title:name},h('b',{},name),h('div',{class:'mn-sub'},note)),h('div',{class:'mn-right '+cl},val));
+function plot(a){
+ const root=$('mn-plot');root.replaceChildren();
+ if(a.length<2){root.append(h('div',{class:'mn-empty'},'Здесь появится график после двух замеров баланса.'));return}
+ const vals=a.map(t=>t.equity),low=Math.min(...vals),high=Math.max(...vals),span=high-low;
+ const color=vals.at(-1)<vals[0]?'#ff8190':'#54debf';
+ const points=vals.map((v,i)=>[i*600/(a.length-1),span?115-104*(v-low)/span:65].join(',')).join(' ');
+ root.innerHTML=`<svg role="img" aria-label="Стоимость портфеля по замерам" viewBox="0 0 600 136" preserveAspectRatio="none"><defs><linearGradient id="mn-grad" x2="0" y2="1"><stop stop-color="${color}" stop-opacity=".27"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs><path d="M0 15H600M0 66H600M0 117H600" stroke="#2b3c4a" stroke-dasharray="3 5"/><polygon points="0,136 ${points} 600,136" fill="url(#mn-grad)"/><polyline points="${points}" fill="none" stroke="${color}" stroke-width="2.5" vector-effect="non-scaling-stroke"/></svg>`
+}
+function draw(d){
+ const p=d.portfolio;
+ const sel=$('mn-pick');
+ if(document.activeElement!==sel)sel.replaceChildren(...d.bots.map(b=>h('option',{value:b.bot,selected:b.bot===d.bot},b.label)));
+ $('mn-mode').className='mn-tag'+(d.mode==='live'?' real':'');
+ $('mn-mode').textContent=(d.mode==='live'?'LIVE':'Dry Run')+' · '+(d.enabled?'Включён':'Выключен');
+ $('mn-alert').textContent=Object.keys(d.review||{}).length?'Есть неподтверждённые заявки LIVE. Перейдите к боту для сверки.':'';
+ $('mn-at').textContent='Обновлено '+new Date().toLocaleTimeString('ru-RU');
+ $('mn-eq').textContent=money(p.equity);
+ $('mn-change').replaceChildren(h('span',{class:tone(p.pnl)},money(p.pnl)+' · '+pct(p.roi)),h('span',{class:'mn-sub'},'　P&L и ROI по обороту'));
+ plot(d.history);
+ $('mn-kpi').replaceChildren(...[['Свободно',p.cash],['В позициях',p.positions],['Закрытый P&L',p.realized]].map(([k,v])=>h('div',{},h('small',{},k),h('b',{},money(v)))));
+ $('mn-meter').style.width=Math.min(100,d.spent_today/Math.max(1,d.daily_cap)*100)+'%';
+ $('mn-used').textContent=money(d.spent_today);$('mn-cap').textContent='из '+money(d.daily_cap);
+ $('mn-info').replaceChildren(row('Источники','Кошельки в списке',d.wallets.length),row('Открытые позиции','По журналу CopyBot',d.held.length),row('Лимит на исход',d.sizing==='fixed'?'Фиксированная сумма':'Процент позиции',money(d.max_bet)));
+ $('mn-recent').replaceChildren(...d.trades.slice(0,5).map(t=>row(t.title,t.side+' · '+t.mode+' · '+t.status+' · '+new Date(t.ts*1000).toLocaleTimeString('ru-RU'),t.usd?money(t.usd):'—',t.status==='failed'?'mn-down':'')));
+ if(!d.trades.length)$('mn-recent').append(h('div',{class:'mn-empty'},'Операций пока нет. Добавьте источник в CopyBot или запустите виртуальное сравнение стратегий в Strategy Lab.'));
+}
+let busy=false,overviewBot=1;
+async function update(){
+ if(view!=='midnight'||busy)return;
+ busy=true;
+ try{const n=overviewBot,d=await api('/api/copy?bot='+n);if(n===overviewBot)draw(d);
+ const lab=await api('/api/lab?days=30');
+ $('mn-lab').replaceChildren(...lab.stats.rules.slice(0,4).map(t=>row(t.k+' · '+lab.names[t.k],t.n+' закрыто · '+t.open+' открыто',money(t.profit),tone(t.profit))));
+ if(!lab.stats.rules.length)$('mn-lab').append(h('div',{class:'mn-empty'},lab.config.enabled?'Идёт сбор данных. Сигналов — '+lab.counts.total:'Сбор на паузе. Выберите адреса в лаборатории, чтобы начать сравнение.'));
+ }catch(e){$('mn-alert').textContent=e.message}finally{busy=false}
+}
+$('mn-pick').onchange=async e=>{overviewBot=+e.target.value;await update();if(busy)setTimeout(update,600)};
+$('mn-open').onclick=$('mn-trades').onclick=()=>selectBot(overviewBot);
+$('mn-theme').onclick=()=>openSettings();
+const baseShow=show;
+show=function(v){pane.hidden=v!=='midnight';baseShow(v);if(v==='midnight')update();if(v==='signals')history.replaceState(null,'','#signals')};
+if(!start||start==='midnight')show('midnight');
+setInterval(()=>{if(!document.hidden)update()},15000);
+})();
+</script>

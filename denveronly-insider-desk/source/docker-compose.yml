@@ -11,7 +11,7 @@
 services:
   desk:
     build: .
-    image: insider-desk:local
+    image: insider-desk:1.18.0-local
     container_name: insider-desk
     restart: unless-stopped
     init: false            # tini is already the entrypoint

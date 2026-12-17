@@ -259,10 +259,12 @@ def test_find_chat_explains_a_webhook_and_a_second_reader(client, monkeypatch):
 def test_dashboard_design_can_be_switched_back_to_classic(client):
     assert 'id="view-signals"' in client.get("/").text                    # the new signal desk by default
     items = {s["key"]: s for s in client.get("/api/settings").json()}
-    assert items["ui"]["value"] == "new" and items["ui"]["choices"] == ["new", "classic"]
+    assert items["ui"]["value"] == "new" and items["ui"]["choices"] == ["new", "classic", "midnight"]
     assert client.put("/api/settings", headers=H, json={"ui": "classic"}).status_code == 200
     page = client.get("/").text
     assert 'id="view-signals"' not in page and 'id="kpis"' in page and "Insider Desk" in page
+    assert client.put("/api/settings", headers=H, json={"ui":"midnight"}).status_code==200
+    assert "mn-plot" in client.get("/").text
     assert client.put("/api/settings", headers=H, json={"ui": "retro"}).status_code == 400
     client.put("/api/settings", headers=H, json={"ui": "new"})
     assert 'id="view-signals"' in client.get("/").text
