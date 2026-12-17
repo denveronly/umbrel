@@ -258,6 +258,10 @@ FIELDS: list[Field] = [
           "Markets of one event (every \"Bitcoin in December\" price line, both sides of a match) win or lose together. "
           "0 = no limit.", lo=0, hi=50),
     Field("predict_max_days", 30, "int", "Skip markets ending more than (days) away", "PredictBOT", "0 = no limit.", lo=0, hi=3650),
+    Field("predict_follow_exit", True, "bool", "Sell when most of the bet's wallets have sold", "PredictBOT",
+          "Every 5 minutes PredictBOT asks Polymarket what the wallets behind each open bet still hold. When more than "
+          "half of them have sold (hold under a quarter of the most they were seen holding), it sells the whole bet "
+          "at the price now, after a second check 45 s later. Off: every bet is held until the market ends."),
     Field("predict_telegram", True, "bool", "Telegram message for every PredictBOT bet", "PredictBOT"),
     Field("predict_interval_s", 60, "int", "Look every (seconds)", "PredictBOT",
           "The Whale Tracker reads the top wallets every 3 minutes; looking more often than that changes little.", lo=15, hi=3600),

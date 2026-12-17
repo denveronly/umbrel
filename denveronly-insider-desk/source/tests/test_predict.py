@@ -266,6 +266,10 @@ class FakeTrader:
             return {"ok": False, "error": "no liquidity"}
         return {"ok": True, "usd": usd, "shares": round(usd / 0.42, 4), "price": 0.42, "order_id": "ord-1"}
 
+    async def sell(self, token_id, shares, min_price, ref_price):
+        FakeTrader.orders.append(("sell", token_id, shares, min_price))
+        return {"ok": True, "usd": round(shares * 0.40, 4), "shares": shares, "price": 0.40, "order_id": "ord-2"}
+
 
 @pytest.fixture
 def poly(monkeypatch):
@@ -360,3 +364,90 @@ def test_price_limits_are_whole_cents():
     run(t.sell("1", 10, 0.553, 0.6))
     assert sent["min_price"] == "0.56"
     assert copytrade.LiveTrader.cents_down(0.3) == 0.3 and copytrade.LiveTrader.cents_down(0.999) == 0.99
+
+
+def test_sells_when_most_of_the_wallets_got_out(gamma, monkeypatch):
+    from app import copytrade
+    config.set_many({"predict_enabled": True})
+    rank(**{A: ("alpha", good()), B: ("beta", good()), C: ("gamma", good())})
+    for w in (A, B, C):
+        buy(w)
+    run(predict.run_once())
+    t = db.one("SELECT * FROM predict_trades WHERE side='BUY'")
+    holds = {A: 1000.0, B: 800.0, C: 500.0}
+
+    async def open_positions(wallet, cond, check=False):
+        return ({"111": (holds[wallet], 0.4)} if holds[wallet] else {}), True
+    monkeypatch.setattr(copytrade, "open_positions", open_positions)
+
+    def look(ago):   # the next check, as if the bet and the last check were `ago` seconds older
+        db.run("UPDATE predict_trades SET ts=ts-?", (ago,))
+        st = db.kv_get("predict_exit") or {}
+        for v in st.values():
+            v["checked"] -= ago
+            v["out_since"] = v["out_since"] and v["out_since"] - ago
+        db.kv_set("predict_exit", st)
+        db.run("UPDATE predict_prices SET ts=?", (db.now(),))
+        return run(predict.follow_exits())
+
+    assert look(900) == []                  # all three still in
+    holds[A] = 0.0
+    assert look(400) == []                  # one of three out: not a majority
+    holds[B] = 100.0                        # under a quarter of the 800 it held
+    assert look(400) == []                  # two of three out: checked again before selling
+    sold = look(60)
+    assert len(sold) == 1 and sold[0]["side"] == "SELL" and "2 of 3" in sold[0]["reason"]
+    assert sold[0]["shares"] == pytest.approx(t["shares"]) and sold[0]["price"] == pytest.approx(0.41)
+    assert not predict.portfolio()["held"]
+    assert look(400) == []                  # nothing left to sell
+    gamma["price"], gamma["closed"] = 1.0, True
+    run(predict.upkeep())
+    assert not db.one("SELECT 1 AS x FROM predict_trades WHERE side='REDEEM'")   # sold before the end: no payout
+
+
+def test_an_unreadable_wallet_sells_nothing(gamma, monkeypatch):
+    from app import copytrade
+    config.set_many({"predict_enabled": True})
+    rank(**{A: ("alpha", good()), B: ("beta", good()), C: ("gamma", good())})
+    for w in (A, B, C):
+        buy(w)
+    run(predict.run_once())
+    db.run("UPDATE predict_trades SET ts=ts-3600")
+
+    async def open_positions(wallet, cond, check=False):
+        if wallet == C:
+            raise ValueError("the market filter was not applied")
+        return {}, True
+    monkeypatch.setattr(copytrade, "open_positions", open_positions)
+    for _ in range(3):
+        st = db.kv_get("predict_exit") or {}
+        for v in st.values():
+            v["checked"], v["out_since"] = 0, v["out_since"] and v["out_since"] - 100
+        db.kv_set("predict_exit", st)
+        assert run(predict.follow_exits()) == []
+
+
+def test_live_bet_is_sold_for_real_when_the_wallets_leave(gamma, poly, monkeypatch):
+    from app import copytrade
+    rank(**{A: ("alpha", good()), B: ("beta", good()), C: ("gamma", good())})
+    config.set_many({"predict_enabled": True})
+    run(predict.go_live())
+    for w in (A, B, C):
+        buy(w)
+    run(predict.run_once())
+    t = db.one("SELECT * FROM predict_trades WHERE side='BUY'")
+    db.run("UPDATE predict_trades SET ts=ts-3600")
+
+    async def open_positions(wallet, cond, check=False):
+        return {}, True
+    monkeypatch.setattr(copytrade, "open_positions", open_positions)
+    db.run("UPDATE predict_prices SET ts=?", (db.now(),))
+    assert run(predict.follow_exits()) == []
+    st = db.kv_get("predict_exit")
+    for v in st.values():
+        v["out_since"] -= 60
+    db.kv_set("predict_exit", st)
+    sold = run(predict.follow_exits())
+    assert sold and sold[0]["mode"] == "live" and sold[0]["order_id"] == "ord-2"
+    s = FakeTrader.orders[-1]
+    assert s[0] == "sell" and s[2] == pytest.approx(t["shares"]) and s[3] == pytest.approx(0.41 - 0.05)

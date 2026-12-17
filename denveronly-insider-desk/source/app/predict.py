@@ -494,6 +494,122 @@ async def upkeep() -> None:
     snapshot()
 
 
+# --- following the wallets out ------------------------------------------------------------------
+
+EXIT_EVERY = 300        # what the wallets behind each open bet hold is asked this often
+EXIT_CONFIRM_S = 45     # a sale needs the same answer twice, this far apart (one odd answer must not sell)
+EXIT_MIN_AGE = 600      # not in the first minutes after our own buy: the wallets may still be filling
+EXIT_SOLD = 0.25        # a wallet holding under this share of the most it was seen holding has sold
+EXIT_TRIES = 5          # live sales that failed this often are left alone (the market ends by itself)
+
+
+def _open_bets() -> list[dict[str, Any]]:
+    """Open bets of both ledgers, with the wallets that made them."""
+    out = []
+    for r in db.all("SELECT token_id, mode, MAX(condition_id) AS condition_id, MAX(title) AS title, MAX(outcome) AS outcome, "
+                    "MAX(slug) AS slug, MAX(event_slug) AS event_slug, MAX(score) AS score, "
+                    "MIN(CASE WHEN side='BUY' THEN pick_id END) AS pick_id, MAX(CASE WHEN side='BUY' THEN ts END) AS last_buy, "
+                    "SUM(CASE WHEN side='BUY' THEN shares ELSE -shares END) AS left_sh FROM predict_trades "
+                    "GROUP BY token_id, mode HAVING left_sh > 0.01"):
+        pick = db.one("SELECT wallets FROM predict_picks WHERE id=?", (r["pick_id"],)) if r["pick_id"] else None
+        ws = [w for w in (json.loads(pick["wallets"]) if pick and pick["wallets"] else []) if w.get("wallet")]
+        if ws:
+            out.append({**dict(r), "wallets": ws})
+    return out
+
+
+async def _holds(wallet: str, cond: str, token: str) -> float:
+    """Shares of one outcome a wallet holds now. Raises when Polymarket's answer can't say (then nothing is sold)."""
+    from . import copytrade
+    pos, complete = await copytrade.open_positions(wallet, cond, check=True)
+    if token in pos:
+        return float(pos[token][0] or 0)
+    if not complete:
+        raise ValueError("incomplete list")
+    return 0.0
+
+
+async def follow_exits() -> list[dict[str, Any]]:
+    """Sell an open bet once more than half of the wallets behind it have sold out of it (setting predict_follow_exit)."""
+    if not cfg("follow_exit"):
+        return []
+    now = db.now()
+    st = db.kv_get("predict_exit") or {}
+    bets = _open_bets()
+    keep = {f"{b['mode']}:{b['token_id']}" for b in bets}
+    st = {k: v for k, v in st.items() if k in keep}
+    prices = {r["token_id"]: r for r in db.all("SELECT * FROM predict_prices")}
+    sold = []
+    for b in bets:
+        k = f"{b['mode']}:{b['token_id']}"
+        s = st.setdefault(k, {"peak": {}, "checked": 0, "out_since": None, "tries": 0})
+        due = now - s["checked"] >= EXIT_EVERY or (s["out_since"] and now - s["out_since"] >= EXIT_CONFIRM_S)
+        if not due or now - (b["last_buy"] or 0) < EXIT_MIN_AGE or s["tries"] >= EXIT_TRIES:
+            continue
+        s["checked"] = now
+        try:
+            held = await asyncio.gather(*(_holds(w["wallet"], b["condition_id"], b["token_id"]) for w in b["wallets"]))
+        except Exception:
+            continue   # one wallet unreadable: say nothing about anyone this time
+        out = []
+        for w, sh in zip(b["wallets"], held):
+            peak = max(float(s["peak"].get(w["wallet"], 0)), sh)
+            s["peak"][w["wallet"]] = peak
+            if sh <= 0.01 or sh < EXIT_SOLD * peak:
+                out.append(w.get("name") or w["wallet"][:8])
+        if 2 * len(out) <= len(b["wallets"]):
+            s["out_since"] = None
+            continue
+        if not s["out_since"]:
+            s["out_since"] = now   # sold on this answer: check again in 45 s before selling
+            continue
+        p = prices.get(b["token_id"])
+        px = float(p["price"]) if p and p["price"] is not None else None
+        if px is None or p["closed"] or now - int(p["ts"]) > 2 * EXIT_EVERY or not 0.02 < px < 0.98:
+            continue   # no fresh price, or the market is all but decided: let it end
+        why = f"{len(out)} of {len(b['wallets'])} wallets behind this bet sold: {', '.join(out[:6])}"
+        row = await _exit_sale(b, px, why)
+        if row is None:
+            s["tries"] += 1
+            continue
+        s["out_since"] = None
+        sold.append(row)
+    db.kv_set("predict_exit", st)
+    return sold
+
+
+async def _exit_sale(b: dict[str, Any], px: float, why: str) -> dict[str, Any] | None:
+    shares, usd, price, order_id = b["left_sh"], b["left_sh"] * px, px, None
+    if b["mode"] == "live":
+        from . import copytrade
+        try:
+            with copytrade.use(account()):
+                async with copytrade._busy():
+                    res = await copytrade.LiveTrader(await copytrade.live_client()).sell(
+                        b["token_id"], shares, max(0.01, px - float(cfg("max_move"))), px)
+        except Exception as e:
+            res = {"ok": False, "error": f"{type(e).__name__}: {e}"[:300]}
+        if not res.get("ok") or not float(res.get("shares") or 0):
+            _log(f"LIVE sale failed ({b['title']} · {b['outcome']}): {res.get('error') or 'nothing filled'}", "warn")
+            return None
+        shares, usd, price, order_id = float(res["shares"]), float(res["usd"]), float(res["price"] or px), res.get("order_id")
+        db.kv_set("predict_live_cash", {**(db.kv_get("predict_live_cash") or {}), "ts": 0})   # re-read the cash on the next look
+    row = {"ts": db.now(), "mode": b["mode"], "pick_id": b["pick_id"], "side": "SELL", "token_id": b["token_id"],
+           "condition_id": b["condition_id"], "outcome": b["outcome"], "title": b["title"], "slug": b["slug"],
+           "event_slug": b["event_slug"], "usd": round(usd, 4), "shares": round(shares, 4), "price": round(price, 4),
+           "score": b["score"], "reason": why, "order_id": order_id}
+    db.run(f"INSERT INTO predict_trades({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
+    _log(f"{'LIVE ' if b['mode'] == 'live' else ''}sold {b['title']} · {b['outcome']} at {price * 100:.1f}¢ for ${usd:,.2f}: {why}")
+    if cfg("telegram") and brief.configured():
+        try:
+            head = "🔴 <b>PredictBOT LIVE: sold</b>" if b["mode"] == "live" else "🔮 <b>PredictBOT dry run: would sell</b>"
+            await brief.send_html("\n".join([head, f"<b>{html.escape(b['title'] or 'market')}</b>", f"Outcome: {html.escape(b['outcome'] or '?')}",
+                                             f"Sold: ${usd:,.2f} at {price * 100:.1f}¢", html.escape(why)]))
+        except Exception:
+            pass
+    return row
+
+
 # --- one look ---------------------------------------------------------------------------------
 
 def proven_wallets() -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
@@ -717,6 +833,13 @@ async def run_once() -> str | None:
 
 async def _run_once() -> str | None:
     await upkeep()
+    try:
+        for r in await follow_exits():
+            snapshot(force=True)
+    except net.Blocked:
+        raise
+    except Exception as e:
+        _log(f"could not check whether the wallets sold: {type(e).__name__}: {e}"[:300], "warn")
     try:
         await refresh_pool()
     except net.Blocked:

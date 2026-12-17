@@ -286,6 +286,12 @@ money) by default.
   (Settings > PredictBOT). 1.13.3 also fixed the wider pool's buys being misread on older installs, so they never counted.
 * At most 2 open bets per event (every "Bitcoin in December" price line wins or loses together), and no bet when the
   price fell more than 15¢ below what the wallets paid (in-play, the game has likely turned). Both in Settings (1.13.4).
+* **Follows the wallets out** (1.15.0): every 5 minutes PredictBOT asks Polymarket what the wallets behind each open
+  bet still hold. When more than half of them have sold (hold under a quarter of the most they were seen holding), it
+  sells the whole bet at the price now, after a second check 45 s later; in live a real sale no lower than the price
+  minus the run-up limit. Not in the first 10 minutes after the bet, not when the price is under 2¢ or over 98¢, and
+  nothing is sold when any of the wallets can't be read. Bets placed before 1.15.0 are followed too. Settings >
+  PredictBOT, "Sell when most of the bet's wallets have sold" (on by default).
 * Needs the Whale Tracker (its feed of the top wallets' buys) and the Wallet Ranker switched on.
 
 ## Liked signals

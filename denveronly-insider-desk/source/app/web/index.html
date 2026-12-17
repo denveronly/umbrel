@@ -1942,7 +1942,7 @@ function renderPredict(d) {
     h("thead", {}, h("tr", {}, ["When", "What", "Amount", "Price"].map((t) => h("th", {}, t)))),
     h("tbody", {}, d.trades.map((t) => h("tr", { title: t.reason || "" },
       h("td", {}, whenLocal(t.ts)),
-      h("td", { style: "text-align:left" }, (t.side === "BUY" ? "Bet " : "Paid out ") , h("b", {}, t.outcome), " · ", t.title,
+      h("td", { style: "text-align:left" }, (t.side === "BUY" ? "Bet " : t.side === "SELL" ? "Sold, the wallets got out: " : "Paid out ") , h("b", {}, t.outcome), " · ", t.title,
         t.side !== "BUY" ? h("div", { class: "muted" }, t.reason) : ""),
       h("td", {}, usd2(t.usd)), h("td", {}, t.price === null ? "–" : (t.price * 100).toFixed(1) + "¢")))))
     : h("p", { class: "muted", style: "margin:0" }, "None yet."));
