@@ -28,8 +28,10 @@ def queue():
     if not re.fullmatch('[a-zA-Z0-9_-]{11}', key):
         abort(400)
     with lock:
+        if Path('/music', key + '.mp3').is_file():
+            return dict(status='Готово')
         if jobs.get(key) not in ('В очереди', 'Загружается'):
-            if sum(v in ('В очереди','Загружается') for v in jobs.values()) >= 50:
+            if sum(v in ('В очереди','Загружается') for v in jobs.values()) >= 500:
                 abort(429)
             jobs[key] = 'В очереди'
             pool.submit(download, key)

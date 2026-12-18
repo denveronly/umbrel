@@ -95,6 +95,28 @@ function save(t,r){
  },r)
 }
 const youtube='https://music.youtube.com/library/playlists'
+function listID(url){
+ return url.trim().match(/(?:[?&]list=|\/browse\/|\/album\/)([\w-]{10,100})(?:[/?&#]|$)/)?.[1]
+}
+async function saveAll(x,n){
+ const list=[...new Map(x.tracks.filter(t=>t.videoId&&t.isAvailable!==false).map(t=>[t.videoId,t])).values()]
+ const existing=await api('offline')
+ if(!existing||page!==n)return
+ const known=new Set(existing.filter(t=>!t.status.startsWith('Не')).map(t=>t.videoId))
+ const pending=list.filter(t=>!known.has(t.videoId))
+ const msg=$('#msg')
+ if(!pending.length)return msg.textContent='Нет новых доступных треков.'
+ if(!confirm('«'+x.title+'» · добавить в очередь '+pending.length+' из '+x.tracks.length+'? Скачивайте только разрешённые треки.'))return
+ let count=0
+ for(const t of pending){
+   if(n!==page)break
+   msg.textContent='Добавлено в очередь: '+count+' из '+pending.length+'. Оставьте страницу открытой до завершения добавления.'
+   const name=x.title+' · '+String(x.tracks.indexOf(t)+1).padStart(2,'0')+' · '+t.title+' — '+(t.artists||x.artists||[]).map(a=>a.name).join(', ')
+   if(!await api('download',{videoId:t.videoId,name}))return
+   count++
+ }
+ if(n===page)offline()
+}
 function historyList(){try{return JSON.parse(localStorage.getItem('recent')||'[]')}catch{return []}}
 function remember(list){try{localStorage.setItem('recent',JSON.stringify(list.slice(0,15)))}catch{}}
 async function state(){
@@ -104,10 +126,10 @@ async function state(){
 async function library(){
  let n=view('Плейлисты',1)
  let bar=hero('YouTube Music','Открыть по ссылке','В YouTube Music выберите «Поделиться» и скопируйте ссылку на открытый или доступный по ссылке плейлист.')
- let url=input('Ссылка на плейлист',bar)
+ let url=input('Ссылка на альбом или плейлист',bar)
  let go=btn('Открыть',()=>{
- let id=url.value.trim().match(/[?&]list=([\w-]{10,100})(?:[&#]|$)/)?.[1]
- if(!id)return $('#msg').textContent='Вставьте ссылку с параметром list.'
+ let id=listID(url.value)
+ if(!id)return $('#msg').textContent='Вставьте ссылку на альбом или плейлист.'
  return openList(id,true)
  },bar);go.className='primary';url.onkeydown=e=>{if(e.key==='Enter')go.click()}
  link('Мои списки в YouTube Music ↗',youtube,bar)
@@ -131,7 +153,8 @@ async function openList(p,pub=false){
  $('h1').textContent=x.title
  if(pub)remember([{id:p,title:x.title},...historyList().filter(t=>t.id!==p)])
  let bar=el('section');btn('← Все списки',library,bar)
- link('Открыть в YouTube Music ↗','https://music.youtube.com/playlist?list='+encodeURIComponent(p),bar)
+ link('Открыть в YouTube Music ↗','https://music.youtube.com/'+(p.startsWith('MPRE')?'browse/':'playlist?list=')+encodeURIComponent(p),bar)
+ if(x.tracks?.length)btn(/^(MPRE|OLAK)/.test(p)?'↓ Скачать весь альбом':'↓ Скачать все треки',()=>saveAll(x,n),bar).className='primary'
  if(pub)btn('Обновить',()=>openList(p,true),bar)
  async function edit(op,data){if(await api(op,{p,...data})&&page===n)openList(p)}
  if(x.owned){
@@ -144,7 +167,7 @@ async function openList(p,pub=false){
  }
  el('p',x.tracks.length+' треков'+(x.owned?'':' · Только просмотр'))
  x.tracks.forEach((t,i)=>{
- let r=row(t);save(t,r)
+ let r=row(t);if(t.videoId&&t.isAvailable!==false)save(t,r);else el('small','Недоступно',r)
  if(!x.owned||!t.setVideoId)return
  function move(j,label){let a=x.tracks[j]?.setVideoId,b=x.tracks[j-1]?.setVideoId;if(a&&b)btn(label,()=>edit('move',{item:a,before:b}),r)}
  move(i,'↑');move(i+1,'↓')
@@ -156,9 +179,12 @@ function skip(d){if(playlist.length)play((current+d+playlist.length)%playlist.le
 audio.onended=()=>{if(current+1<playlist.length)skip(1)}
 async function offline(){
  let n=view('На диске',0)
- let box=hero('Umbrel  /  MP3','Сохранить музыку','Добавьте ссылку на трек, который разрешено скачать. Слушайте по домашней сети даже без интернета.')
- let id=input('Ссылка YouTube или ID трека',box)
- btn('Скачать MP3',async()=>{let key=id.value.trim().match(/(?:^|[?&]v=|youtu\.be\/)([\w-]{11})(?:$|[?&#])/)?.[1]
+ let box=hero('Umbrel  /  MP3','Сохранить музыку','Вставьте ссылку на трек, альбом или плейлист. Слушайте по домашней сети даже без интернета.')
+ let id=input('Ссылка YouTube Music',box)
+ btn('Продолжить',async()=>{
+ let album=listID(id.value)
+ if(album)return openList(album,true)
+ let key=id.value.trim().match(/(?:^|[?&]v=|youtu\.be\/)([\w-]{11})(?:$|[?&#])/)?.[1]
  if(!key)return $('#msg').textContent='Проверьте ссылку'
  if(confirm('У вас есть разрешение скачать этот трек?')&&await api('download',{videoId:key,name:key}))offline()},box)
  box.lastChild.className='primary'
@@ -167,7 +193,7 @@ async function offline(){
  let rows=el('div')
  function render(list){
  rows.replaceChildren()
- let found=list.filter(t=>t.title.toLowerCase().includes(q.value.trim().toLowerCase()))
+ let found=list.filter(t=>t.title.toLowerCase().includes(q.value.trim().toLowerCase())).sort((a,b)=>a.title.localeCompare(b.title,'ru',{numeric:true}))
  tracks=found.filter(t=>t.status==='Готово');all.disabled=!tracks.length
  if(!found.length){el('div',list.length?'Ничего не найдено':'Здесь появятся скачанные треки',rows).className='empty';rows.style.marginTop='18px'}
  found.forEach(t=>{let r=row(t,rows);if(tracks.includes(t))btn('▶ Слушать',()=>{playlist=tracks;play(tracks.indexOf(t))},r);else if(t.status.startsWith('Не'))save(t,r)})

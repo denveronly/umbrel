@@ -26,3 +26,19 @@ class Tests(unittest.TestCase):
         self.assertIn('error', app.handle(dict(op='public',p='https://example.org')))
         music.assert_called_once_with()
         private.assert_not_called()
+
+    @patch('app.YTMusic')
+    def test_album(self, music):
+        y = music.return_value
+        y.get_album_browse_id.return_value = 'MPRE123456789'
+        y.get_album.return_value = dict(title='Album', tracks=[dict(videoId='12345678901')])
+        for p in ('OLAK12345678','MPRE123456789'):
+            self.assertEqual(app.handle(dict(op='public',p=p))['title'],'Album')
+        self.assertEqual(y.get_album.call_count,2)
+
+    @patch('worker.pool.submit')
+    @patch('worker.Path.is_file',return_value=True)
+    def test_skip(self, exists, submit):
+        r = worker.app.test_client().post('/',json=dict(id='12345678901'))
+        self.assertEqual(r.json['status'],'Готово')
+        submit.assert_not_called()

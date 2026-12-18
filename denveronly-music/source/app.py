@@ -102,7 +102,14 @@ def handle(d):
             if not isinstance(p, str) or not re.fullmatch('[A-Za-z0-9_-]{10,100}', p):
                 return dict(error='Проверьте ссылку на плейлист.')
             try:
-                result = YTMusic().get_playlist(p, limit=None)
+                music = YTMusic()
+                if p.startswith('MPRE'):
+                    result = music.get_album(p)
+                elif p.startswith('OLAK'):
+                    album = music.get_album_browse_id(p)
+                    result = music.get_album(album) if album else music.get_playlist(p, limit=None)
+                else:
+                    result = music.get_playlist(p, limit=None)
                 result['owned'] = False
                 return result
             except Exception:
