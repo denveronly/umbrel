@@ -1,4 +1,6 @@
 from youtube import Library, LibraryError
+import exports, artwork
+from sync import PlaylistCache
 import os, json, re, threading, requests
 from pathlib import Path
 from flask import Flask, request, abort
@@ -18,7 +20,7 @@ def guard():
 @app.after_request
 def protect(response):
     response.headers['Cache-Control'] = 'no-store'
-    response.headers['Content-Security-Policy'] = "default-src 'self'; img-src 'self' https://*.ytimg.com https://*.googleusercontent.com https://*.ggpht.com; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+    response.headers['Content-Security-Policy'] = "default-src 'self'; img-src 'self' https://*.ytimg.com https://*.googleusercontent.com https://*.ggpht.com; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src https://www.youtube.com; frame-ancestors 'none'"
     return response
 
 @app.get('/')
@@ -35,11 +37,53 @@ pending = {}
 worker = 'http://worker:8090/'
 labels = Path('/data/names.json')
 
+cache=PlaylistCache('/data/library',mutex,lambda:client.exists() and Path(token).exists(),connect)
+
+@app.get('/art/<key>')
+def art(key):
+    if not re.fullmatch('[a-zA-Z0-9_-]{11}',key):
+        abort(404)
+    frame=artwork.cover(exports.ROOT/(key+'.mp3'))
+    if not frame:
+        abort(404)
+    return app.response_class(frame.data,mimetype=frame.mime)
+
 @app.get('/audio/<key>')
 def audio(key):
     if not re.fullmatch(r'[\w-]{11}', key):
         abort(404)
     return send_from_directory('/music', key + '.mp3', conditional=True)
+
+@app.get('/files/<key>')
+def file_export(key):
+    if not exports.ID.fullmatch(key):
+        abort(404)
+    folder=exports.ROOT/'exports'/key
+    try:
+        meta=json.loads((folder/'status.json').read_text())
+    except (ValueError,OSError):
+        abort(404)
+    if meta['state']!='ready':
+        abort(404)
+    return send_from_directory(folder,meta['name'],as_attachment=True,conditional=True)
+
+def start_export(d):
+    try:
+        exports.validate(d)
+    except (ValueError,TypeError):
+        return dict(error='Проверьте список. Нужен хотя бы один доступный трек, максимум 5000 позиций.')
+    r=requests.post(worker+'export',json=d,timeout=10)
+    if not r.ok:
+        return dict(error='Не удалось начать загрузку. Проверьте очередь и свободное место.')
+    if d['destination']=='umbrel':
+        names=json.loads(labels.read_text()) if labels.exists() else {}
+        for i,t in enumerate(d['tracks'],1):
+            if t.get('id'):
+                names.setdefault(t['id'],f"{d['name']} · {i:03d} · {t['name']}"[:300])
+        tmp=labels.with_suffix('.tmp')
+        tmp.write_text(json.dumps(names))
+        tmp.replace(labels)
+    return r.json()
 
 def local(op, d):
     names = json.loads(labels.read_text()) if labels.exists() else {}
@@ -85,14 +129,75 @@ def local(op, d):
         Path(token).unlink(missing_ok=True)
         return dict(ok=True)
 
+def discover(d):
+    if d['op']=='highlights':
+        artists={}
+        tracks={}
+        for pl in cache.read('index') or []:
+            data=cache.read(pl['playlistId']) or {}
+            for t in data.get('tracks',[]):
+                if not t.get('isAvailable',True) or not t.get('videoId'):
+                    continue
+                tracks.setdefault(t['videoId'],t)
+                for artist in t.get('artists',[]):
+                    name=artist.get('name','').removesuffix(' - Topic')
+                    if not name:
+                        continue
+                    entry=artists.setdefault(name,dict(title=name,count=0,thumbnails=t.get('thumbnails')))
+                    entry['count']+=1
+        import random
+        return dict(artists=sorted(artists.values(),key=lambda x:-x['count'])[:16],
+                    tracks=random.sample(list(tracks.values()),min(12,len(tracks))))
+    try:
+        y=YTMusic()
+        if d['op']=='artist':
+            key=d['id']
+            if not re.fullmatch('[a-zA-Z0-9_-]{8,120}',key):
+                return dict(error='Некорректная ссылка на исполнителя.')
+            return y.get_artist(key)
+        kind=d['kind']
+        if kind not in ('songs','albums','artists'):
+            return dict(error='Выберите категорию.')
+        return y.search(d['q'][:160],filter=kind,limit=20)
+    except Exception:
+        return dict(error='Каталог YouTube Music временно недоступен. Попробуйте другой запрос или откройте плейлисты.')
+
+
 @app.post('/api')
 def api():
+    d=request.json
+    op=d.get('op')
+    if op in ('highlights','catalog','artist'):
+        return discover(d)
+    if op=='sync':
+        if d.get('refresh') and not cache.running:
+            cache.signal.set()
+        return dict(running=cache.running or cache.signal.is_set(),total=cache.total,
+                    done=cache.completed,error=cache.error,updated=cache.read('updated'))
+    key='index' if op=='list' else d.get('p') if op=='open' else None
+    if key:
+        cached=cache.read(key)
+        if cached is not None:
+            return cached
+    if op in ('state','exports','offline'):
+        return handle(d)
     with mutex:
-        return handle(request.json)
+        result=handle(d)
+        if isinstance(result,dict) and result.get('error'):
+            return result
+        if key:
+            cache.store(key,result)
+        else:
+            cache.invalidate(d)
+        return result
 
 def handle(d):
     try:
         op = d['op']
+        if op=='export':
+            return start_export(d)
+        if op=='exports':
+            return sorted([m for _,m in exports.listing()],key=lambda m:-m['created'])
         if op in ('login','finish','logout','offline','download'):
             return local(op,d)
         p = d.get('p')
@@ -170,7 +275,11 @@ def handle(d):
     except requests.RequestException:
         return dict(error='Сервер Umbrel не смог связаться с сервисом. Проверьте интернет и DNS.')
     except FileNotFoundError:
-        return dict(error='Откройте «Аккаунт» для входа в Google.')
+        return dict(error='Откройте «Настройки» для входа в Google.')
     except Exception as exc:
         app.logger.warning('API: %s', type(exc).__name__)
         return dict(error='Ошибка YouTube Music. Проверьте соединение и авторизацию, затем обновите страницу.')
+
+
+if Path('/data').is_dir():
+    threading.Thread(target=cache.run,name='library-sync',daemon=True).start()

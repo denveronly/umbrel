@@ -1,3 +1,4 @@
+import exports, artwork
 import re, subprocess, threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -8,19 +9,47 @@ pool = ThreadPoolExecutor(1)
 lock = threading.Lock()
 jobs = {}
 
-def download(key):
-    jobs[key] = 'Загружается'
+def fetch(key,folder):
     try:
         subprocess.run(['yt-dlp', '--ignore-config', '--no-playlist', '--js-runtimes', 'node',
                         '--match-filter', '!is_live & duration < 3600', '-f', 'bestaudio/best',
-                        '-x', '--audio-format', 'mp3', '--audio-quality', '2',
-                        '-o', '/music/%(id)s.%(ext)s', 'https://www.youtube.com/watch?v=' + key],
+                        '--embed-metadata', '--embed-thumbnail', '--convert-thumbnails', 'jpg', '-x', '--audio-format', 'mp3', '--audio-quality', '2',
+                        '-o', str(folder/'%(id)s.%(ext)s'), 'https://www.youtube.com/watch?v=' + key],
                        timeout=900, check=True, stdout=subprocess.DEVNULL)
-        if not Path('/music', key + '.mp3').is_file():
-            raise ValueError()
-        jobs[key] = 'Готово'
-    except Exception:
-        jobs[key] = 'Не удалось скачать'
+    except (OSError,subprocess.SubprocessError):
+        pass
+    path=folder/(key+'.mp3')
+    if not path.is_file() or path.stat().st_size==0:
+        return False
+    artwork.embed(path,key)
+    return True
+
+def download(key):
+    jobs[key] = 'Загружается'
+    jobs[key] = 'Готово' if fetch(key, exports.ROOT) else 'Не удалось скачать'
+
+def expire():
+    exports.cleanup()
+    timer=threading.Timer(900,expire)
+    timer.daemon=True
+    timer.start()
+
+if Path('/music').is_dir():
+    exports.cleanup(startup=True)
+    expire()
+
+@app.post('/export')
+def export():
+    d=request.json
+    try:
+        with lock:
+            if sum(m['state'] in ('queued','working') for _,m in exports.listing())>=20:
+                abort(429)
+            folder,meta=exports.create(d)
+            pool.submit(exports.build,folder,meta,d['tracks'],fetch)
+            return dict(id=meta['id'])
+    except (TypeError,ValueError):
+        abort(400)
 
 @app.post('/')
 def queue():
