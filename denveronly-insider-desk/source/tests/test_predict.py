@@ -524,3 +524,66 @@ def test_a_deposit_is_not_profit(gamma, poly):
     db.kv_set("predict_live_cash", {"usd": 0, "ts": 0})
     run(predict.upkeep())
     assert predict.view()["day_stop"] is False
+
+
+def test_replay_periods_share_cutoff_and_reset_balance(monkeypatch):
+    now = db.now()
+    monkeypatch.setattr(db, "now", lambda: now)
+    config.set_many({"predict_min_wallets": 3, "predict_min_score": 40})
+    for w in (A, B, C):
+        predict.remember(w, [_hist(w, f"old{i}", "Yes", now - 90 * 86400 - i, won=i % 3 != 0)
+                             for i in range(40)])
+        for age in (61, 60, 31, 30, 11, 10, 1, -1):
+            predict.remember(w, [_hist(w, f"age{age}", "Yes", now - age * 86400)])
+    bt = predict.backtest()
+    assert [(p["days"], p["bets"]) for p in bt["periods"]] == [(10, 2), (30, 4), (60, 6)]
+    for p in bt["periods"]:
+        assert p["profit"] == predict.backtest(p["days"])["current"]["profit"]
+        assert "list" not in p
+    assert not predict.stale_replay(bt)
+    assert predict.stale_replay({"ts": now})
+    config.set_many({"predict_min_wallets": 4})
+    assert predict.stale_replay(bt)
+    assert predict.view()["backtest"] is None
+    assert all(p["bets"] == 0 and p["roi"] is None for p in predict.backtest()["periods"])
+
+
+def test_forward_tracks_only_automatic_entries_and_complete_exits(gamma):
+    rank(**{w: (w, good()) for w in (A, B, C)})
+    for w in (A, B, C):
+        buy(w)
+    run(predict.run_once())
+    t = db.one("SELECT * FROM predict_trades WHERE side='BUY'")
+    assert t["rule_run"] == predict.rule_run()["id"]
+    db.run("INSERT INTO predict_trades(ts,side,token_id,shares,usd) VALUES(1,'BUY','manual',2,1)")
+    db.run("INSERT INTO predict_trades(ts,side,token_id,shares,usd) VALUES(2,'SELL',?,?,?)",
+           (t["token_id"], t["shares"]/2, t["usd"]))
+    f = predict.forward_results()
+    assert f["opened"] == 1 and f["closed"] == 0 and f["roi"] is None
+    db.run("INSERT INTO predict_trades(ts,side,token_id,shares,usd) VALUES(3,'REDEEM',?,?,?)",
+           (t["token_id"], t["shares"]/2, t["usd"]))
+    f = predict.forward_results()
+    assert f["opened"] == 0 and f["won"] == f["closed"] == 1
+    assert f["roi"] == 100 and f["profit"] == t["usd"]
+    predict.backtest()
+    assert predict.forward_results() == f
+    predict.reset_dry()
+    assert predict.forward_results()["closed"] == 0
+
+
+def test_forward_rule_changes_isolate_old_positions_even_in_same_second(monkeypatch):
+    now = db.now()
+    monkeypatch.setattr(db, "now", lambda: now)
+    first = predict.rule_run()
+    db.run("INSERT INTO predict_trades(ts,side,token_id,shares,usd,rule_run) VALUES(?, 'BUY','old',2,1,?)",
+           (now, first["id"]))
+    config.set_many({"predict_min_wallets": 4})
+    assert predict.forward_results()["opened"] == 0
+    config.set_many({"predict_min_wallets": first["config"]["min_wallets"]})
+    db.run("INSERT INTO predict_trades(ts,side,token_id,shares,usd) VALUES(?, 'REDEEM','old',2,2)", (now,))
+    assert predict.forward_results()["closed"] == 0
+    second = predict.rule_run()
+    assert second["id"] != first["id"]
+    db.kv_set("predict_paper_strategy", "Classic")
+    assert predict.rule_run()["id"] != second["id"]
+    assert predict.portfolio()["pnl"] == 1

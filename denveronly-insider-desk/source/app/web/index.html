@@ -411,6 +411,13 @@ nav.tabs{overflow-x:auto;min-width:0}nav.tabs button{flex:none;white-space:nowra
 .ai-scroll{overflow:auto;margin-top:18px}.ai-scroll table{white-space:nowrap;width:100%}
 .ai-scroll td,.ai-scroll th{padding:10px;text-align:right;font-variant-numeric:tabular-nums}
 .ai-scroll td:first-child,.ai-scroll th:first-child{text-align:left}
+#pr-periods .compact-periods {display:none}
+@media(max-width:700px) {
+  #pr-periods .wide-periods {display:none}
+  #pr-periods .compact-periods {display:table;table-layout:fixed}
+  #pr-periods .compact-periods :is(td,th) {padding:7px 2px;overflow-wrap:anywhere}
+  #pr-periods .compact-periods :is(td,th):first-child {width:27%}
+}
 </style></head>
 <body>
 <header class="bar">
@@ -516,8 +523,9 @@ nav.tabs{overflow-x:auto;min-width:0}nav.tabs button{flex:none;white-space:nowra
       <p id="pr-real" style="margin:0 0 10px;font-size:15px" hidden></p>
       <div id="pr-eq"></div>
     </div>
+    <section class="panel" style="margin-top:14px" id="pr-forward"></section>
     <details class="panel" style="margin-top:14px" id="pr-bt-box">
-      <summary><h2 style="display:inline">History replay (not your money): the last 60 days with your rule <small id="pr-bt-sub"></small></h2></summary>
+      <summary><h2 style="display:inline">Classic · сравнение за 10, 30 и 60 дней <small id="pr-bt-sub"></small></h2></summary>
       <div id="pr-bt" style="margin-top:10px"></div>
     </details>
     <div class="grid2">
@@ -2001,6 +2009,7 @@ function renderPredict(d) {
   if (d.history.length < 2) $("pr-eq").replaceChildren(h("p", { class: "muted", style: "margin:0" }, d.enabled
     ? "The line starts after the first bet, or within the hour." : "Press ▶ Start to begin. A point is added whenever the balance changes."));
   else drawBalance($("pr-eq"), d.history, live ? d.history[0].equity : p.start);
+  renderForward(d);
   renderBacktest(d);
 
   const mx = d.max, heldConds = new Set(d.held.map((x) => (x.condition_id || "").toLowerCase()));
@@ -2074,11 +2083,62 @@ function renderPredict(d) {
 
   $("pr-hint").textContent = "Исторический тест относится к Classic. Выбор алгоритма влияет только на новые автоматические входы в симуляции.";
 }
+function renderForward(d) {
+  const f = d.forward, r = d.rule, target = $("pr-forward");
+  if (!f) { target.replaceChildren(); return; }
+  const since = new Date(f.since * 1000).toLocaleString("ru-RU");
+  const metric = (label, value, color) => h("div", {},
+    h("div", { class: "muted", style: "font-size:12px;margin-bottom:5px" }, label),
+    h("b", { class: color || "", style: "font-size:18px" }, value));
+  target.replaceChildren(
+    h("h2", {}, "Новые ставки · " + f.strategy, h("small", {}, d.mode === "live" ? "Реальные" : "Симуляция")),
+    h("p", { class: "muted", style: "margin:0 0 14px" },
+      `С ${since} · ${r.min_wallets}+ кошельков · ${f.strategy === "AI" ? "без порога баллов" : "балл " + r.min_score + "+"}`),
+    h("div", { style: "display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:14px" },
+      metric("Открыто", f.opened), metric("Закрыто", f.closed),
+      metric("Победы", f.win_rate == null ? "—" : f.win_rate + "%"),
+      metric("ROI", pct(f.roi), tone(f.roi)),
+      metric("Прибыль", f.closed ? signed2(f.profit) : "—", tone(f.profit))),
+    h("p", { class: "hint", style: "margin:12px 0 0" },
+      "Только автоматические входы с начала серии. Изменение правила или стратегии начинает новую серию. " +
+      "ROI и прибыль учитывают полностью закрытые позиции. " +
+      (f.strategy === "Hybrid" ? "Без свежего прогноза Hybrid использует Classic. " : "") +
+      (!f.closed ? "Ждём первого закрытия." : f.closed < 30 ? "Пока менее 30 закрытых ставок." : "")));
+}
+function periodTable(bt) {
+  const rows = bt.periods.map(p => {
+    const short = !bt.span.from_ts || bt.span.from_ts > bt.ts - p.days * 86400;
+    const notes = [short && "Неполная история", !p.bets ? "Нет ставок" : p.bets < 30 && "Менее 30 ставок"].filter(Boolean);
+    return h("tr", {},
+      h("td", {}, h("b", {}, p.days + " дней"), notes.length ? h("div", { class: "muted", style: "font-size:12px" }, notes.join(" · ")) : ""),
+      h("td", {}, fmt(p.bets)), h("td", {}, p.win_rate == null ? "—" : p.win_rate + "%"),
+      h("td", { class: tone(p.roi) || "" }, pct(p.roi)),
+      h("td", { class: tone(p.profit) || "" }, p.bets ? signed2(p.profit) : "—"),
+      h("td", {}, p.bets ? p.max_drawdown + "%" : "—"), h("td", {}, usd2(p.end)));
+  });
+  const compact = h("table", { class: "plain compact-periods" },
+    h("thead", {}, h("tr", {}, h("th", {}, "Период"), bt.periods.map(p => h("th", {}, p.days + " дн.")))),
+    h("tbody", {}, ["Ставки", "Победы", "ROI", "Прибыль", "Просадка", "Баланс"].map((name, i) =>
+      h("tr", {}, h("td", {}, name), rows.map(row => row.cells[i + 1].cloneNode(true))))));
+  const warnings = rows.map((row, i) => row.cells[0].querySelector(".muted")
+    ? bt.periods[i].days + " дн. · " + row.cells[0].querySelector(".muted").textContent : "");
+  if (warnings.some(Boolean)) compact.append(h("tfoot", {}, h("tr", {}, h("td", { colspan: 4, class: "muted" },
+    warnings.filter(Boolean).map(t => h("div", {}, t))))));
+  return h("div", { id: "pr-periods", style: "margin:12px 0 20px" },
+    h("b", {}, `Classic · ${bt.current.min_wallets}+ кошельков · балл ${bt.current.min_score}+`),
+    compact,
+    h("div", { class: "wide-periods", style: "overflow-x:auto;margin-top:8px" }, h("table", { class: "plain" },
+      h("thead", {}, h("tr", {}, ["Период", "Ставки", "Победы", "ROI", "Прибыль", "Макс. просадка", "Баланс"].map(t => h("th", {}, t)))),
+      h("tbody", {}, rows))),
+    h("p", { class: "hint" }, "Периоды пересекаются. Каждый расчёт начинается с " + usd2(bt.start) +
+      ". Используется сегодняшний список кошельков. Прогнозы CatBoost в историю не включены."),
+    h("b", {}, "Все правила · 60 дней"));
+}
 function renderBacktest(d) {
   const bt = d.backtest, box = $("pr-bt"), r = d.rule;
   const run = h("button", { type: "button", class: "ghost", style: "font-size:12px;margin-left:8px", onclick: async (e) => {
-    e.currentTarget.disabled = true; e.currentTarget.textContent = "replaying…";
-    try { renderPredict(await api("/api/predict/backtest", { method: "POST" })); } catch (err) { e.currentTarget.textContent = err.message; } } }, "↻ Run again");
+    const button = e.currentTarget; button.disabled = true; button.textContent = "replaying…";
+    try { renderPredict(await api("/api/predict/backtest", { method: "POST" })); } catch (err) { button.disabled = false; button.textContent = err.message; } } }, "↻ Run again");
   if (!bt) {
     $("pr-bt-sub").replaceChildren();
     box.replaceChildren(h("p", { class: "muted", style: "margin:0" }, d.backtest_running ? "Replaying the history in the background… this can take a minute."
@@ -2115,6 +2175,7 @@ function renderBacktest(d) {
       ? [`Your rule (${r.min_wallets}+ wallets, score ${r.min_score}+) would have made `, h("b", { class: tone(c.profit) || "" }, signed2(c.profit)),
         ` on ${usd2(bt.start)}: ${c.bets} bets, ${c.win_rate ?? "–"}% won, ROI ${pct(c.roi)}, worst drop ${c.max_drawdown}%.`]
       : `Your rule (${r.min_wallets}+ wallets, score ${r.min_score}+) would not have made a single bet in this history.`),
+    !stale && bt.periods ? periodTable(bt) : "",
     (c.curve || []).length >= 2 ? h("div", { id: "pr-bt-eq" }) : "",
     h("div", { style: "overflow-x:auto" }, grid),
     list.length ? h("details", {}, h("summary", {}, `The ${list.length} newest backtest bets of your rule`), h("table", { class: "plain" },

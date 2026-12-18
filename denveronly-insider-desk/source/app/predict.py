@@ -389,6 +389,42 @@ def loss_stopped(equity: float) -> bool:
     return lim > 0 and start > 0 and equity < start * (1 - lim / 100)
 
 
+def rule_run() -> dict[str, Any]:
+    """Persist a separate series per ledger. Old buys never acquire the new ID."""
+    mode = kind()
+    strategy = "Classic" if mode == "live" else predict_ai.selected()
+    values = _OPTS.get() or opts()
+    ignored = {"telegram", "enabled", "interval_s", "mode",
+               "account" if mode == "dry" else "dry_balance"}
+    signature = {k: v for k, v in values.items() if k not in ignored}
+    key = "predict_series_" + mode
+    run = db.kv_get(key, {})
+    if run.get("config") != signature or run.get("strategy") != strategy:
+        run = dict(id=run.get("id", 0) + 1, since=db.now(), config=signature, strategy=strategy)
+        db.kv_set(key, run)
+    return run
+
+
+def forward_results() -> dict[str, Any]:
+    run = rule_run()
+    # A token is bought at most once per ledger. Include partial exits only once fully closed.
+    rows = db.all("""SELECT token_id,
+        SUM(CASE WHEN side='BUY' THEN usd ELSE 0 END) cost,
+        SUM(CASE WHEN side='BUY' THEN -usd ELSE usd END) pnl,
+        SUM(CASE WHEN side='BUY' THEN shares ELSE -shares END) remaining
+        FROM predict_trades WHERE mode=? GROUP BY token_id
+        HAVING MAX(rule_run)=?""", (kind(), run["id"]))
+    closed = [r for r in rows if r["remaining"] <= 1e-7]
+    cost = sum(r["cost"] for r in closed)
+    pnl = sum(r["pnl"] for r in closed)
+    won = sum(r["pnl"] > .005 for r in closed)
+    lost = sum(r["pnl"] < -.005 for r in closed)
+    return dict(since=run["since"], strategy=run["strategy"], opened=len(rows)-len(closed),
+                closed=len(closed), won=won, lost=lost, profit=round(pnl, 2),
+                win_rate=round(100 * won / (won + lost), 1) if won + lost else None,
+                roi=round(100 * pnl / cost, 1) if cost else None)
+
+
 def reset_dry() -> int:
     """Forget the simulated bets and their graph. Live trades are never touched."""
     n = db.one("SELECT COUNT(*) AS n FROM predict_trades WHERE mode='dry'")["n"]
@@ -396,6 +432,7 @@ def reset_dry() -> int:
         db.run(f"DELETE FROM {t} WHERE mode='dry'")
     db.run("DELETE FROM predict_picks WHERE key NOT LIKE 'live:%'")
     db.run("DELETE FROM kv WHERE key='predict_day'")
+    db.run("DELETE FROM kv WHERE key='predict_series_dry'")
     _log(f"dry run started over ({n} simulated trades erased)")
     return n
 
@@ -852,6 +889,7 @@ async def run_once() -> str | None:
 
 
 async def _run_once() -> str | None:
+    series = rule_run()  # capture before the first await, together with this scan's settings
     await upkeep()
     try:
         for r in await follow_exits():
@@ -877,7 +915,7 @@ async def _run_once() -> str | None:
     info = await markets([c["condition_id"] for c in fresh_cands], closed_too=True) if fresh_cands else {}
     p = portfolio()
     live = p["mode"] == "live"
-    strategy = "Classic" if live else predict_ai.selected()
+    strategy = series["strategy"]
     stopped = p["equity"] is not None and loss_stopped(result_equity(p))
     cash = p["cash"]
     made = 0
@@ -949,7 +987,7 @@ async def _run_once() -> str | None:
         else:
             fill = min(0.99, price + FILL_SLIP)
             shares = round(usd / fill, 4)
-        row = {"ts": db.now(), "mode": p["mode"], "pick_id": pid, "side": "BUY", "token_id": side["token_id"], "condition_id": c["condition_id"],
+        row = {"ts": db.now(), "mode": p["mode"], "pick_id": pid, "rule_run": series["id"], "side": "BUY", "token_id": side["token_id"], "condition_id": c["condition_id"],
                "outcome": c["outcome"], "title": c.get("title") or "", "slug": c.get("slug") or "", "event_slug": c.get("event_slug") or "",
                "usd": usd, "shares": shares, "price": fill, "score": sc,
                "reason": f"score {sc}: " + "; ".join(why[:2]), "order_id": fill_res.get("order_id") or ""}
@@ -1059,11 +1097,11 @@ class _Record:
                 "roi": round(100 * pnl / cost, 1) if cost > 0 else None, "pnl": pnl, "avg_bet": cost / n if n else 0}
 
 
-def _events(days: int, conn: sqlite3.Connection, names: dict[str, str]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def _events(days: int, conn: sqlite3.Connection, names: dict[str, str], as_of: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Every market outcome of the last `days` that a rated wallet bet on, with who was in (and how good each was
     then) and how it ended. Reads through `conn`, which may be a connection of the backtest's own thread."""
     cur = conn.execute("SELECT wallet, condition_id, outcome, cost, pnl, avg_price, exit_price, ts FROM predict_history "
-                       "WHERE state IN ('won','lost','flat') AND cost >= 1")
+                       "WHERE state IN ('won','lost','flat') AND cost >= 1 AND ts<=?", (as_of,))
     cur.row_factory = None   # plain tuples: a few hundred thousand rows must stay small
     rows = []
     while batch := cur.fetchmany(5000):
@@ -1072,7 +1110,7 @@ def _events(days: int, conn: sqlite3.Connection, names: dict[str, str]) -> tuple
     for r in rows:
         by_w[r[0]].append(r)
     rec = {w: _Record(v) for w, v in by_w.items()}
-    floor = db.now() - days * 86400
+    floor = as_of - days * 86400
     groups: dict[tuple[str, str], list[tuple[Any, ...]]] = defaultdict(list)
     for r in rows:
         groups[(r[1], r[2])].append(r)
@@ -1172,20 +1210,41 @@ def _simulate(events: list[dict[str, Any]], min_wallets: int, min_score: int, ke
     return out
 
 
+def replay_inputs(o: dict[str, Any]) -> dict[str, Any]:
+    return {k: o[k] for k in ("min_wallets", "min_score", "dry_balance", "min_usd", "max_price",
+                               "min_price", "daily_loss_pct", "bet_pct", "max_bet_usd", "max_move",
+                               "min_resolved", "min_roi")}
+
+
+def stale_replay(bt) -> bool:
+    return not bt or not bt.get("periods") or bt.get("inputs") != replay_inputs(_OPTS.get() or opts())
+
+
 def _compute(days: int, o: dict[str, Any], names: dict[str, str], path: str | None) -> dict[str, Any]:
     """The backtest itself: pure arithmetic on a read of the history. Runs in a thread with a connection of its own."""
     with settings(o):
         conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True) if path else db.conn()
         try:
-            events, span = _events(days, conn, names)
+            as_of = db.now()
+            events, span = _events(max(days, BT_DAYS), conn, names, as_of)
         finally:
             if path:
                 conn.close()
-        grid = [_simulate(events, w, sc) for w in GRID_WALLETS for sc in GRID_SCORES]
-        mine = _simulate(events, int(cfg("min_wallets")), int(cfg("min_score")), keep=True)
+        def window(n: int):
+            cutoff = as_of - n * 86400
+            return [e for e in events if e["ts"] >= cutoff]
+
+        selected = window(days)
+        grid = [_simulate(selected, w, sc) for w in GRID_WALLETS for sc in GRID_SCORES]
+        thresholds = int(cfg("min_wallets")), int(cfg("min_score"))
+        mine = _simulate(selected, *thresholds, keep=True)
+        periods = []
+        for n in (10, 30, 60):
+            result = mine if n == days else _simulate(window(n), *thresholds)
+            periods.append(dict(days=n, **{k: v for k, v in result.items() if k not in ("curve", "list")}))
     fair = [g for g in grid if g["bets"] >= 10 and g["min_wallets"] >= 2]
     best = max(fair, key=lambda g: (g["profit"], -g["max_drawdown"]), default=None)
-    return {"ts": int(time.time()), "days": days, "span": span, "grid": grid, "current": mine,
+    return {"ts": as_of, "days": days, "periods": periods, "inputs": replay_inputs(o), "span": span, "grid": grid, "current": mine,
             "best": {"min_wallets": best["min_wallets"], "min_score": best["min_score"]} if best else None,
             "start": float(o["dry_balance"])}
 
@@ -1274,7 +1333,7 @@ def _view() -> dict[str, Any]:
     proven, ranked = proven_wallets()
     bt = db.kv_get("predict_backtest")
     hist = db.one("SELECT COUNT(*) AS n, COUNT(DISTINCT wallet) AS w, MIN(ts) AS t FROM predict_history")
-    return {"strategy": predict_ai.selected(), "enabled": bool(cfg("enabled")), "mode": p["mode"], "account": _acct_label(),
+    return {"forward": forward_results(), "strategy": predict_ai.selected(), "enabled": bool(cfg("enabled")), "mode": p["mode"], "account": _acct_label(),
             "live_cash_ts": (db.kv_get("predict_live_cash") or {}).get("ts"), "portfolio": p, "held": held, "history": history(),
             "picks": picks, "trades": trades, "max": MAX,
             "proven": sorted(({"wallet": w, **v} for w, v in proven.items()), key=lambda x: -x["q"]), "ranked": len(ranked),
@@ -1285,4 +1344,4 @@ def _view() -> dict[str, Any]:
             "day_stop": loss_stopped(result_equity(p)) if p["bets"] and p["equity"] is not None else False,
             "result": ({"start": live_base()[0], "pnl": round(p["pnl"] - live_base()[1], 2)} if p["mode"] == "live" and live_base() else None),
             "stopped": None if cfg("enabled") else db.kv_get("predict_stopped"),
-            "backtest": bt, "backtest_running": backtest_running(), "history_rows": {"bets": hist["n"], "wallets": hist["w"], "from_ts": hist["t"]}}
+            "backtest": None if stale_replay(bt) else bt, "backtest_running": backtest_running(), "history_rows": {"bets": hist["n"], "wallets": hist["w"], "from_ts": hist["t"]}}

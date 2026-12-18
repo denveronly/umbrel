@@ -248,6 +248,7 @@ _ADDED = [
     ("whale_trades", "outcome_index", "INTEGER"),
     ("predict_trades", "mode", "TEXT NOT NULL DEFAULT 'dry'"),   # 1.14.0: live PredictBOT
     ("predict_trades", "order_id", "TEXT"),
+    ("predict_trades", "rule_run", "INTEGER"),  # only automatic entries from 1.19.1 onward
     ("predict_equity", "mode", "TEXT NOT NULL DEFAULT 'dry'"),
 ]
 

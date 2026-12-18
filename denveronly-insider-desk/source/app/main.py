@@ -115,6 +115,7 @@ async def _loop(d: Desk, delay: float) -> None:
 async def lifespan(app: FastAPI):
     db.connect()
     lab.init()
+    predict.rule_run()
     if os.environ.get("DESK_NO_BOTS") != "1":
         auth.bootstrap(config.DATA_DIR)
         # Первый запуск после обновления не возобновляет торговлю сам.
@@ -630,6 +631,8 @@ async def put_settings(values: dict[str, Any] = Body(...)) -> dict[str, Any]:
         config.set_many(values)
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
+    if any(k.startswith("predict_") for k in values):
+        predict.rule_run()
     llm.resume()  # a new token or model should be tried straight away
     if any(k.startswith(("copy", "polymarket")) for k in values):
         BY_NAME["copy"].kick.set()
@@ -658,6 +661,7 @@ async def ai_strategy(body: dict):
     if body.get("mode") not in predict_ai.MODES:
         raise HTTPException(400, "Unknown paper strategy")
     db.kv_set("predict_paper_strategy", body["mode"])
+    predict.rule_run()
     return {"mode": predict_ai.selected()}
 
 
@@ -665,7 +669,7 @@ async def ai_strategy(body: dict):
 async def predict_view() -> dict[str, Any]:
     """PredictBOT: balance, open bets, scored outcomes, simulated trades and the backtest."""
     bt = db.kv_get("predict_backtest")
-    if (not bt or db.now() - bt.get("ts", 0) > BACKTEST_EVERY) and not predict.backtest_running() \
+    if (predict.stale_replay(bt) or db.now() - bt.get("ts", 0) > BACKTEST_EVERY) and not predict.backtest_running() \
             and db.one("SELECT 1 AS x FROM predict_history LIMIT 1"):
         _bg(predict.backtest_async())   # in its own thread: the page answers now and shows it when done
     d = predict.view()
