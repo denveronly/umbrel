@@ -143,7 +143,7 @@ function historyList(){try{return JSON.parse(localStorage.getItem('recent')||'[]
 function remember(list){try{localStorage.setItem('recent',JSON.stringify(list.slice(0,15)))}catch{}}
 async function state(){
  connected=!!(await api('state'))?.connected
- $('#profile').textContent=connected?'● Google подключён':'Подключить Google'
+ $('#profile').textContent=connected?'Google · аккаунт':'Подключить Google'
 }
 let dragged=null, revision=0
 function dropzone(node,allowed,action){
@@ -177,7 +177,8 @@ async function studio(n,focus){
  let wait=el('p','Загружаю плейлисты…',items)
  let lists=await api('list');if(n!==page)return
  wait.remove()
- if(!lists){el('p','Проверьте подключение Google.',pane);btn('Аккаунт',account,pane);return}
+ if(!lists){$('#profile').textContent='Google · ошибка';el('p','Библиотека недоступна.',pane);btn('Аккаунт',account,pane);return}
+ $('#profile').textContent='● Google подключён'
  lists=lists.filter(l=>l.playlistId)
  let selected,active,buttons=new Map()
  filter.oninput=()=>{for(let l of lists)buttons.get(l).hidden=!l.title.toLowerCase().includes(filter.value.trim().toLowerCase())}
@@ -265,7 +266,7 @@ async function studio(n,focus){
  }
  }
  if(lists.length)await show(lists.find(l=>l.playlistId===focus)||lists[0])
- else el('p','Создайте первый плейлист кнопкой «＋».',pane)
+ else el('p','На этом канале нет собственных плейлистов. Проверьте выбранный канал YouTube или создайте список кнопкой «＋».',pane)
 }
 async function library(focus){
  let n=view('Плейлисты',1)

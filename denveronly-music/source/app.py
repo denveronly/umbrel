@@ -1,3 +1,4 @@
+from youtube import Library, LibraryError
 import os, json, re, threading, requests
 from pathlib import Path
 from flask import Flask, request, abort
@@ -25,8 +26,7 @@ def home():
     return Path(__file__).with_name('index.html').read_text()
 
 def connect():
-    key, secret = json.loads(client.read_text())
-    return YTMusic(token, oauth_credentials=OAuthCredentials(client_id=key, client_secret=secret))
+    return Library(client, token)
 
 from flask import send_from_directory
 from ytmusicapi.auth.oauth.token import RefreshingToken
@@ -120,7 +120,7 @@ def handle(d):
         if op == 'open':
             return y.get_playlist(p, limit=None)
         if op == 'search':
-            return y.search(d['q'], filter='songs', limit=15)
+            return YTMusic().search(d['q'], filter='songs', limit=15)
         if op == 'create':
             pid = y.create_playlist(d['title'], '', privacy_status='PRIVATE')
             if isinstance(pid, str):
@@ -165,6 +165,10 @@ def handle(d):
         if result != 'STATUS_SUCCEEDED':
             return dict(error='Изменение не подтверждено. Обновите список и проверьте права.')
         return dict(ok=True)
+    except LibraryError as exc:
+        return dict(error=str(exc))
+    except requests.RequestException:
+        return dict(error='Сервер Umbrel не смог связаться с сервисом. Проверьте интернет и DNS.')
     except FileNotFoundError:
         return dict(error='Откройте «Аккаунт» для входа в Google.')
     except Exception as exc:

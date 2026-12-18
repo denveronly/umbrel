@@ -4,8 +4,8 @@ name: Music Shelf
 tagline: Редактор плейлистов YouTube Music и домашний MP3-плеер
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-music/icon.svg
 category: media
-version: "0.3.0"
-releaseNotes: Автозагрузка библиотеки, перенос и копирование песен перетаскиванием, скачивание плейлистов и альбомов.
+version: "0.3.1"
+releaseNotes: Личные плейлисты через YouTube Data API v3. Проверка подключения и диагностика ошибок.
 port: 60089
 description: >-
   Создавайте и редактируйте плейлисты через Google OAuth. Сохраняйте разрешённые

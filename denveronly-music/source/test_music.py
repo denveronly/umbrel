@@ -63,3 +63,16 @@ class Tests(unittest.TestCase):
         y.remove_playlist_items.return_value='STATUS_SUCCEEDED'
         self.assertTrue(app.handle(data)['ok'])
         y.remove_playlist_items.assert_called_once_with('a',[dict(videoId='song',setVideoId='item')])
+
+    def test_official_api(self):
+        from youtube import Library
+        from unittest.mock import Mock
+        y = Library.__new__(Library)
+        item = dict(id='one',snippet=dict(title='Playlist'))
+        y.call = Mock(side_effect=[dict(items=[item],nextPageToken='second'),dict(items=[])])
+        self.assertEqual(y.get_library_playlists()[0]['playlistId'],'one')
+        self.assertEqual(y.call.call_args.kwargs['pageToken'],'second')
+        y.call = Mock()
+        y.get_playlist = Mock(return_value=dict(tracks=[dict(setVideoId=i,videoId=i) for i in 'abc']))
+        y.edit_playlist('p',moveItem=('a','c'))
+        self.assertEqual(y.call.call_args.args[2]['snippet']['position'],1)
