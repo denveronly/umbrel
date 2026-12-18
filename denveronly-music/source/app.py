@@ -17,7 +17,7 @@ def guard():
 @app.after_request
 def protect(response):
     response.headers['Cache-Control'] = 'no-store'
-    response.headers['Content-Security-Policy'] = "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+    response.headers['Content-Security-Policy'] = "default-src 'self'; img-src 'self' https://*.ytimg.com https://*.googleusercontent.com https://*.ggpht.com; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'"
     return response
 
 @app.get('/')
@@ -95,8 +95,19 @@ def handle(d):
         op = d['op']
         if op in ('login','finish','logout','offline','download'):
             return local(op,d)
-        y = connect()
         p = d.get('p')
+        if op == 'state':
+            return dict(connected=client.exists() and Path(token).exists())
+        if op == 'public':
+            if not isinstance(p, str) or not re.fullmatch('[A-Za-z0-9_-]{10,100}', p):
+                return dict(error='Проверьте ссылку на плейлист.')
+            try:
+                result = YTMusic().get_playlist(p, limit=None)
+                result['owned'] = False
+                return result
+            except Exception:
+                return dict(error='Список недоступен. Проверьте интернет и доступ по ссылке.')
+        y = connect()
         if op == 'list':
             return y.get_library_playlists(limit=None)
         if op == 'open':

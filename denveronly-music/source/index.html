@@ -1,22 +1,64 @@
-<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Музыка · Umbrel</title>
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Music Shelf</title>
 <style>
-*{box-sizing:border-box}body{margin:auto;max-width:930px;background:#111219;color:#f4f4fc;font:16px system-ui;padding:5vw 18px 160px}
-nav,section,article,footer{display:flex;align-items:center;gap:9px;flex-wrap:wrap}nav{margin-bottom:30px}strong{font-size:24px;margin-right:auto}strong:first-letter,a{color:#bcabff}
-button,input{background:#282a37;border:0;padding:11px 15px;border-radius:13px;color:inherit;font:inherit;max-width:100%}button{cursor:pointer}button:hover,button.active{background:#bbffce;color:#12221b}input{flex:1;min-width:130px}
-article{padding:14px 0;border-bottom:1px solid #30313c}span{flex:1;min-width:135px;overflow-wrap:anywhere}small,p{color:#b9bbcb}small{display:block;margin-top:4px}
-footer{position:fixed;bottom:0;left:0;width:100%;padding:16px 5%;background:#20212b}audio{width:min(100%,500px)}#msg{color:#ffcd90;min-height:24px;margin:12px 0}h2{overflow-wrap:anywhere}
+*{box-sizing:border-box}
+:root{color-scheme:dark;--mint:#bbf5bd;--dim:#a4a6b0;--line:#ffffff14}
+body{margin:0;color:#f6f6f8;background:#111216;font:15px/1.5 -apple-system,BlinkMacSystemFont,system-ui,sans-serif}
+nav{position:fixed;inset:0 auto 0 0;width:218px;background:#18191e;padding:32px 18px;border-right:1px solid var(--line)}
+strong{display:flex;align-items:center;gap:10px;font-size:21px;letter-spacing:-.7px;margin:0 8px 48px}
+.logo{background:var(--mint);color:#162c21;border-radius:12px;width:36px;height:36px;display:grid;place-items:center}
+svg{width:20px;height:20px;vertical-align:middle;flex:none}
+button,a,input{border:0;font:inherit;border-radius:12px;color:inherit;padding:11px 16px;min-width:0}
+button,a{display:inline-flex;align-items:center;justify-content:center;gap:8px;background:#ffffff0d;cursor:pointer;text-decoration:none;transition:background .18s}
+button:hover,a:hover{background:#ffffff20}button:disabled{opacity:.5;cursor:wait}
+nav button{justify-content:flex-start;background:none;width:100%;margin:3px 0;color:#c0c1cd;gap:13px}
+nav .active{background:#bbf5bd14;color:var(--mint)}
+nav small,.eyebrow{font-size:11px;text-transform:uppercase;font-weight:650;letter-spacing:1.7px;margin:0 12px 12px}
+.shell{margin-left:218px;padding:32px clamp(24px,4vw,70px) 150px;max-width:1450px}
+header,section,article,footer,.identity{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{justify-content:space-between;margin-bottom:26px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(26px,3vw,39px);letter-spacing:-1.3px}
+h2{font-size:22px;letter-spacing:-.5px;margin:32px 0 14px;overflow-wrap:anywhere}
+small,p,.muted{display:block;color:var(--dim)}small{font-size:13px;margin-top:3px}
+p{max-width:620px;margin:8px 0 18px}input{background:#11121699;border:1px solid var(--line);flex:1;min-width:min(200px,100%);max-width:100%}
+:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
+.hero{isolation:isolate;position:relative;overflow:hidden;border-radius:24px;background:linear-gradient(110deg,#273f39,#253739 55%,#375c51);padding:clamp(22px,3vw,42px);margin-bottom:26px}
+.hero:after{content:'';position:absolute;z-index:-1;width:350px;aspect-ratio:1;right:-45px;top:-70px;border-radius:50%;background:radial-gradient(circle,#27372d 1%,#c8f7a7 1.5% 16%,transparent 16.4%),repeating-radial-gradient(#101618 0 2px,#243033 3px 4px);box-shadow:-12px 18px 42px #0005;transform:rotate(-20deg) scaleX(.92)}
+.hero h2{font-size:clamp(24px,3vw,36px);margin:6px 0;letter-spacing:-1px}
+.hero p{color:#c3d4ce;max-width:55%}.eyebrow{color:var(--mint);margin:0}
+.hero section{max-width:66%}.primary{background:var(--mint);color:#15291b;font-weight:600}.primary:hover{background:#d9ffdd}
+article{padding:13px 0;border-bottom:1px solid var(--line);gap:14px}article button,article a{padding:9px;font-size:14px}
+.meta{flex:1;min-width:110px;overflow-wrap:anywhere;font-weight:550}.meta small{font-weight:400}
+.art{width:48px;height:48px;flex:none;border-radius:10px;display:grid;place-items:center;background:linear-gradient(135deg,#544c78,#312d42);object-fit:cover}
+article:nth-child(3n) .art{background:linear-gradient(130deg,#346257,#203033)}
+article:nth-child(3n+2) .art{background:linear-gradient(130deg,#945643,#3c2a37)}
+#msg:not(:empty){padding:12px 18px;border-radius:14px;color:#ffdab0;background:#382f29;margin-bottom:18px}
+footer{position:fixed;inset:auto 0 0;background:#202126f5;backdrop-filter:blur(18px);border-top:1px solid var(--line);padding:16px 4%;gap:14px}
+.identity{flex:1;min-width:0;flex-wrap:nowrap}.identity span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+audio{width:min(50vw,540px);height:42px}
+details,.panel{padding:22px;background:#1c1d23;border-radius:18px;margin:18px 0}summary{cursor:pointer;font-weight:600}
+.empty{padding:45px 10px;text-align:center;border:1px dashed #ffffff23;border-radius:20px;color:var(--dim)}
+@media(max-width:950px){.hero:after{right:-190px}.hero section,.hero p{max-width:80%}}
+@media(max-width:760px){
+nav{position:static;width:auto;display:flex;padding:10px;gap:2px}nav strong,nav small{display:none}nav button{justify-content:center;flex:1;font-size:13px;gap:5px;padding:10px 3px}
+.shell{margin:0;padding:18px 16px 165px}.hero:after{opacity:.22}.hero section,.hero p{max-width:100%}
+footer{gap:8px}audio{order:3;width:100%}article{gap:7px}article .art{width:36px;height:36px}article .meta{min-width:48%}article button,article a{font-size:12px;padding:7px}header button{font-size:12px;padding:8px}
+}
 </style>
-<nav><strong>♫ Музыка</strong><button onclick="library()">Плейлисты</button><button onclick="offline()">На диске</button><button onclick="account()">Аккаунт</button></nav>
-<div id="msg" role="status"></div><main></main>
-<footer hidden style="display:none"><span id="now"></span><audio controls></audio><button onclick="next()">Далее</button></footer>
+<nav><strong><i class="logo">♫</i>Music Shelf</strong><small>Медиатека</small>
+<button onclick="offline()">На диске</button><button onclick="library()">Плейлисты</button><button onclick="account()">Аккаунт</button></nav>
+<div class="shell"><header><h1></h1><button id="profile" onclick="account()">Подключение</button></header><div id="msg" role="status"></div><main></main></div>
+<footer><div class="identity"><i class="art">♫</i><span id="now">Выберите трек</span></div><button title="Предыдущий трек" onclick="skip(-1)">⏮</button><audio controls></audio><button title="Следующий трек" onclick="skip(1)">⏭</button></footer>
 <script>
 const $=s=>document.querySelector(s), main=$('main'), audio=$('audio')
-let page=0, playlist=[], current=0, timer
+let page=0, playlist=[], current=0, timer, connected=false
+const icons=['M4 4h16v16H4z M4 14h16 M8 17h1','M3 5h13 M3 10h10 M3 15h6 M19 8v10a3 3 0 1 1-3-3h3','M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M4 21a8 8 0 0 1 16 0']
+document.querySelectorAll('nav button').forEach((b,i)=>b.insertAdjacentHTML('afterbegin','<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"><path d="'+icons[i]+'"/></svg>'))
 function view(title,n){
  clearTimeout(timer);page++;main.replaceChildren();$('#msg').textContent=''
  document.querySelectorAll('nav button').forEach((b,i)=>b.classList.toggle('active',i===n))
- el('h2',title);return page
+ $('h1').textContent=title;return page
 }
 function el(tag,text='',parent=main){let e=document.createElement(tag);e.textContent=text;parent.append(e);return e}
 function btn(label,f,parent=main){let b=el('button',label,parent);b.onclick=async()=>{b.disabled=true;try{await f()}finally{b.disabled=false}};return b}
@@ -29,9 +71,20 @@ async function api(op,data={}){
  let x=await r.json();if(x.error)throw Error(x.error);return x
  }catch(e){if(n===page)$('#msg').textContent=e.message;return null}
 }
+function link(title,url,parent){
+ let a=el('a',title,parent);a.href=url;a.target='_blank';a.rel='noopener noreferrer';return a
+}
+function hero(tag,title,desc){
+ let h=el('div');h.className='hero';el('div',tag,h).className='eyebrow';el('h2',title,h);el('p',desc,h);return el('section','',h)
+}
 function row(t,parent=main){
- let r=el('article','',parent),s=el('span',t.title||'Без названия',r)
- el('small',t.status||t.artists?.map(a=>a.name).join(', ')||'',s);return r
+ let r=el('article','',parent),art=el('i','♫',r);art.className='art'
+ let url=t.thumbnails?.at(-1)?.url
+ if(url?.startsWith('https://')){
+ let img=new Image();img.className='art';img.alt='';img.referrerPolicy='no-referrer';img.loading='lazy';img.onload=()=>art.replaceWith(img);img.src=url
+ }
+ let s=el('div',t.title||'Без названия',r);s.className='meta'
+ el('small',t.status||t.artists?.map(a=>a.name).join(', ')||t.duration||'',s);return r
 }
 function save(t,r){
  if(!t.videoId)return
@@ -41,18 +94,45 @@ function save(t,r){
  if(x)b.textContent=x.status
  },r)
 }
+const youtube='https://music.youtube.com/library/playlists'
+function historyList(){try{return JSON.parse(localStorage.getItem('recent')||'[]')}catch{return []}}
+function remember(list){try{localStorage.setItem('recent',JSON.stringify(list.slice(0,15)))}catch{}}
+async function state(){
+ connected=!!(await api('state'))?.connected
+ $('#profile').textContent=connected?'● Google подключён':'Подключить Google'
+}
 async function library(){
- let n=view('Мои плейлисты',0)
+ let n=view('Плейлисты',1)
+ let bar=hero('YouTube Music','Открыть по ссылке','В YouTube Music выберите «Поделиться» и скопируйте ссылку на открытый или доступный по ссылке плейлист.')
+ let url=input('Ссылка на плейлист',bar)
+ let go=btn('Открыть',()=>{
+ let id=url.value.trim().match(/[?&]list=([\w-]{10,100})(?:[&#]|$)/)?.[1]
+ if(!id)return $('#msg').textContent='Вставьте ссылку с параметром list.'
+ return openList(id,true)
+ },bar);go.className='primary';url.onkeydown=e=>{if(e.key==='Enter')go.click()}
+ link('Мои списки в YouTube Music ↗',youtube,bar)
+ let recent=historyList()
+ if(recent.length){
+ el('h2','Недавно открытые')
+ for(let t of recent){let r=row(t);btn('Открыть',()=>openList(t.id,true),r);btn('Забыть',()=>{remember(recent.filter(a=>a.id!==t.id));library()},r)}
+ }
+ await state();if(n!==page)return
+ if(!connected){el('h2','Приватные плейлисты');el('p','Откройте их в YouTube Music или подключите Google для редактирования здесь.');btn('Настроить вход',account);return}
+ el('h2','Моя медиатека')
  btn('+ Новый приватный',async()=>{let title=prompt('Название')?.trim();if(title){let x=await api('create',{title});if(x)openList(x.id)}})
  let wait=el('p','Загрузка…'),list=await api('list');wait.remove()
  if(!list||page!==n)return
  for(let t of list)btn('Открыть',()=>openList(t.playlistId),row(t))
 }
-async function openList(p){
- let n=view('Загрузка…',0),x=await api('open',{p});if(page!==n)return
- if(!x){$('h2').textContent='Плейлист недоступен';return}
- $('h2').textContent=x.title
- let bar=el('section'),link=el('a','YouTube Music ↗',bar);link.href='https://music.youtube.com/playlist?list='+encodeURIComponent(p);link.target='_blank'
+async function openList(p,pub=false){
+ let n=view('Загрузка…',1),x=await api(pub?'public':'open',{p})
+ if(page!==n)return
+ if(!x){$('h1').textContent='Список недоступен';btn('Назад',library);return}
+ $('h1').textContent=x.title
+ if(pub)remember([{id:p,title:x.title},...historyList().filter(t=>t.id!==p)])
+ let bar=el('section');btn('← Все списки',library,bar)
+ link('Открыть в YouTube Music ↗','https://music.youtube.com/playlist?list='+encodeURIComponent(p),bar)
+ if(pub)btn('Обновить',()=>openList(p,true),bar)
  async function edit(op,data){if(await api(op,{p,...data})&&page===n)openList(p)}
  if(x.owned){
  btn('Переименовать',()=>{let title=prompt('Название',x.title)?.trim();if(title)return edit('rename',{title})},bar)
@@ -71,36 +151,52 @@ async function openList(p){
  if(t.videoId)btn('Убрать',()=>confirm('Убрать «'+t.title+'» из плейлиста?')&&edit('remove',{videoId:t.videoId,setVideoId:t.setVideoId}),r)
  })
 }
-function play(i){current=i;let t=playlist[i];$('footer').style.display='flex';$('#now').textContent=t.title;audio.src='/audio/'+t.videoId;audio.play().catch(()=>$('#msg').textContent='Не удалось начать воспроизведение')}
-function next(){if(playlist.length)play((current+1)%playlist.length)}
-audio.onended=()=>{if(current+1<playlist.length)next()}
+function play(i){current=i;let t=playlist[i];$('#now').textContent=t.title;audio.src='/audio/'+t.videoId;audio.play().catch(()=>$('#msg').textContent='Не удалось начать воспроизведение')}
+function skip(d){if(playlist.length)play((current+d+playlist.length)%playlist.length)}
+audio.onended=()=>{if(current+1<playlist.length)skip(1)}
 async function offline(){
- let n=view('На диске Umbrel',1)
- let box=el('section'),id=input('Ссылка YouTube или ID трека',box)
+ let n=view('На диске',0)
+ let box=hero('Umbrel  /  MP3','Сохранить музыку','Добавьте ссылку на трек, который разрешено скачать. Слушайте по домашней сети даже без интернета.')
+ let id=input('Ссылка YouTube или ID трека',box)
  btn('Скачать MP3',async()=>{let key=id.value.trim().match(/(?:^|[?&]v=|youtu\.be\/)([\w-]{11})(?:$|[?&#])/)?.[1]
  if(!key)return $('#msg').textContent='Проверьте ссылку'
  if(confirm('У вас есть разрешение скачать этот трек?')&&await api('download',{videoId:key,name:key}))offline()},box)
+ box.lastChild.className='primary'
+ let bar=el('section'),q=input('Поиск по названию',bar),tracks=[]
+ let all=btn('▶ Слушать всё',()=>{playlist=tracks;play(0)},bar)
  let rows=el('div')
+ function render(list){
+ rows.replaceChildren()
+ let found=list.filter(t=>t.title.toLowerCase().includes(q.value.trim().toLowerCase()))
+ tracks=found.filter(t=>t.status==='Готово');all.disabled=!tracks.length
+ if(!found.length){el('div',list.length?'Ничего не найдено':'Здесь появятся скачанные треки',rows).className='empty';rows.style.marginTop='18px'}
+ found.forEach(t=>{let r=row(t,rows);if(tracks.includes(t))btn('▶ Слушать',()=>{playlist=tracks;play(tracks.indexOf(t))},r);else if(t.status.startsWith('Не'))save(t,r)})
+ }
+ all.disabled=true
  async function refresh(){
  let list=await api('offline');if(n!==page||!list)return
- rows.replaceChildren();if(!list.length)el('p','Здесь появятся скачанные треки.',rows)
- let ready=list.filter(t=>t.status==='Готово')
- list.forEach(t=>{let r=row(t,rows);if(ready.includes(t))btn('▶ Слушать',()=>{playlist=ready;play(ready.indexOf(t))},r);else if(t.status.startsWith('Не'))save(t,r)})
+ q.oninput=()=>render(list);render(list)
  if(list.some(t=>['В очереди','Загружается'].includes(t.status)))timer=setTimeout(refresh,3500)
  }
  refresh()
 }
 function account(){
- view('Подключить YouTube Music',2)
- el('p','В Google Cloud включите YouTube Data API v3 и создайте OAuth-клиент для телевизоров и устройств с ограниченным вводом. Пароль Google вводите только на сайте Google.')
- let bar=el('section'),key=input('Client ID',bar),secret=input('Client secret',bar);secret.type='password'
+ view('Аккаунт',2)
+ let bar=hero('Через браузер','YouTube Music','Войдите на сайте Google и редактируйте списки там. Для просмотра здесь скопируйте ссылку на доступный плейлист. Сессия останется в браузере.')
+ link('Открыть YouTube Music ↗',youtube,bar).className='primary'
+ btn('Вставить ссылку',library,bar)
+ let panel=el('details');el('summary','Приватные списки и редактирование в Music Shelf · OAuth',panel)
+ el('p','Включите YouTube Data API v3 и создайте OAuth-клиент типа TVs and Limited Input devices. Используйте защищённое соединение с Umbrel.',panel)
+ link('Google Cloud ↗','https://console.cloud.google.com/auth/clients',panel)
+ let fields=el('section','',panel),key=input('Client ID',fields),secret=input('Client secret',fields);secret.type='password'
+ let result=el('div','',panel)
  btn('Получить код',async()=>{
+ result.replaceChildren()
  let x=await api('login',{key:key.value.trim(),secret:secret.value.trim()});secret.value='';if(!x)return
- let a=el('a','Открыть Google и ввести код '+x.code);a.href=x.url;a.target='_blank';a.rel='noopener noreferrer'
- btn('Я подтвердил вход',async()=>{if(await api('finish'))library()})
- },bar)
- el('p','Отключение удалит локальный токен. Файлы останутся на диске.')
- btn('Отключить аккаунт',async()=>{if(confirm('Отключить?')&&await api('logout'))offline()})
+ link('Подтвердить код '+x.code+' в Google ↗',x.url,result)
+ btn('Я подтвердил вход',async()=>{if(await api('finish'))library()},result)
+ },fields)
+ if(connected)btn('Отключить Google',async()=>{if(confirm('Удалить локальный токен? Музыка останется на диске.')&&await api('logout')){await state();account()}})
 }
-offline()
+offline();state()
 </script></html>

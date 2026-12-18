@@ -17,3 +17,12 @@ class Tests(unittest.TestCase):
                 self.assertIsInstance(post(op='offline'),list)
             connect.assert_called_once()
         self.assertEqual(worker.app.test_client().post('/',json={'id':'../invalid'}).status_code,400)
+
+    @patch('app.connect')
+    @patch('app.YTMusic')
+    def test_public(self, music, private):
+        music.return_value.get_playlist.return_value = dict(owned=True,tracks=[])
+        self.assertFalse(app.handle(dict(op='public',p='PL1234567890'))['owned'])
+        self.assertIn('error', app.handle(dict(op='public',p='https://example.org')))
+        music.assert_called_once_with()
+        private.assert_not_called()
