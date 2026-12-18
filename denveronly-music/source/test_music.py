@@ -42,3 +42,24 @@ class Tests(unittest.TestCase):
         r = worker.app.test_client().post('/',json=dict(id='12345678901'))
         self.assertEqual(r.json['status'],'Готово')
         submit.assert_not_called()
+
+    @patch('app.connect')
+    def test_transfer(self, connect):
+        y = connect.return_value
+        data = dict(op='transfer', p='a',target='b',videoId='song',setVideoId='item',remove=True)
+        empty = dict(owned=True,tracks=[])
+        full = dict(owned=True,tracks=[dict(videoId='song')])
+        y.get_playlist.return_value=full
+        self.assertIn('error',app.handle(data))
+        y.add_playlist_items.assert_not_called()
+        y.get_playlist.return_value=empty
+        y.add_playlist_items.return_value=dict(status='STATUS_FAILED')
+        self.assertIn('error',app.handle(data))
+        y.add_playlist_items.return_value=dict(status='STATUS_SUCCEEDED')
+        self.assertIn('error',app.handle(data))
+        self.assertTrue(app.handle(dict(data,remove=False))['ok'])
+        y.remove_playlist_items.assert_not_called()
+        y.get_playlist.side_effect=[empty,full]
+        y.remove_playlist_items.return_value='STATUS_SUCCEEDED'
+        self.assertTrue(app.handle(data)['ok'])
+        y.remove_playlist_items.assert_called_once_with('a',[dict(videoId='song',setVideoId='item')])

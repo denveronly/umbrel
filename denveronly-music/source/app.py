@@ -126,6 +126,30 @@ def handle(d):
             if isinstance(pid, str):
                 return dict(id=pid)
             return dict(error='Не удалось создать плейлист.')
+        if op == 'transfer':
+            target, video = d['target'], d['videoId']
+            if not target or p == target or not video:
+                return dict(error='Выберите другой плейлист.')
+            dest = y.get_playlist(target, limit=None)
+            if not dest.get('owned'):
+                return dict(error='Нельзя изменить этот плейлист.')
+            if any(t.get('videoId') == video for t in dest['tracks']):
+                return dict(error='Песня уже есть в этом списке. Исходный список не изменён.')
+            result = y.add_playlist_items(target, [video])
+            if not isinstance(result, dict) or result.get('status') != 'STATUS_SUCCEEDED':
+                return dict(error='Добавление не подтверждено. Исходный список не изменён.')
+            if d.get('remove') and d.get('setVideoId'):
+                try:
+                    check = y.get_playlist(target, limit=None)
+                    if not any(t.get('videoId') == video for t in check['tracks']):
+                        return dict(error='Не удалось проверить копию. Исходный список не изменён.')
+                    status = y.remove_playlist_items(p, [dict(videoId=video, setVideoId=d['setVideoId'])])
+                    if status == 'STATUS_SUCCEEDED':
+                        return dict(ok=True)
+                except Exception:
+                    pass
+                return dict(notice='Копия добавлена. Удаление из исходного списка не подтверждено.')
+            return dict(ok=True)
         if op == 'rename':
             result = y.edit_playlist(p, title=d['title'])
         elif op == 'add':
@@ -133,7 +157,7 @@ def handle(d):
         elif op == 'remove':
             result = y.remove_playlist_items(p, [d])
         elif op == 'move':
-            result = y.edit_playlist(p, moveItem=(d['item'], d['before']))
+            result = y.edit_playlist(p, moveItem=(d['item'], d['before']) if d.get('before') else d['item'])
         else:
             abort(400)
         if isinstance(result, dict):

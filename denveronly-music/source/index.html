@@ -45,6 +45,28 @@ nav{position:static;width:auto;display:flex;padding:10px;gap:2px}nav strong,nav 
 .shell{margin:0;padding:18px 16px 165px}.hero:after{opacity:.22}.hero section,.hero p{max-width:100%}
 footer{gap:8px}audio{order:3;width:100%}article{gap:7px}article .art{width:36px;height:36px}article .meta{min-width:48%}article button,article a{font-size:12px;padding:7px}header button{font-size:12px;padding:8px}
 }
+[hidden]{display:none!important}
+.studio{display:grid;grid-template-columns:clamp(200px,22vw,310px) minmax(0,1fr);gap:24px;margin-bottom:24px}
+aside{background:#191b21;border-radius:20px;padding:14px;align-self:start;position:sticky;top:12px}
+aside b{margin-right:auto}aside input{width:100%;margin:14px 0;min-width:0}
+aside button,.pane button{padding:8px 11px;font-size:14px}
+.items{max-height:calc(100vh - 355px);min-height:150px;overflow:auto}
+.card{display:flex;gap:3px;align-items:center;padding:4px;border-radius:12px;margin:3px 0}
+.card button:first-child{flex:1;text-align:left;justify-content:start;overflow-wrap:anywhere;background:transparent}
+.card:hover{background:#ffffff0a}.chosen{color:var(--mint);background:#bbf5bd14}
+.cover{border-radius:20px;background:linear-gradient(115deg,#284a41,#1d2930);padding:22px;gap:20px;margin-bottom:16px}
+.cover img{width:112px;height:112px;object-fit:cover;border-radius:15px;box-shadow:0 8px 20px #0003}
+.cover h2{margin:2px 0 12px;font-size:26px}.cover small{color:#d5ebe2}
+.pane>small{margin:16px 0}.songs article{gap:8px}.songs .empty{margin-top:15px;padding:13px}
+article[draggable]{cursor:grab}article[draggable]:hover{background:#ffffff06}
+.grip{font-size:21px;color:#94959f}.lifting{opacity:.45}
+.target{outline:2px solid var(--mint);outline-offset:-2px;background:#bbf5bd18!important}
+article.target{outline:0;border-top:3px solid var(--mint)}
+dialog{padding:24px;border:1px solid var(--line);border-radius:20px;background:#1a1c22;width:min(520px,92vw);max-height:78vh}
+dialog::backdrop{background:#0009;backdrop-filter:blur(5px)}
+dialog h3{margin-bottom:15px}dialog>button{margin:4px}dialog input{width:100%}
+@media(min-width:761px) and (max-width:1150px){nav{width:170px;padding:22px 8px}strong{font-size:16px}.shell{margin-left:170px;padding:22px 16px 130px}.studio{gap:12px}.cover img{width:65px;height:65px}}
+@media(max-width:900px){.studio{grid-template-columns:1fr}aside{position:static}.items{max-height:180px}.cover img{width:75px;height:75px}}
 </style>
 <nav><strong><i class="logo">♫</i>Music Shelf</strong><small>Медиатека</small>
 <button onclick="offline()">На диске</button><button onclick="library()">Плейлисты</button><button onclick="account()">Аккаунт</button></nav>
@@ -88,7 +110,7 @@ function row(t,parent=main){
 }
 function save(t,r){
  if(!t.videoId)return
- let b=btn('↓ MP3',async()=>{
+ let b=btn('↓ Скачать',async()=>{
  if(!confirm('Скачать на Umbrel? Сохраняйте только треки, которые вам разрешено скачивать.'))return
  let x=await api('download',{videoId:t.videoId,name:t.title+' — '+(t.artists||[]).map(a=>a.name).join(', ')})
  if(x)b.textContent=x.status
@@ -123,8 +145,134 @@ async function state(){
  connected=!!(await api('state'))?.connected
  $('#profile').textContent=connected?'● Google подключён':'Подключить Google'
 }
-async function library(){
+let dragged=null, revision=0
+function dropzone(node,allowed,action){
+ node.ondragover=e=>{
+  if(!dragged||!allowed(dragged))return
+  e.preventDefault();e.dataTransfer.dropEffect='move';node.classList.add('target')
+ }
+ node.ondragleave=e=>{if(!node.contains(e.relatedTarget))node.classList.remove('target')}
+ node.ondrop=e=>{
+  e.preventDefault();node.classList.remove('target')
+  let t=dragged;dragged=null
+  if(t&&allowed(t))action(t)
+ }
+}
+function dialog(title){
+ let d=el('dialog','',document.body)
+ el('h3',title,d);d.onclose=()=>d.remove();d.showModal();return d
+}
+async function studio(n,focus){
+ let layout=el('div');layout.className='studio'
+ let shelf=el('aside','',layout),pane=el('div','',layout);pane.className='pane'
+ let tools=el('section','',shelf)
+ el('b','Мои списки',tools)
+ btn('＋',async()=>{
+ let title=prompt('Название нового приватного плейлиста')?.trim()
+ if(title){let x=await api('create',{title});if(x&&n===page)library(x.id)}
+ },tools).title='Создать приватный плейлист'
+ btn('↻',()=>library(),tools).title='Обновить библиотеку'
+ let filter=input('Найти плейлист',shelf)
+ let items=el('div','',shelf);items.className='items'
+ let wait=el('p','Загружаю плейлисты…',items)
+ let lists=await api('list');if(n!==page)return
+ wait.remove()
+ if(!lists){el('p','Проверьте подключение Google.',pane);btn('Аккаунт',account,pane);return}
+ lists=lists.filter(l=>l.playlistId)
+ let selected,active,buttons=new Map()
+ filter.oninput=()=>{for(let l of lists)buttons.get(l).hidden=!l.title.toLowerCase().includes(filter.value.trim().toLowerCase())}
+ async function transfer(track,dest){
+ let from=selected,original=active
+ if(!original||dest===from||dest.owned===false)return
+ let d=dialog(track.title)
+ el('p','В плейлист «'+dest.title+'»',d)
+ let actions=el('section','',d)
+ async function apply(remove){
+ d.close()
+ let res=await api('transfer',{p:from.playlistId,target:dest.playlistId,videoId:track.videoId,setVideoId:track.setVideoId,remove})
+ if(!res||page!==n)return
+ if(remove&&from===selected)await show(from)
+ if(n===page)$('#msg').textContent=res.notice||((remove?'Перенесено':'Скопировано')+' в «'+dest.title+'»')
+ }
+ btn('Копировать',()=>apply(false),actions).className='primary'
+ if(original.owned&&track.setVideoId)btn('Перенести из исходного',()=>apply(true),actions)
+ btn('Отмена',()=>d.close(),actions)
+ }
+ function choose(t){
+ let d=dialog('Куда добавить трек?')
+ for(let l of lists)if(l!==selected&&l.owned!==false)btn(l.title,()=>{d.close();transfer(t,l)},d)
+ btn('Отмена',()=>d.close(),d)
+ }
+ for(let l of lists){
+ let card=el('div','',items);buttons.set(l,card);card.className='card'
+ let b=btn(l.title,()=>show(l),card);b.title=l.title
+ btn('↓',async()=>{let x=await api('open',{p:l.playlistId});if(x&&n===page)await saveAll(x,n)},card).title='Скачать плейлист «'+l.title+'»'
+ dropzone(card,()=>l!==selected&&l.owned!==false,t=>transfer(t,l))
+ }
+ async function show(l){
+ let id=++revision,p=l.playlistId
+ selected=l;active=null;dragged=null
+ for(let [key,b] of buttons)b.classList.toggle('chosen',key===l)
+ pane.replaceChildren();$('#msg').textContent=''
+ el('p','Загружаю треки…',pane)
+ let x=await api('open',{p})
+ if(id!==revision||n!==page)return
+ pane.replaceChildren()
+ if(!x){btn('Попробовать ещё',()=>show(l),pane);return}
+ active=x
+ let top=el('section','',pane);top.className='cover'
+ let img=x.thumbnails?.at(-1)?.url||l.thumbnails?.at(-1)?.url
+ if(img?.startsWith('https://')){let cover=el('img','',top);cover.referrerPolicy='no-referrer';cover.alt='';cover.src=img;cover.onerror=()=>cover.remove()}
+ let info=el('div','',top);info.className='meta'
+ el('small',x.tracks.length+' треков'+(x.owned?'':' · Только просмотр'),info)
+ el('h2',x.title,info)
+ btn('↓ Скачать плейлист',()=>saveAll(x,n),info).className='primary'
+ async function change(op,data){
+ if(await api(op,{p,...data})&&n===page&&id===revision)await show(l)
+ }
+ let controls=el('section','',pane)
+ let q=input('Фильтр по трекам',controls)
+ if(x.owned){
+ btn('＋ Песня',()=>{
+ let d=dialog('Поиск в YouTube Music'),search=input('Песня или исполнитель',d),results=el('div','',d)
+ let find=btn('Найти',async()=>{
+ if(!search.value.trim())return
+ let hits=await api('search',{q:search.value.trim()});results.replaceChildren()
+ for(let t of hits||[])if(t.videoId)btn('Добавить',()=>{d.close();return change('add',{videoId:t.videoId})},row(t,results))
+ if(!hits?.length)el('p','Ничего не найдено',results)
+ },d)
+ search.onkeydown=e=>{if(e.key==='Enter')find.click()};btn('Закрыть',()=>d.close(),d);search.focus()
+ },controls)
+ btn('Изменить имя',async()=>{let title=prompt('Название',x.title)?.trim();if(title&&await api('rename',{p,title})&&n===page)library(p)},controls)
+ }
+ el('small','Перетащите песню на другой список или выберите «＋». '+(x.owned?'Внутри списка отпустите над нужной строкой.':''),pane)
+ let songs=el('div','',pane);songs.className='songs'
+ q.oninput=()=>{for(let r of songs.children)r.hidden=!r.textContent.toLowerCase().includes(q.value.toLowerCase().trim())}
+ for(let t of x.tracks){
+ let r=row(t,songs)
+ if(!t.videoId||t.isAvailable===false){el('small','Недоступно',r);continue}
+ let grip=el('span','⠿',r);grip.className='grip';r.prepend(grip);r.draggable=true
+ r.ondragstart=e=>{dragged=t;e.dataTransfer.setData('text/plain',t.title);e.dataTransfer.effectAllowed='move';r.classList.add('lifting')}
+ r.ondragend=()=>{dragged=null;r.classList.remove('lifting');document.querySelectorAll('.target').forEach(a=>a.classList.remove('target'))}
+ if(x.owned&&t.setVideoId)dropzone(r,s=>s!==t&&s.setVideoId,s=>change('move',{item:s.setVideoId,before:t.setVideoId}))
+ btn('＋',()=>choose(t),r).title='В другой плейлист'
+ save(t,r)
+ if(x.owned&&t.setVideoId)btn('×',()=>confirm('Убрать «'+t.title+'» из плейлиста?')&&change('remove',{videoId:t.videoId,setVideoId:t.setVideoId}),r).title='Убрать из плейлиста'
+ }
+ if(x.owned&&x.tracks.length>1){
+ let end=el('div','Перетащите сюда, чтобы поставить в конец',songs);end.className='empty'
+ dropzone(end,s=>s.setVideoId&&s!==x.tracks.at(-1),s=>change('move',{item:s.setVideoId}))
+ }
+ }
+ if(lists.length)await show(lists.find(l=>l.playlistId===focus)||lists[0])
+ else el('p','Создайте первый плейлист кнопкой «＋».',pane)
+}
+async function library(focus){
  let n=view('Плейлисты',1)
+ await state();if(n!==page)return
+ if(connected)await studio(n,focus)
+ if(n!==page)return
+ if(!connected){let c=el('section');c.style.marginBottom='20px';btn('Подключить мои плейлисты',account,c).className='primary';el('p','Для автозагрузки и перетаскивания нужен Google OAuth.',c)}
  let bar=hero('YouTube Music','Открыть по ссылке','В YouTube Music выберите «Поделиться» и скопируйте ссылку на открытый или доступный по ссылке плейлист.')
  let url=input('Ссылка на альбом или плейлист',bar)
  let go=btn('Открыть',()=>{
@@ -136,15 +284,8 @@ async function library(){
  let recent=historyList()
  if(recent.length){
  el('h2','Недавно открытые')
- for(let t of recent){let r=row(t);btn('Открыть',()=>openList(t.id,true),r);btn('Забыть',()=>{remember(recent.filter(a=>a.id!==t.id));library()},r)}
+ for(let t of recent){let r=row(t);btn('Открыть',()=>openList(t.id,true),r);btn('↓ Скачать',async()=>{let x=await api('public',{p:t.id});if(x&&page===n)await saveAll(x,n)},r);btn('Забыть',()=>{remember(recent.filter(a=>a.id!==t.id));library()},r)}
  }
- await state();if(n!==page)return
- if(!connected){el('h2','Приватные плейлисты');el('p','Откройте их в YouTube Music или подключите Google для редактирования здесь.');btn('Настроить вход',account);return}
- el('h2','Моя медиатека')
- btn('+ Новый приватный',async()=>{let title=prompt('Название')?.trim();if(title){let x=await api('create',{title});if(x)openList(x.id)}})
- let wait=el('p','Загрузка…'),list=await api('list');wait.remove()
- if(!list||page!==n)return
- for(let t of list)btn('Открыть',()=>openList(t.playlistId),row(t))
 }
 async function openList(p,pub=false){
  let n=view('Загрузка…',1),x=await api(pub?'public':'open',{p})
@@ -211,7 +352,7 @@ function account(){
  let bar=hero('Через браузер','YouTube Music','Войдите на сайте Google и редактируйте списки там. Для просмотра здесь скопируйте ссылку на доступный плейлист. Сессия останется в браузере.')
  link('Открыть YouTube Music ↗',youtube,bar).className='primary'
  btn('Вставить ссылку',library,bar)
- let panel=el('details');el('summary','Приватные списки и редактирование в Music Shelf · OAuth',panel)
+ let panel=el('details');panel.open=!connected;el('summary','Приватные списки и редактирование в Music Shelf · OAuth',panel)
  el('p','Включите YouTube Data API v3 и создайте OAuth-клиент типа TVs and Limited Input devices. Используйте защищённое соединение с Umbrel.',panel)
  link('Google Cloud ↗','https://console.cloud.google.com/auth/clients',panel)
  let fields=el('section','',panel),key=input('Client ID',fields),secret=input('Client secret',fields);secret.type='password'
@@ -224,5 +365,5 @@ function account(){
  },fields)
  if(connected)btn('Отключить Google',async()=>{if(confirm('Удалить локальный токен? Музыка останется на диске.')&&await api('logout')){await state();account()}})
 }
-offline();state()
+state().then(()=>{if(!page)connected?library():offline()})
 </script></html>
