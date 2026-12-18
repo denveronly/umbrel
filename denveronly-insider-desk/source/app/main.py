@@ -250,7 +250,7 @@ async def index() -> Response:
         from pathlib import Path
 
         page = (Path(WEB) / "index.html").read_text(encoding="utf8")
-        theme = (Path(WEB) / "midnight.html").read_text(encoding="utf8")
+        theme = (Path(WEB) / "midnight.html").read_text(encoding="utf8").replace("{{VERSION}}", __version__)
         return Response(page.replace("</body>", theme + "</body>"), media_type="text/html")
     page = "classic.html" if config.get("ui") == "classic" else "index.html"
     return FileResponse(os.path.join(WEB, page), media_type="text/html")

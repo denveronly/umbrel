@@ -264,7 +264,9 @@ def test_dashboard_design_can_be_switched_back_to_classic(client):
     page = client.get("/").text
     assert 'id="view-signals"' not in page and 'id="kpis"' in page and "Insider Desk" in page
     assert client.put("/api/settings", headers=H, json={"ui":"midnight"}).status_code==200
-    assert "mn-plot" in client.get("/").text
+    page = client.get("/").text
+    assert "mn-plot" in page
+    assert "MIDNIGHT / " + client.get("/healthz").json()["version"] in page
     assert client.put("/api/settings", headers=H, json={"ui": "retro"}).status_code == 400
     client.put("/api/settings", headers=H, json={"ui": "new"})
     assert 'id="view-signals"' in client.get("/").text
