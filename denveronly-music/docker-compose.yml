@@ -4,7 +4,7 @@ services:
       APP_HOST: denveronly-music_app_1
       APP_PORT: 8080
   app:
-    image: ghcr.io/denveronly/umbrel-music:0.4.1
+    image: ghcr.io/denveronly/umbrel-music:0.4.2
     restart: on-failure
     volumes:
       - ${APP_DATA_DIR}/data/account:/data
@@ -13,7 +13,7 @@ services:
     depends_on:
       - worker
   worker:
-    image: ghcr.io/denveronly/umbrel-music:0.4.1
+    image: ghcr.io/denveronly/umbrel-music:0.4.2
     restart: on-failure
     command: ["worker", "waitress-serve", "--listen=0.0.0.0:8090", "worker:app"]
     networks: [downloads]

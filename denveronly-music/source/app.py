@@ -20,7 +20,7 @@ def guard():
 @app.after_request
 def protect(response):
     response.headers['Cache-Control'] = 'no-store'
-    response.headers['Content-Security-Policy'] = "default-src 'self'; img-src 'self' https://*.ytimg.com https://*.googleusercontent.com https://*.ggpht.com; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src https://www.youtube.com; frame-ancestors 'none'"
+    response.headers['Content-Security-Policy'] = "default-src 'self'; img-src 'self' https://*.ytimg.com https://*.googleusercontent.com https://*.ggpht.com; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'none'; frame-ancestors 'none'"
     return response
 
 @app.get('/')
@@ -239,7 +239,7 @@ def handle(d):
             if not dest.get('owned'):
                 return dict(error='Нельзя изменить этот плейлист.')
             if any(t.get('videoId') == video for t in dest['tracks']):
-                return dict(error='Песня уже есть в этом списке. Исходный список не изменён.')
+                return dict(duplicate=True,error='Песня уже есть в этом списке. Исходный список не изменён.')
             result = y.add_playlist_items(target, [video])
             if not isinstance(result, dict) or result.get('status') != 'STATUS_SUCCEEDED':
                 return dict(error='Добавление не подтверждено. Исходный список не изменён.')
@@ -283,3 +283,25 @@ def handle(d):
 
 if Path('/data').is_dir():
     threading.Thread(target=cache.run,name='library-sync',daemon=True).start()
+
+@app.get('/listen/<key>')
+def listen(key):
+    if not re.fullmatch('[a-zA-Z0-9_-]{11}',key):
+        abort(404)
+    if (exports.ROOT/(key+'.mp3')).is_file():
+        return send_from_directory(exports.ROOT,key+'.mp3',conditional=True)
+    try:
+        upstream=requests.get(worker+'listen/'+key,stream=True,timeout=(4,75))
+    except requests.RequestException:
+        abort(502)
+    if upstream.status_code!=200:
+        upstream.close()
+        abort(502)
+    def chunks():
+        with upstream:
+            yield from upstream.iter_content(16384)
+    response=app.response_class(chunks(),mimetype='audio/mpeg')
+    response.headers['X-Accel-Buffering']='no'
+    response.headers['Accept-Ranges']='none'
+    response.call_on_close(upstream.close)
+    return response

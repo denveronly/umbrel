@@ -69,3 +69,6 @@ def queue():
 @app.get('/')
 def status():
     return jobs.copy()
+
+from radio import stream
+app.add_url_rule('/listen/<key>',view_func=stream)

@@ -71,11 +71,6 @@ dialog h3{margin-bottom:15px}dialog>button{margin:4px}dialog input{width:100%}
 #exports{max-height:340px;overflow:auto}
 #exports h2{margin-top:12px}
 #msg a{padding:4px 12px}
-#stream{position:fixed;bottom:14px;right:14px;z-index:5;background:#202126;border:1px solid #ffffff24;border-radius:18px;box-shadow:0 18px 70px #0009;padding:10px;width:min(395px,96vw)}
-#stream section{justify-content:space-between;margin-bottom:8px}
-#stream a,#stream button{font-size:13px;padding:7px 12px}
-#stream iframe{display:block;width:100%;border:0;height:211px;border-radius:10px}
-body:has(#stream:not([hidden])) .shell{padding-bottom:320px}
 .songs article button{font-size:13px;padding:8px}
 :root{--mint:#d6ff66;--dim:#aaaab4;--line:#ffffff12}
 body{background:radial-gradient(ellipse at 60% -30%,#2c243f,transparent 60%),#0c0c10;background-attachment:fixed;font-size:14px}
@@ -122,11 +117,15 @@ footer{background:#15151afa;z-index:3;padding:12px 3%}footer button{background:n
 .grip{cursor:grab}
 .destinations{display:grid;gap:5px;max-height:44vh;overflow:auto;margin-bottom:14px}
 .destinations button{justify-content:flex-start;text-align:left;overflow-wrap:anywhere}
+#now b,#now small{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#now a{padding:0;background:none;color:var(--mint)}
+.moving{opacity:.45;pointer-events:none}
+.feedback:not(:empty){position:sticky;top:66px;z-index:2;padding:10px 14px;background:#282838;color:var(--mint);border-radius:12px;margin:8px 0}
 </style>
 <nav><strong><i class="logo">♫</i>Music Shelf</strong><small>Медиатека</small>
 <button onclick="offline()">На диске</button><button onclick="library()">Плейлисты</button><button onclick="account()">Настройки</button><button onclick="discover()">Обзор</button></nav>
 <div class="shell"><header><h1></h1><button id="profile" onclick="account()">Подключение</button></header><div id="msg" role="status"></div><main></main></div>
-<div id="stream" hidden></div><footer><div class="identity"><i class="art">♫</i><span id="now">Выберите трек</span></div><button title="Предыдущий трек" onclick="skip(-1)">⏮</button><audio controls></audio><button title="Следующий трек" onclick="skip(1)">⏭</button></footer>
+<footer><div class="identity"><i class="art">♫</i><span id="now">Выберите трек</span></div><button title="Предыдущий трек" onclick="skip(-1)">⏮</button><audio controls></audio><button title="Следующий трек" onclick="skip(1)">⏭</button></footer>
 <script>
 const $=s=>document.querySelector(s), main=$('main'), audio=$('audio')
 let page=0, playlist=[], current=0, timer, connected=false
@@ -409,28 +408,15 @@ async function studio(n,focus){
  if(!lists){$('#profile').textContent='Google · ошибка';el('p','Библиотека недоступна.',pane);btn('Настройки',account,pane);return}
  $('#profile').textContent='● Google подключён'
  lists=lists.filter(l=>l.playlistId)
- let active,buttons=new Map(),multiTarget=transfer
+ let active,buttons=new Map(),multiTarget=()=>{}
  filter.oninput=()=>{for(let l of lists)buttons.get(l).hidden=!l.title.toLowerCase().includes(filter.value.trim().toLowerCase())}
- async function transfer(track,dest){
- let from=selected,original=active
- if(!original||dest===from||dest.owned===false)return
- let d=dialog(track.title)
- el('p','В плейлист «'+dest.title+'»',d)
- let actions=el('section','',d)
- async function apply(remove){
- d.close()
- let res=await api('transfer',{p:from.playlistId,target:dest.playlistId,videoId:track.videoId,setVideoId:track.setVideoId,remove})
- if(!res||page!==n)return
- if(remove&&from===selected)await show(from)
- if(n===page)$('#msg').textContent=res.notice||((remove?'Перенесено':'Скопировано')+' в «'+dest.title+'»')
- }
- btn('Копировать',()=>apply(false),actions).className='primary'
- if(original.owned&&track.setVideoId)btn('Перенести из исходного',()=>apply(true),actions)
- btn('Отмена',()=>d.close(),actions)
- }
  function choose(t){
- let d=dialog('Куда добавить трек?')
- for(let l of lists)if(l!==selected&&l.owned!==false)btn(l.title,()=>{d.close();transfer(t,l)},d)
+ let d=dialog('Копировать в плейлист')
+ for(let l of lists)if(l!==selected&&l.owned!==false)btn(l.title,async()=>{
+  d.close()
+  let res=await api('transfer',{p:selected.playlistId,target:l.playlistId,videoId:t.videoId,remove:false})
+  if(res?.ok&&page===n)$('#msg').textContent='Скопировано в «'+l.title+'»'
+ },d)
  btn('Отмена',()=>d.close(),d)
  }
  for(let l of lists){
@@ -456,7 +442,7 @@ async function studio(n,focus){
  let img=x.thumbnails?.at(-1)?.url||l.thumbnails?.at(-1)?.url
  if(img?.startsWith('https://')){let cover=el('img','',top);cover.referrerPolicy='no-referrer';cover.alt='';cover.src=img;cover.onerror=()=>cover.remove()}
  let info=el('div','',top);info.className='meta'
- el('small',x.tracks.length+' треков'+(x.owned?'':' · Только просмотр'),info)
+ const total=el('small',x.tracks.length+' треков'+(x.owned?'':' · Только просмотр'),info)
  el('h2',x.title,info)
  btn('↓ Скачать ZIP',()=>saveAll(x,n),info).className='primary'
  async function change(op,data){
@@ -477,7 +463,7 @@ async function studio(n,focus){
  },controls)
  btn('Изменить имя',async()=>{let title=prompt('Название',x.title)?.trim();if(title&&await api('rename',{p,title})&&n===page)library(p)},controls)
  }
- el('small','Клик — выбрать · Shift + клик — диапазон · ⌘ / Ctrl + клик — отдельные песни. Перетащите выделение на плейлист слева.',pane)
+ el('small','Клик — выбрать · Shift + клик — диапазон · ⌘ / Ctrl + клик — отдельные песни. Перетаскивание на другой список — перенос. «＋» — копирование.',pane)
  const picked=new Set(),rows=new Map()
  let anchor=null
  const toolbar=el('section','',pane);toolbar.className='multi';toolbar.hidden=true
@@ -541,7 +527,39 @@ async function studio(n,focus){
    cancel.textContent='Готово'
   },options)
  }
- multiTarget=(track,dest)=>picked.size>1&&picked.has(track)?batch(dest):transfer(track,dest)
+ const feedback=el('div','',pane);feedback.className='feedback';feedback.setAttribute('role','status')
+ let moving=false
+ multiTarget=async(track,dest)=>{
+  if(moving||!x.owned||dest===l||dest.owned===false||id!==revision)return
+  const group=picked.has(track)?selection():[track]
+  let done=0,skipped=0,notice=''
+  moving=true
+  try{
+   for(let t of group){
+    if(n!==page||id!==revision)break
+    const entry=rows.get(t)
+    if(!entry||!t.setVideoId){skipped++;continue}
+    entry.element.classList.add('moving')
+    feedback.textContent='Переношу в «'+dest.title+'» · '+(done+skipped+1)+' / '+group.length
+    const result=await api('transfer',{p,target:dest.playlistId,videoId:t.videoId,setVideoId:t.setVideoId,remove:true})
+    entry.element.classList.remove('moving')
+    if(result?.duplicate){skipped++;$('#msg').textContent='';continue}
+    if(!result?.ok){notice=result?.notice||$('#msg').textContent||'Не удалось подтвердить перенос.';break}
+    const pos=x.tracks.findIndex(a=>a.setVideoId===t.setVideoId)
+    if(pos!==-1)x.tracks.splice(pos,1)
+    entry.element.remove()
+    picked.delete(t);rows.delete(t)
+    if(anchor===t)anchor=null
+    done++
+    total.textContent=x.tracks.length+' треков'
+    paint()
+   }
+  }finally{
+   moving=false
+   feedback.textContent='В «'+dest.title+'» перенесено: '+done+(skipped?' · пропущено: '+skipped:'')+' '+notice
+  }
+ }
+
  btn('Копировать в…',()=>batch(),toolbar).className='primary'
  btn('Снять выделение',clearPick,toolbar)
 
@@ -558,7 +576,7 @@ async function studio(n,focus){
  r.ondragend=()=>{dragged=null;r.classList.remove('lifting');document.querySelectorAll('.target').forEach(a=>a.classList.remove('target'))}
  if(x.owned&&t.setVideoId)dropzone(r,s=>!(picked.has(s)&&picked.size>1)&&s!==t&&s.setVideoId,s=>change('move',{item:s.setVideoId,before:t.setVideoId}))
  listen(t,x.tracks,r)
- btn('＋',()=>picked.has(t)&&picked.size>1?batch():choose(t),r).title='В другой плейлист'
+ btn('＋',()=>picked.has(t)&&picked.size>1?batch():choose(t),r).title='Копировать в другой плейлист'
  save(t,r)
  if(x.owned&&t.setVideoId)btn('×',()=>confirm('Убрать «'+t.title+'» из плейлиста?')&&change('remove',{videoId:t.videoId,setVideoId:t.setVideoId}),r).title='Убрать из плейлиста'
  }
@@ -620,33 +638,41 @@ async function openList(p,pub=false){
  if(t.videoId)btn('Убрать',()=>confirm('Убрать «'+t.title+'» из плейлиста?')&&edit('remove',{videoId:t.videoId,setVideoId:t.setVideoId}),r)
  })
 }
-const stream=$('#stream')
-function closeStream(){
- stream.replaceChildren();stream.hidden=true;$('footer').hidden=false
-}
 function listen(t,list,r){
  if(!t.videoId||t.isAvailable===false)return
- let button=btn('▶ Слушать',()=>startOnline(t,list),r)
- button.title='Слушать онлайн через YouTube'
+ btn('▶ Слушать',()=>startOnline(t,list),r).title='Играть через Umbrel'
 }
 function startOnline(t,list){
-  audio.pause()
-  stream.replaceChildren();stream.hidden=false;$('footer').hidden=true
-  let tools=el('section','',stream)
-  link('YouTube Music ↗','https://music.youtube.com/watch?v='+encodeURIComponent(t.videoId),tools)
-  btn('Закрыть',closeStream,tools)
-  let frame=el('iframe','',stream)
-  frame.title='Онлайн-плеер YouTube'
-  frame.allow='autoplay; encrypted-media; picture-in-picture; fullscreen'
-  frame.referrerPolicy='strict-origin-when-cross-origin'
-  let url=new URL('https://www.youtube.com/embed/'+encodeURIComponent(t.videoId))
-  url.searchParams.set('autoplay','1')
-  url.searchParams.set('playsinline','1')
-  let rest=list.slice(list.indexOf(t)+1).filter(s=>s.videoId&&s.isAvailable!==false).map(s=>s.videoId)
-  if(rest.length)url.searchParams.set('playlist',rest.slice(0,100).join(','))
-  frame.src=url.toString()
+ playlist=list.filter(a=>a.videoId&&a.isAvailable!==false)
+ play(playlist.indexOf(t))
 }
-function play(i){closeStream();current=i;let t=playlist[i];$('#now').textContent=t.title;let art=$('.identity .art'),img=new Image();img.className='art';img.alt='';img.onload=()=>{if(playlist[current]===t)art.replaceWith(img)};let fallback=el('i','♫',$('.identity'));fallback.className='art';art.replaceWith(fallback);art=fallback;img.src='/art/'+t.videoId;audio.src='/audio/'+t.videoId;audio.play().catch(()=>$('#msg').textContent='Не удалось начать воспроизведение')}
+function play(i){
+ if(!playlist[i])return
+ current=i
+ const t=playlist[i],local=t.status==='Готово'
+ const label=$('#now')
+ label.replaceChildren()
+ el('b',t.title,label)
+ const status=el('small',local?'На диске':'Подключение к Umbrel…',label)
+ const art=$('.identity .art'),img=new Image()
+ img.className='art';img.alt='';img.referrerPolicy='no-referrer'
+ const fallback=document.createElement('i');fallback.className='art';fallback.textContent='♫'
+ art.replaceWith(fallback)
+ img.onload=()=>fallback.replaceWith(img)
+ img.src=local?'/art/'+t.videoId:t.thumbnails?.at(-1)?.url||'https://i.ytimg.com/vi/'+t.videoId+'/hqdefault.jpg'
+ const fail=()=>{
+  if(playlist[current]!==t)return
+  status.textContent=local?'Файл недоступен':'Поток недоступен · '
+  if(!local)link('YouTube Music ↗','https://music.youtube.com/watch?v='+encodeURIComponent(t.videoId),status)
+ }
+ audio.onplaying=()=>{status.textContent=local?'На диске':(t.artists||[]).map(a=>a.name).join(', ')||'Через Umbrel'}
+ audio.onerror=fail
+ audio.src=(local?'/audio/':'/listen/')+encodeURIComponent(t.videoId)
+ audio.play().catch(e=>{
+  if(e.name==='NotAllowedError')status.textContent='Нажмите ▶ на плеере'
+  else if(e.name!=='AbortError')fail()
+ })
+}
 function skip(d){if(playlist.length)play((current+d+playlist.length)%playlist.length)}
 audio.onended=()=>{if(current+1<playlist.length)skip(1)}
 async function offline(){
