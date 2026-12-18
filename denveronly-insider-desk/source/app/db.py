@@ -160,6 +160,11 @@ CREATE INDEX IF NOT EXISTS copy_equity_mode ON copy_equity(mode, ts);
 
 -- PredictBOT (app/predict.py): resolved bets of the ranked wallets (for the backtest), every outcome it scored,
 -- its simulated trades, the prices of what it holds, and its balance over time. Dry run only.
+CREATE TABLE IF NOT EXISTS ai_trials (
+  sid INTEGER NOT NULL, mode TEXT NOT NULL, score INTEGER, voters INTEGER, source TEXT,
+  entry REAL, cost REAL, qty REAL, PRIMARY KEY(sid,mode)
+);
+CREATE INDEX IF NOT EXISTS ai_entries ON ai_trials(mode,sid) WHERE cost>0;
 CREATE TABLE IF NOT EXISTS predict_history (
   wallet TEXT NOT NULL, condition_id TEXT NOT NULL, outcome TEXT NOT NULL, cost REAL, pnl REAL, avg_price REAL, exit_price REAL,
   ts INTEGER, state TEXT, title TEXT, slug TEXT, event_slug TEXT, category TEXT, PRIMARY KEY (wallet, condition_id, outcome)

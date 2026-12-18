@@ -42,7 +42,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-from . import config, db, net
+from . import config, db, net, predict_ai
 from .bots import brief
 from .bots import whales
 from .bots.whales import market_times, norm_leader, norm_trade, unwrap
@@ -877,6 +877,7 @@ async def _run_once() -> str | None:
     info = await markets([c["condition_id"] for c in fresh_cands], closed_too=True) if fresh_cands else {}
     p = portfolio()
     live = p["mode"] == "live"
+    strategy = "Classic" if live else predict_ai.selected()
     stopped = p["equity"] is not None and loss_stopped(result_equity(p))
     cash = p["cash"]
     made = 0
@@ -894,14 +895,21 @@ async def _run_once() -> str | None:
             timing = "pre" if c["last"] < times["start_ts"] else "live"
         sc, parts, why = score(c["agree"], c["against"], fresh=c["fresh"], move=move, timing=timing)
         skip = ""
+        probability, source, cost = None, None, 0.0
+        if strategy != "Classic" and side and price is not None:
+            probability, source, cost = predict_ai.recent(side["token_id"], min(.99, price + FILL_SLIP))
+            why.append(f"{strategy}: {source} {probability:.1%}" if probability is not None else
+                       ("Hybrid → Classic: no fresh model signal" if strategy == "Hybrid" else "AI: no forecast"))
         if c["condition_id"] in _held_markets():
             skip = "already bet in this market"
         elif not m or not side:
             skip = "Polymarket did not list this market"
         elif m.get("closed") or m.get("active") is False:
             skip = "market closed"
-        elif sc < need:
+        elif strategy != "AI" and sc < need:
             skip = f"score {sc} is under {need}"
+        elif not live and not predict_ai.decide(strategy, sc >= need, probability, cost):
+            skip = "AI: no fresh forecast" if probability is None else f"{strategy}: edge at most 5 pp"
         elif price > max_px:
             skip = f"price {price * 100:.0f}¢ is above {max_px * 100:.0f}¢"
         elif price < min_px:
@@ -1266,7 +1274,7 @@ def _view() -> dict[str, Any]:
     proven, ranked = proven_wallets()
     bt = db.kv_get("predict_backtest")
     hist = db.one("SELECT COUNT(*) AS n, COUNT(DISTINCT wallet) AS w, MIN(ts) AS t FROM predict_history")
-    return {"enabled": bool(cfg("enabled")), "mode": p["mode"], "account": _acct_label(),
+    return {"strategy": predict_ai.selected(), "enabled": bool(cfg("enabled")), "mode": p["mode"], "account": _acct_label(),
             "live_cash_ts": (db.kv_get("predict_live_cash") or {}).get("ts"), "portfolio": p, "held": held, "history": history(),
             "picks": picks, "trades": trades, "max": MAX,
             "proven": sorted(({"wallet": w, **v} for w, v in proven.items()), key=lambda x: -x["q"]), "ranked": len(ranked),

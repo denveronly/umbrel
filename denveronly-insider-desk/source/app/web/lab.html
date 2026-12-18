@@ -13,14 +13,14 @@ input[type=number],textarea{width:100%;display:block;margin:5px 0}input[type=che
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}#error{position:sticky;top:0;background:#331d20}#error:empty{display:none}
 @media(max-width:600px){body{padding:12px;font-size:14px}section,details,article{padding:12px}.grid{grid-template-columns:1fr 1fr}h1{font-size:24px}}
 </style>
-<header><a href="/">← Insider Desk</a><small>1.18.1　 /　 Только симуляция</small></header>
+<header><a href="/">← Insider Desk</a><small>1.19.0　 /　 Только симуляция</small></header>
 <div id="error" class="bad"></div><h1>Strategy Lab</h1>
 <div id="metrics" class="grid"></div><p id="state"></p>
 <details><summary id="diag"></summary><div id="feeds" style="overflow:auto"></div>
 <p>С начала сеанса. Полная страница учитывается при изменении набора сделок. Разрыв возможен, если свежая полная страница не пересекается с предыдущей. Это не число потерянных сделок.</p></details>
 <details id="prefs"><summary>Источники и лимиты эксперимента</summary>
-<form id="options"><p><label><input type="checkbox" name="enabled"> Включить сбор данных и симуляцию</label>　<label><input type="checkbox" name="auto"> Дополнить список адресами из рейтингов</label></p>
-<label>Публичные адреса через пробел или с новой строки. Адреса CopyBot добавляются автоматически. <textarea name="addresses" rows="3" placeholder="0x…"></textarea></label>
+<form id="options"><p><label><input type="checkbox" name="enabled"> Включить сбор данных и симуляцию</label>　<label><input type="checkbox" name="auto"> Заполнить основной список из рейтингов</label></p>
+<label>До 200 адресов всего. Дополнительные адреса с положительной прибылью добавляются только в Lab. Укажите 0, чтобы отключить подбор. Публичные адреса через пробел или с новой строки. Адреса CopyBot добавляются автоматически. <textarea name="addresses" rows="3" placeholder="0x…"></textarea></label>
 <div class="grid" id="fields"></div>
 <p>Лимиты действуют на каждую стратегию отдельно. Стартовый виртуальный банк $1 000. Пауза останавливает и обработку выходов. Первый опрос каждого адреса задаёт исходную точку.</p>
 <button class="active">Сохранить настройки</button> <small id="saved"></small></form></details>
@@ -31,12 +31,12 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}#error{position:sti
 <p>В колонках времени показаны bid / ask в центах после обнаружения. Прочерк означает отсутствие свежего наблюдения. P — прогноз победы исхода на момент входа.</p></section>
 <details><summary>Windows · CatBoost и Ollama по желанию</summary><p id="model"></p>
 <p>Для связи с ПК используйте отдельный ключ. Он позволяет читать признаки и заголовки, загружать отчёт и модель только в лабораторию. Скопируйте его один раз в настройки Windows. Выпуск заменит предыдущий ключ.</p>
-<div class="bar"><button id="issue">Создать ключ</button><button id="revoke">Отозвать ключ</button><button id="remove">Убрать модель</button><a href="/api/lab/data" download="lab-data.json">Данные JSON</a></div><label>Импорт из Windows · candidate.json <input type="file" id="upload" accept=".json"></label><pre id="secret"></pre>
+<div class="bar"><button id="issue">Создать ключ</button><button id="revoke">Отозвать ключ</button><button id="remove">Убрать все модели</button><a href="/api/lab/data" download="lab-data.json">Данные JSON</a></div><label>Импорт из Windows · candidate.json <input type="file" id="upload" accept=".json"></label><pre id="secret"></pre>
 <h2>Обзор Ollama</h2><pre id="news"></pre></details>
 <script>
 const el=id=>document.getElementById(id), form=el('options'), num=(x,k=2)=>x==null?'—':Number(x).toFixed(k), cents=x=>x==null?'—':num(100*x,1), short=x=>x.slice(0,8)+'…'+x.slice(36,42)+x.slice(42);
 let d,tab='rules',started=false;
-for(const [key,label] of Object.entries({count:'Адресов · 1–200',stake:'Ставка $ · 1–50',event:'На событие $',wallet:'На адрес $',exposure:'Всего открыто $',dayloss:'Убыток за UTC-сутки $',drawdown:'Стоп по просадке $',slip:'Допуск ¢ · 0–10',maxage:'Возраст, с · 5–180'})){
+for(const [key,label] of Object.entries({count:'Основные адреса · 1–200',profit_extra:'Дополнительно по прибыли · 0–50',stake:'Ставка $ · 1–50',event:'На событие $',wallet:'На адрес $',exposure:'Всего открыто $',dayloss:'Убыток за UTC-сутки $',drawdown:'Стоп по просадке $',slip:'Допуск ¢ · 0–10',maxage:'Возраст, с · 5–180'})){
 const l=document.createElement('label'),i=document.createElement('input');l.textContent=label;i.type='number';i.name=key;i.required=true;l.append(i);el('fields').append(l)}
 async function api(path,body){const r=await fetch('/api/lab'+path,body?{method:'POST',headers:{'X-Desk':'1','Content-Type':'application/json'},body:JSON.stringify(body)}:{});if(!r.ok)throw Error((await r.json()).detail||r.status);return r.json()}
 window.onunhandledrejection=e=>el('error').textContent=e.reason.message;
@@ -55,11 +55,12 @@ const feeds=Object.entries(d.diagnostics);
 el('diag').textContent='Диагностика лент · возможных разрывов '+feeds.reduce((a,[,v])=>a+v.gaps,0)+' · ошибок оценки '+(d.health.quote_errors||0);
 table('feeds',['Адрес','Полные страницы','Возможные разрывы','Ошибки ленты','Последний опрос'],feeds.map(([w,v])=>[short(w),v.full,v.gaps,v.errors,v.offline?'Ошибка':'ОК']));
 el('state').textContent='WebSocket · '+d.health.ws+'　Ошибки и предупреждения · '+d.health.errors+'　'+d.health.message+'　Цикл · '+(d.health.last?new Date(d.health.last*1000).toLocaleTimeString():'—');
-el('model').textContent=d.model.train?'Обучение / контроль '+d.model.train+' / '+d.model.test+' · Brier модели '+num(d.model.brier,4)+' · рынка '+num(d.model.market,4)+' · среднего '+num(d.model.baseline,4)+' (меньше лучше)':'Модели нет. Все правила, кроме P, работают самостоятельно.';
+el('model').textContent=d.model.train?'Обучение / контроль '+d.model.train+' / '+d.model.test+' · Brier модели '+num(d.model.brier,4)+' · рынка '+num(d.model.market,4)+' · среднего '+num(d.model.baseline,4)+' (меньше лучше)':'Общей модели нет.';
+el('model').textContent+=' · Моделей категорий: '+d.category_models.length;
 el('news').textContent=d.news.text?new Date(d.news.ts*1000).toLocaleString()+'\n'+d.news.text:'Пока нет обзора';render()}
 form.onsubmit=async e=>{e.preventDefault();let v={};for(const i of form.elements)if(i.name)v[i.name]=i.type==='checkbox'?i.checked:i.type==='number'?+i.value:i.value.trim();await api('/settings',v);el('saved').textContent='Сохранено';await load()};
 for(const id of ['issue','revoke'])el(id).onclick=async()=>{if(confirm('Заменить или отозвать прежний ключ?'))el('secret').textContent=(await api('/key',{issue:id==='issue'})).key||'Отозван'};
-el('remove').onclick=async()=>{if(confirm('Удалить прогнозную модель?')){await api('/remove',{});await load()}};
+el('remove').onclick=async()=>{if(confirm('Удалить общую модель и все модели категорий?')){await api('/remove',{});await load()}};
 el('upload').onchange=async e=>{const f=e.target.files[0];if(!f)return;if(f.size>1499000)throw Error('Файл слишком большой');const model=JSON.parse(await f.text());if(confirm('Заменить модель в симуляции P?')){await api('/result',{model});await load()}e.target.value=''};
 el('days').onchange=load;load();setInterval(()=>{if(!document.hidden)load()},15000)
 </script></html>

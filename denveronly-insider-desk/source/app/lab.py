@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from . import db, copytrade as ct, paper, predict, wallets, net, lab_model
 from .bots import whales
+from . import predict_ai
 
 api = APIRouter()
 RULES = dict(
@@ -40,6 +41,7 @@ RULES = dict(
 DEFAULT = dict(
     enabled=False,
     auto=False,
+    profit_extra=20,
     count=20,
     addresses="",
     stake=5,
@@ -53,6 +55,7 @@ DEFAULT = dict(
 )
 LIMITS = dict(
     count=(1, 200),
+    profit_extra=(0, 50),
     stake=(1, 50),
     event=(1, 1000),
     wallet=(1, 1000),
@@ -63,9 +66,7 @@ LIMITS = dict(
     maxage=(5, 180),
 )
 HORIZONS = [1, 5, 15, 30, 60, 300, 900]
-CATEGORIES = (
-    "cs2 dota nba tennis esports sports crypto economy politics culture other".split()
-)
+CATEGORIES = predict_ai.CATEGORIES
 top = {}
 books = {}
 pages = {}
@@ -84,6 +85,7 @@ def init():
     diagnostics.clear()
     db.conn().executescript("""
  CREATE TABLE IF NOT EXISTS lab_s(id INTEGER PRIMARY KEY,uid TEXT UNIQUE,ts INTEGER,src INTEGER,w TEXT,tok TEXT,cond TEXT,event TEXT,title TEXT,category TEXT,phase TEXT,px REAL,usd REAL,ask REAL,bid REAL,x TEXT,p REAL,y INTEGER,finished INTEGER,marks TEXT DEFAULT '{}',note TEXT);
+ CREATE INDEX IF NOT EXISTS lab_condition_time ON lab_s(cond,ts);
  CREATE INDEX IF NOT EXISTS lab_time ON lab_s(ts);
  CREATE INDEX IF NOT EXISTS lab_source ON lab_s(w,tok,ts);
  CREATE INDEX IF NOT EXISTS lab_token ON lab_s(tok,ts);
@@ -319,9 +321,8 @@ def signal(t, b, c):
         ]
         if not all(map(math.isfinite, x)):
             return
-        s.update(
-            x=json.dumps(x), p=lab_model.probability(db.kv_get("lab_model"), x), note=""
-        )
+        probability, source = predict_ai.estimate(x)
+        s.update(x=json.dumps(x), p=probability, note="")
     if db.one("SELECT id FROM lab_s WHERE uid=?", (s["uid"],)):
         return
     s["id"] = db.run(
@@ -330,6 +331,10 @@ def signal(t, b, c):
     )
     if not s["x"]:
         return
+    try:
+        predict_ai.observe(s, b, c, source)
+    except Exception as exc:
+        fail("PredictBOT AI: " + type(exc).__name__)
     bound = s["px"] + c["slip"] / 100
     rules = choices(s, x)
     if ask - bid <= 0.01000001:
@@ -396,8 +401,12 @@ async def fetch_sources(c):
     for n in ct.bots():
         with ct.use(n):
             addresses.extend(w for _, w in ct.follow_list())
-    if c["auto"]:
-        if db.now() - db.kv_get("lab_board_ts", 0) > 21600:
+    extra = c.get("profit_extra", 0) if c["enabled"] else 0
+    if c["auto"] or extra:
+        if db.now() >= db.kv_get("lab_board_next", 0):
+            db.kv_set("lab_board_next", db.now() + 600)
+            boards = []
+
             found = []
             for cat, period in predict.POOL_BOARDS:
                 try:
@@ -406,16 +415,37 @@ async def fetch_sources(c):
                         "/v1/leaderboard",
                         dict(category=cat, timePeriod=period, orderBy="PNL", limit=50),
                     )
-                    found.extend(
-                        a["wallet"] for a in map(whales.norm_leader, data) if a
-                    )
+                    leaders = [a for a in map(whales.norm_leader, data) if a]
+                    found.extend(a["wallet"] for a in leaders)
+                    boards.append([a["wallet"] for a in sorted(leaders, key=lambda a: -a["pnl"])
+                                   if math.isfinite(a["pnl"]) and a["pnl"] > 0])
                 except Exception:
                     fail("Рейтинг недоступен")
             if found:
                 db.kv_set("lab_board", list(dict.fromkeys(found)))
+                db.kv_set("lab_board_next", db.now() + 21600)
                 db.kv_set("lab_board_ts", db.now())
-        addresses.extend(db.kv_get("lab_board", []))
-    return list(dict.fromkeys(addresses))[: c["count"]]
+                db.kv_set("lab_profit", profit_pool(boards))
+        if c["auto"]:
+            addresses.extend(db.kv_get("lab_board", []))
+    base = list(dict.fromkeys(w.lower() for w in addresses))[: c["count"]]
+    if extra:
+        pool = db.kv_get("lab_profit", [])
+        added = [w for w in pool if w not in base][:min(extra, 200-len(base))]
+    else:
+        added = []
+    health["extra"] = len(added)
+    return base + added
+
+
+def profit_pool(boards):
+    # Round-robin across leaderboards. Never add addresses to a real bot.
+    from itertools import zip_longest
+    ordered = list(dict.fromkeys(w for group in zip_longest(*boards) for w in group if w))
+    proven = {r["w"] for r in db.all("""SELECT w FROM lab_p JOIN lab_s ON sid=id
+        WHERE r='A' AND closed>=? GROUP BY w HAVING count(distinct event)>=20 AND sum(net)>0""",
+        (db.now()-30*86400,))}
+    return sorted(ordered, key=lambda w: w not in proven)
 
 
 def fail(msg):
@@ -875,6 +905,7 @@ async def view(days: int = 30):
         diagnostics=diagnostics,
         counts=counts,
         names=RULES,
+        category_models=[cat for cat in CATEGORIES if db.kv_get(predict_ai.model_key(cat))],
         model={
             k: model[k]
             for k in ("train", "test", "market", "baseline", "brier", "end")
@@ -916,7 +947,8 @@ async def key(body: dict):
 
 @api.post("/api/lab/remove")
 async def remove():
-    db.kv_set("lab_model", None)
+    for category in ["global"] + CATEGORIES:
+        db.kv_set(predict_ai.model_key(category), None)
     return {"ok": True}
 
 
@@ -937,6 +969,8 @@ async def dataset():
     )
     return dict(
         features=lab_model.FEATURES,
+        categories=CATEGORIES,
+        category_protocol=1,
         rows=[
             [
                 r["ts"],
@@ -968,11 +1002,16 @@ async def result(request: Request):
         if not isinstance(d, dict):
             raise ValueError("object")
         if "model" in d:
+            category = d.get("category", "global")
+            if category not in ["global"] + CATEGORIES:
+                raise ValueError("category")
             model = lab_model.validate(d["model"])
+            if category != "global" and not model["brier"] < d.get("reference_brier", 0) <= 1:
+                raise ValueError("reference")
             if model["brier"] >= min(model["market"], model["baseline"]):
                 raise ValueError("quality")
             db.kv_set(
-                "lab_model",
+                predict_ai.model_key(category),
                 {
                     k: model[k]
                     for k in (
@@ -990,6 +1029,17 @@ async def result(request: Request):
                     )
                 },
             )
+        elif "training" in d:
+            # Only numeric diagnostics, no arbitrary strings or account settings.
+            stats = d["training"]
+            if not isinstance(stats, dict) or not stats:
+                raise ValueError("report")
+            for name, values in stats.items():
+                if name not in ["global"] + CATEGORIES or not isinstance(values, list) or len(values) != 6:
+                    raise ValueError("report")
+                if any(type(v) != int or not 0 <= v <= 50000 for v in values):
+                    raise ValueError("report")
+            db.kv_set("ai_report", {"ts": db.now(), "stats": stats})
         elif isinstance(d.get("news"), str):
             db.kv_set("lab_news", dict(ts=db.now(), text=d["news"][:6000]))
         else:

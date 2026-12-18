@@ -18,7 +18,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
 from . import __version__, auth, config, copytrade, db, deep, llm, marks, net, predict, scoring, wallets
-from . import lab
+from . import lab, predict_ai
 from .bots import brief, chain, congress, convergence, form4, hyper, results, whales
 
 WEB = os.path.join(os.path.dirname(__file__), "web")
@@ -646,6 +646,19 @@ def _bg(work: Any) -> None:
     t = asyncio.create_task(work)
     _copy_bg.add(t)
     t.add_done_callback(lambda done: (_copy_bg.discard(done), done.cancelled() or done.exception()))
+
+
+@app.get("/api/predict/ai")
+async def ai_view(paired: bool = True):
+    return predict_ai.summary(paired)
+
+
+@app.post("/api/predict/strategy")
+async def ai_strategy(body: dict):
+    if body.get("mode") not in predict_ai.MODES:
+        raise HTTPException(400, "Unknown paper strategy")
+    db.kv_set("predict_paper_strategy", body["mode"])
+    return {"mode": predict_ai.selected()}
 
 
 @app.get("/api/predict")

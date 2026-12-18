@@ -398,7 +398,20 @@ table.bets a { text-decoration: none; } table.bets a:hover { text-decoration: un
   .bar { gap: 8px; padding: 0 10px; }
 }
 </style>
-</head>
+<style>
+nav.tabs{overflow-x:auto;min-width:0}nav.tabs button{flex:none;white-space:nowrap}
+.ai-top,#pr-methods{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.ai-top small,.ai-top a,#ai-cards strong{color:var(--accent)}
+.ai-top h1{font-size:26px;margin:4px 0}
+#ai-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,255px),1fr));gap:12px;margin:18px 0}
+#ai-cards article{padding:18px;border:1px solid var(--line);border-radius:14px;background:var(--surface-1)}
+#ai-cards strong{display:block;font-size:26px;margin:12px 0;font-variant-numeric:tabular-nums}
+#ai-cards p,#pr-algo{font-size:13px;line-height:1.6;margin:8px 0 0}
+#ai-switch button[aria-pressed=true],#pr-methods button[aria-pressed=true]{background:#57dfc1;color:#072521}
+.ai-scroll{overflow:auto;margin-top:18px}.ai-scroll table{white-space:nowrap;width:100%}
+.ai-scroll td,.ai-scroll th{padding:10px;text-align:right;font-variant-numeric:tabular-nums}
+.ai-scroll td:first-child,.ai-scroll th:first-child{text-align:left}
+</style></head>
 <body>
 <header class="bar">
   <div class="brand">
@@ -411,6 +424,7 @@ table.bets a { text-decoration: none; } table.bets a:hover { text-decoration: un
     <button role="tab" data-view="poly" aria-selected="false">Polymarket</button>
     <a href="/lab" style="display:inline-block;color:inherit;padding:6px 10px;font-weight:600;white-space:nowrap;flex:none">Strategy Lab</a><button role="tab" data-view="copy" aria-selected="false">CopyBot <span class="dot" id="copydot"></span></button>
     <button role="tab" data-view="predict" aria-selected="false">PredictBOT <span class="dot" id="predictdot"></span></button>
+    <button role="tab" data-view="predict-ai" aria-selected="false">PredictBOT AI</button>
     <button role="tab" data-view="system" aria-selected="false">System <span class="dot" id="sysdot"></span></button>
   </nav>
   <span class="grow"></span>
@@ -482,8 +496,19 @@ table.bets a { text-decoration: none; } table.bets a:hover { text-decoration: un
     <p class="hint" id="copy-hint"></p>
   </div></section>
 
+  <section class="view page" id="view-predict-ai" hidden><div class="pwrap">
+    <div class="ai-top"><div><small>ВИРТУАЛЬНЫЙ ТЕСТ</small><h1>PredictBOT AI</h1></div><a href="/lab">Настройки Strategy Lab ↗</a></div>
+    <div id="ai-switch"><button type="button" id="ai-paired" aria-pressed="true">С прогнозом</button> <button type="button" id="ai-wait" aria-pressed="false">Без прогноза</button></div>
+    <p id="ai-state" class="muted" role="status">Загрузка…</p>
+    <div id="ai-cards"></div>
+    <p class="hint">Счета с прогнозом отделены от сигналов без прогноза. Без модели Hybrid повторяет Classic, AI пропускает вход. Один и тот же сигнал Lab, размер входа, глубина стакана, комиссия и лимиты экспозиции. Удержание до расчёта. В ROI входят только закрытые позиции. Балл Classic рассчитан по покупкам проверенных кошельков в Lab, без внешних удержаний PredictBOT. Результаты независимых счетов не суммируются.</p>
+    <div class="panel ai-scroll"><h2>Модели CatBoost</h2><div id="ai-models"></div></div>
+    <p class="hint">От 150 строк на модель. После разделения по времени нужны 100 строк и 30 событий для обучения, 30 строк и 10 событий для проверки, оба исхода в каждой части. Чем меньше Brier, тем лучше. Общая модель используется при отсутствии специализированной.</p>
+    <div class="panel ai-scroll"><h2>Последние сигналы</h2><div id="ai-feed"></div></div>
+  </div></section>
   <section class="view page" id="view-predict" hidden><div class="pwrap">
     <div class="copyhead" id="pr-head"></div>
+    <div class="panel"><div class="ai-top"><b>Алгоритм симуляции</b><div id="pr-methods"></div></div><p id="pr-algo" class="muted"></p></div>
     <div class="strip" id="pr-kpis" style="margin-top:14px"></div>
     <div class="dryrow" id="pr-dry"></div>
     <div class="panel" style="margin-top:14px">
@@ -623,8 +648,9 @@ function show(v) {
     b.setAttribute("aria-selected", String(on));
     if (on && b.scrollIntoView) b.scrollIntoView({ block: "nearest", inline: "nearest" });   // phone: the tabs scroll sideways
   }
-  for (const name of ["signals", "liked", "poly", "copy", "predict", "system"]) $("view-" + name).hidden = name !== v;
+  for (const name of ["signals", "liked", "poly", "copy", "predict", "predict-ai", "system"]) $("view-" + name).hidden = name !== v;
   if (v === "predict") loadPredict();
+  if (v === "predict-ai") loadAI();
   if (v === "liked") loadLiked();
   if (v === "copy") loadCopy();
   if (v === "poly") loadPoly();
@@ -1856,7 +1882,63 @@ function scoreParts(parts, max) {
         h("div", { style: `width:${Math.round(100 * (parts[k] || 0) / (max[k] || 1))}%;height:100%;background:var(--accent)` })),
       h("span", { style: "width:44px;text-align:right" }, `${parts[k] || 0}/${max[k]}`))));
 }
+const aiModes = ["Classic","Hybrid","AI"];
+const aiLabels = {global:"Общая",cs2:"CS2",dota:"Dota",nba:"NBA",tennis:"Теннис",esports:"Киберспорт",sports:"Другой спорт",crypto:"Крипто",economy:"Экономика",politics:"Политика",culture:"Культура",other:"Прочее"};
+function aiTable(id,heads,rows){
+  $(id).replaceChildren(h("table",{class:"plain"},h("thead",{},h("tr",{},heads.map(t=>h("th",{},t)))),
+    h("tbody",{},rows.map(r=>h("tr",{},r.map(v=>h("td",{},v??"—")))))));
+}
+let pairedAI=null;
+function aiFilter(flag){pairedAI=flag;loadAI()}
+$("ai-paired").onclick=()=>aiFilter(true);
+$("ai-wait").onclick=()=>aiFilter(false);
+let aiSeq=0;
+async function loadAI(){
+  const seq=++aiSeq;
+  try{
+    const d=await api("/api/predict/ai?paired="+(pairedAI??true)), cats=["global",...d.categories], n=Object.keys(d.models).length;
+    if(seq!==aiSeq)return;
+    if(pairedAI===null && !n){pairedAI=false;return loadAI()}
+    $("ai-paired").setAttribute("aria-pressed",String(d.paired));
+    $("ai-wait").setAttribute("aria-pressed",String(!d.paired));
+    $("ai-state").textContent=(d.enabled?"Сбор включён":"Сбор приостановлен")+" · кошельков "+d.feeds+" · дополнительно по прибыли "+d.extra+" · "+(n?"моделей "+n:"ждём первую модель")+" · выбран "+d.mode;
+    const notes=["Балл и число проверенных кошельков","Classic и запас прогноза более 5 п.п.","Прогноз выше стоимости входа более чем на 5 п.п."];
+    $("ai-cards").replaceChildren(...aiModes.map((m,i)=>{
+      const r=d.stats.find(x=>x.mode===m);
+      return h("article",{},h("b",{},m),h("p",{class:"muted"},notes[i]),
+        h("strong",{style:r?.pnl<0?"color:#ff8994":""},r?.closed?signed2(r.pnl):"—"),
+        h("p",{},"ROI "+(r?.spent?(100*r.pnl/r.spent).toFixed(1)+"%":"—")+" · событий "+(r?.events||0)),
+        h("p",{class:"muted"},"Закрыто "+(r?.closed||0)+" · открыто "+(r?.opened||0)+" · в работе "+money(r?.tied||0)),
+        h("p",{class:"muted"},"Сигналов "+(r?.signals||0)));
+    }));
+    if(d.report?.ts)$("ai-state").textContent+=" · Worker "+new Date(d.report.ts*1000).toLocaleString();
+    function ready(k){
+      const v=d.report?.stats?.[k];
+      if(!v)return "Нет отчёта";
+      const [n,a,b,c,e,f]=v;
+      if(n<150)return "Ещё "+(150-n)+" строк";
+      const needs=[a<100?"обучение "+a+"/100":"",b<30?"тест "+b+"/30":"",c<30?"события "+c+"/30":"",e<10?"тест-события "+e+"/10":"",f<2?"нет обоих исходов":""].filter(Boolean);
+      return needs.join(" · ")||"Выборка готова";
+    }
+    aiTable("ai-models",["Категория","Размечено","События","Последняя проверка","Источник","Обучение / тест","Brier","Рынок","Данные по"],cats.map(k=>{
+      const r=d.counts.find(x=>x.category===k),m=d.models[k],total=k==="global";
+      return [aiLabels[k],total?d.counts.reduce((a,v)=>a+v.n,0):r?.n||0,total?d.events:r?.events||0,ready(k),
+        m?"Активна":d.models.global?"Общая":"Ожидание",m?m.train+" / "+m.test:"—",m?.brier.toFixed(4),m?.market.toFixed(4),m?new Date(m.end*1000).toLocaleDateString():"—"];
+    }));
+    aiTable("ai-feed",["Событие","Время","Модель","Балл","Вход","Прогноз","Classic","Hybrid","AI"],d.rows.map(r=>[
+      r.title,new Date(r.ts*1000).toLocaleTimeString(),aiLabels[r.source],r.score,(100*r.entry).toFixed(1)+"¢",r.p==null?"—":(100*r.p).toFixed(1)+"%",
+      ...[r.classic,r.hybrid,r.ai].map((v,i)=>r.p==null&&i===2?"Ожидание":v?money(v):"Пропуск")]));
+  }catch(e){$("ai-state").textContent=e.message}
+}
+setInterval(()=>{if(!document.hidden && view==="predict-ai")loadAI()},30000);
 function renderPredict(d) {
+  $("pr-methods").replaceChildren(...aiModes.map(mode=>h("button",{type:"button","aria-pressed":String(d.strategy===mode),onclick:async()=>{
+    try{await api("/api/predict/strategy",{method:"POST",body:{mode}});await loadPredict()}
+    catch(e){$("pr-algo").textContent=e.message}
+  }},mode)));
+  $("pr-algo").textContent=(d.mode==="live"?"LIVE использует Classic. Выбор относится только к симуляции. ":"")+
+    ({Classic:"Оценка кошельков и порог баллов.",Hybrid:"Classic + проверка CatBoost. Без свежего прогноза за 120 с действует Classic.",AI:"Без порога баллов. Без свежего прогноза вход пропускается."})[d.strategy]+
+    " Прогноз должен превышать цену с издержками более чем на 5 п.п. Лимиты риска сохраняются.";
   predictState = d;
   const p = d.portfolio, r = d.rule;
   $("predictdot").className = "dot " + (d.enabled ? (d.desk.state === "error" ? "bad" : "warn") : "");
@@ -1990,8 +2072,7 @@ function renderPredict(d) {
       h("td", {}, Math.round(w.q * 100) + "/100"), h("td", {}, money(w.avg_bet))))))
     : h("p", { class: "muted", style: "margin:0" }, d.ranked ? "No wallet meets the bar. Lower it in PredictBOT settings." : "Waiting for the Wallet Ranker to rate the wallets (Polymarket tab)."));
 
-  $("pr-hint").textContent = "PredictBOT is dry run only: it never sends an order. It reads the Whale Tracker's list of buys by the top wallets "
-    + "and the Wallet Ranker's record of each wallet. A simulated bet pays 1¢ over the price shown and is held until the market ends.";
+  $("pr-hint").textContent = "Исторический тест относится к Classic. Выбор алгоритма влияет только на новые автоматические входы в симуляции.";
 }
 function renderBacktest(d) {
   const bt = d.backtest, box = $("pr-bt"), r = d.rule;
@@ -2198,7 +2279,7 @@ const start = location.hash.slice(1);
 $("copy-refresh").onclick = refreshCopy;
 loadOverview().then(loadSignals); loadLiked(); loadCopy(); loadPredict();
 $("copy-add").replaceChildren(addWalletForm());
-if (["liked", "poly", "copy", "predict", "system"].includes(start)) show(start);
+if (["liked", "poly", "copy", "predict", "predict-ai", "system"].includes(start)) show(start);
 { // links from the classic page: /wallet#0x…?about=…
   const m = location.hash.match(/^#(0x[0-9a-fA-F]{40})(?:\?about=(.*))?$/);
   if (m) openWallet(m[1], m[2] ? decodeURIComponent(m[2]) : "");
