@@ -175,7 +175,7 @@ def api():
         return dict(running=cache.running or cache.signal.is_set(),total=cache.total,
                     done=cache.completed,error=cache.error,updated=cache.read('updated'))
     key='index' if op=='list' else d.get('p') if op=='open' else None
-    if key:
+    if key and not d.get('fresh'):
         cached=cache.read(key)
         if cached is not None:
             return cached
