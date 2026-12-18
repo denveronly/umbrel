@@ -4,7 +4,7 @@ name: Insider Desk
 tagline: Desks that read insider, Congress, whale and crypto moves and ping Telegram
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.16.0"
+version: "1.18.0"
 port: 60088
 description: >-
   Insider Desk watches public record feeds around the clock and pings Telegram
@@ -44,6 +44,10 @@ repo: https://github.com/denveronly/umbrel/tree/main/denveronly-insider-desk/sou
 support: https://github.com/denveronly/umbrel/issues
 gallery: []
 releaseNotes: >-
+  1.18.0: safer CopyBot real orders (sent once; a lost answer blocks that outcome until you check it with
+  the new Reconcile button), CopyBot dry run priced from the order book, Strategy Lab (simulation only),
+  Midnight theme. After the update all CopyBots are off: switch them on yourself. Also includes 1.16.1:
+  PredictBOT live graph ignores deposits and withdrawals.
   1.16.0: PredictBOT lets you bet on a scored outcome yourself (Bet...); your bet is sold when most of
   its wallets sell. The Decision column says bet or skip.
   1.15.0: PredictBOT follows the wallets out: when more than half of the wallets behind a bet have
