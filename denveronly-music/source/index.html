@@ -1,0 +1,106 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Музыка · Umbrel</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:930px;background:#111219;color:#f4f4fc;font:16px system-ui;padding:5vw 18px 160px}
+nav,section,article,footer{display:flex;align-items:center;gap:9px;flex-wrap:wrap}nav{margin-bottom:30px}strong{font-size:24px;margin-right:auto}strong:first-letter,a{color:#bcabff}
+button,input{background:#282a37;border:0;padding:11px 15px;border-radius:13px;color:inherit;font:inherit;max-width:100%}button{cursor:pointer}button:hover,button.active{background:#bbffce;color:#12221b}input{flex:1;min-width:130px}
+article{padding:14px 0;border-bottom:1px solid #30313c}span{flex:1;min-width:135px;overflow-wrap:anywhere}small,p{color:#b9bbcb}small{display:block;margin-top:4px}
+footer{position:fixed;bottom:0;left:0;width:100%;padding:16px 5%;background:#20212b}audio{width:min(100%,500px)}#msg{color:#ffcd90;min-height:24px;margin:12px 0}h2{overflow-wrap:anywhere}
+</style>
+<nav><strong>♫ Музыка</strong><button onclick="library()">Плейлисты</button><button onclick="offline()">На диске</button><button onclick="account()">Аккаунт</button></nav>
+<div id="msg" role="status"></div><main></main>
+<footer hidden style="display:none"><span id="now"></span><audio controls></audio><button onclick="next()">Далее</button></footer>
+<script>
+const $=s=>document.querySelector(s), main=$('main'), audio=$('audio')
+let page=0, playlist=[], current=0, timer
+function view(title,n){
+ clearTimeout(timer);page++;main.replaceChildren();$('#msg').textContent=''
+ document.querySelectorAll('nav button').forEach((b,i)=>b.classList.toggle('active',i===n))
+ el('h2',title);return page
+}
+function el(tag,text='',parent=main){let e=document.createElement(tag);e.textContent=text;parent.append(e);return e}
+function btn(label,f,parent=main){let b=el('button',label,parent);b.onclick=async()=>{b.disabled=true;try{await f()}finally{b.disabled=false}};return b}
+function input(label,parent=main){let i=el('input','',parent);i.placeholder=label;return i}
+async function api(op,data={}){
+ const n=page
+ try{
+ let r=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json','X-Music':'1'},body:JSON.stringify({op,...data})})
+ if(!r.ok)throw Error('Проверьте вход в Umbrel и соединение.')
+ let x=await r.json();if(x.error)throw Error(x.error);return x
+ }catch(e){if(n===page)$('#msg').textContent=e.message;return null}
+}
+function row(t,parent=main){
+ let r=el('article','',parent),s=el('span',t.title||'Без названия',r)
+ el('small',t.status||t.artists?.map(a=>a.name).join(', ')||'',s);return r
+}
+function save(t,r){
+ if(!t.videoId)return
+ let b=btn('↓ MP3',async()=>{
+ if(!confirm('Скачать на Umbrel? Сохраняйте только треки, которые вам разрешено скачивать.'))return
+ let x=await api('download',{videoId:t.videoId,name:t.title+' — '+(t.artists||[]).map(a=>a.name).join(', ')})
+ if(x)b.textContent=x.status
+ },r)
+}
+async function library(){
+ let n=view('Мои плейлисты',0)
+ btn('+ Новый приватный',async()=>{let title=prompt('Название')?.trim();if(title){let x=await api('create',{title});if(x)openList(x.id)}})
+ let wait=el('p','Загрузка…'),list=await api('list');wait.remove()
+ if(!list||page!==n)return
+ for(let t of list)btn('Открыть',()=>openList(t.playlistId),row(t))
+}
+async function openList(p){
+ let n=view('Загрузка…',0),x=await api('open',{p});if(page!==n)return
+ if(!x){$('h2').textContent='Плейлист недоступен';return}
+ $('h2').textContent=x.title
+ let bar=el('section'),link=el('a','YouTube Music ↗',bar);link.href='https://music.youtube.com/playlist?list='+encodeURIComponent(p);link.target='_blank'
+ async function edit(op,data){if(await api(op,{p,...data})&&page===n)openList(p)}
+ if(x.owned){
+ btn('Переименовать',()=>{let title=prompt('Название',x.title)?.trim();if(title)return edit('rename',{title})},bar)
+ let q=input('Песня или исполнитель',bar),results=el('div')
+ let search=btn('Найти',async()=>{if(!q.value.trim())return;let hits=await api('search',{q:q.value});results.replaceChildren()
+ for(let t of hits||[])if(t.videoId)btn('+ Добавить',()=>edit('add',{videoId:t.videoId}),row(t,results))
+ if(hits&&!hits.length)el('p','Ничего не найдено',results)},bar)
+ q.onkeydown=e=>{if(e.key==='Enter')search.click()}
+ }
+ el('p',x.tracks.length+' треков'+(x.owned?'':' · Только просмотр'))
+ x.tracks.forEach((t,i)=>{
+ let r=row(t);save(t,r)
+ if(!x.owned||!t.setVideoId)return
+ function move(j,label){let a=x.tracks[j]?.setVideoId,b=x.tracks[j-1]?.setVideoId;if(a&&b)btn(label,()=>edit('move',{item:a,before:b}),r)}
+ move(i,'↑');move(i+1,'↓')
+ if(t.videoId)btn('Убрать',()=>confirm('Убрать «'+t.title+'» из плейлиста?')&&edit('remove',{videoId:t.videoId,setVideoId:t.setVideoId}),r)
+ })
+}
+function play(i){current=i;let t=playlist[i];$('footer').style.display='flex';$('#now').textContent=t.title;audio.src='/audio/'+t.videoId;audio.play().catch(()=>$('#msg').textContent='Не удалось начать воспроизведение')}
+function next(){if(playlist.length)play((current+1)%playlist.length)}
+audio.onended=()=>{if(current+1<playlist.length)next()}
+async function offline(){
+ let n=view('На диске Umbrel',1)
+ let box=el('section'),id=input('Ссылка YouTube или ID трека',box)
+ btn('Скачать MP3',async()=>{let key=id.value.trim().match(/(?:^|[?&]v=|youtu\.be\/)([\w-]{11})(?:$|[?&#])/)?.[1]
+ if(!key)return $('#msg').textContent='Проверьте ссылку'
+ if(confirm('У вас есть разрешение скачать этот трек?')&&await api('download',{videoId:key,name:key}))offline()},box)
+ let rows=el('div')
+ async function refresh(){
+ let list=await api('offline');if(n!==page||!list)return
+ rows.replaceChildren();if(!list.length)el('p','Здесь появятся скачанные треки.',rows)
+ let ready=list.filter(t=>t.status==='Готово')
+ list.forEach(t=>{let r=row(t,rows);if(ready.includes(t))btn('▶ Слушать',()=>{playlist=ready;play(ready.indexOf(t))},r);else if(t.status.startsWith('Не'))save(t,r)})
+ if(list.some(t=>['В очереди','Загружается'].includes(t.status)))timer=setTimeout(refresh,3500)
+ }
+ refresh()
+}
+function account(){
+ view('Подключить YouTube Music',2)
+ el('p','В Google Cloud включите YouTube Data API v3 и создайте OAuth-клиент для телевизоров и устройств с ограниченным вводом. Пароль Google вводите только на сайте Google.')
+ let bar=el('section'),key=input('Client ID',bar),secret=input('Client secret',bar);secret.type='password'
+ btn('Получить код',async()=>{
+ let x=await api('login',{key:key.value.trim(),secret:secret.value.trim()});secret.value='';if(!x)return
+ let a=el('a','Открыть Google и ввести код '+x.code);a.href=x.url;a.target='_blank';a.rel='noopener noreferrer'
+ btn('Я подтвердил вход',async()=>{if(await api('finish'))library()})
+ },bar)
+ el('p','Отключение удалит локальный токен. Файлы останутся на диске.')
+ btn('Отключить аккаунт',async()=>{if(confirm('Отключить?')&&await api('logout'))offline()})
+}
+offline()
+</script></html>

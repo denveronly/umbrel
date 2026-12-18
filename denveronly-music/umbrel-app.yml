@@ -1,0 +1,23 @@
+manifestVersion: 1
+id: denveronly-music
+name: Music Shelf
+tagline: Редактор плейлистов YouTube Music и домашний MP3-плеер
+icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-music/icon.svg
+category: media
+version: "0.1.0"
+port: 60089
+description: >-
+  Создавайте и редактируйте плейлисты через Google OAuth. Сохраняйте разрешённые
+  к скачиванию публичные треки на Umbrel и слушайте в домашней сети без интернета.
+  Инструкции по настройке OAuth на странице проекта.
+developer: denveronly
+website: https://github.com/denveronly/umbrel/tree/main/denveronly-music
+submitter: denveronly
+submission: https://github.com/denveronly/umbrel
+repo: https://github.com/denveronly/umbrel/tree/main/denveronly-music
+support: https://github.com/denveronly/umbrel/issues
+gallery: []
+dependencies: []
+path: ""
+defaultUsername: ""
+defaultPassword: ""
