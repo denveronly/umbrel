@@ -28,6 +28,14 @@ RULES = dict(
     P="Модель · запас 5 п.п.",
     Q="Узкий спред и гибкий допуск",
     R="Совпадение разных историй",
+    S="Спред ≤ 1¢ · расчёт",
+    T="Спред ≤ 1¢ · продажа кита",
+    U="До матча · расчёт",
+    V="В игре · расчёт",
+    W="Размер ≥ 3 медиан · расчёт",
+    X="Повтор за 6 ч · расчёт",
+    Y="≥ 2 адресов за 120 с · расчёт",
+    Z="Не дороже кита · расчёт",
 )
 DEFAULT = dict(
     enabled=False,
@@ -59,6 +67,10 @@ CATEGORIES = (
     "cs2 dota nba tennis esports sports crypto economy politics culture other".split()
 )
 top = {}
+books = {}
+pages = {}
+diagnostics = {}
+HOLD = frozenset("JKPSTUVWXYZ")
 health = dict(ws="—", feeds=0, errors=0, last=0, message="")
 
 
@@ -67,6 +79,9 @@ def cfg():
 
 
 def init():
+    books.clear()
+    pages.clear()
+    diagnostics.clear()
     db.conn().executescript("""
  CREATE TABLE IF NOT EXISTS lab_s(id INTEGER PRIMARY KEY,uid TEXT UNIQUE,ts INTEGER,src INTEGER,w TEXT,tok TEXT,cond TEXT,event TEXT,title TEXT,category TEXT,phase TEXT,px REAL,usd REAL,ask REAL,bid REAL,x TEXT,p REAL,y INTEGER,finished INTEGER,marks TEXT DEFAULT '{}',note TEXT);
  CREATE INDEX IF NOT EXISTS lab_time ON lab_s(ts);
@@ -177,6 +192,10 @@ def choices(s, x):
         rules.append("O")
     if s["p"] is not None and s["p"] > ask + fee + 0.05:
         rules.append("P")
+    # Matched entry filters with settlement instead of the 15-minute exit.
+    for base, twin in zip("CDBFG", "UVWXY"):
+        if base in rules:
+            rules.append(twin)
     return rules
 
 
@@ -206,6 +225,9 @@ async def quote(tok, cond):
         ask=min((float(a["price"]) for a in b["asks"]), default=None),
         bid=max((float(a["price"]) for a in b["bids"]), default=None),
     )
+    stamp = float(b["timestamp"]) / 1000
+    if math.isfinite(stamp):
+        books[tok] = (stamp, b)
     return b
 
 
@@ -311,11 +333,11 @@ def signal(t, b, c):
     bound = s["px"] + c["slip"] / 100
     rules = choices(s, x)
     if ask - bid <= 0.01000001:
-        rules.append("Q")
+        rules.extend("QST")
     if len(voters) >= 2 and diverse_pair(voters, tok, now):
         rules.append("R")
     if ask <= s["px"]:
-        rules.append("I")
+        rules.extend("IZ")
     if ask <= s["px"] - 0.02:
         rules.append("N")
     minutes = len(
@@ -338,7 +360,7 @@ def signal(t, b, c):
             b,
             c,
             c["stake"] + bonus,
-            s["px"] - (0.02 if rule == "N" else 0) if rule in ("I", "N") else ceiling,
+            s["px"] - (0.02 if rule == "N" else 0) if rule in ("I", "N", "Z") else ceiling,
         )
     if not db.one("SELECT sid FROM lab_p WHERE sid=? AND r='A'", (s["id"],)):
         db.run(
@@ -349,11 +371,15 @@ def signal(t, b, c):
 
 async def on_sale(w, tok, cond, ts):
     rows = db.all(
-        "SELECT p.* FROM lab_p p JOIN lab_s s ON p.sid=s.id WHERE r='K' AND closed IS NULL AND w=? AND tok=? AND s.src<=?",
+        "SELECT p.* FROM lab_p p JOIN lab_s s ON p.sid=s.id WHERE r IN ('K','T') AND closed IS NULL AND w=? AND tok=? AND s.src<=?",
         (w, tok, ts),
     )
     if rows:
-        await exit_book(rows, await quote(tok, cond), "sell")
+        book = await quote(tok, cond)
+        for rule in ("K", "T"):
+            positions = [r for r in rows if r["r"] == rule]
+            if positions:
+                await exit_book(positions, book, "sell")
 
 
 async def exit_book(rows, b, why):
@@ -397,6 +423,39 @@ def fail(msg):
     health["message"] = msg
 
 
+def read_page(w, rows, now, maxage):
+    info = diagnostics.setdefault(w, dict(full=0, gaps=0, errors=0, offline=False))
+    if isinstance(rows, BaseException):
+        info["errors"] += 1
+        info["offline"] = True
+        fail("Ошибка ленты")
+        return []
+    info["offline"] = False
+    valid = [t for t in rows if t["wallet"] == w]
+    ids = {t["uid"] for t in valid}
+    prev = pages.get(w)
+    if len(valid) >= 100 and ids != prev:
+        info["full"] += 1
+        if prev and ids.isdisjoint(prev) and min(t["ts"] for t in valid) >= now - maxage:
+            info["gaps"] += 1
+    if ids:
+        pages[w] = ids
+    key = "lab_start_" + w
+    first = not db.kv_get(key)
+    events = []
+    for t in valid:
+        if not now - maxage <= t["ts"] <= now:
+            continue
+        if db.one("SELECT 1 FROM lab_seen WHERE uid=?", (t["uid"],)):
+            continue
+        db.run("INSERT OR IGNORE INTO lab_seen VALUES(?,?)", (t["uid"], now))
+        if not first:
+            events.append(t)
+    if first:
+        db.kv_set(key, 1)
+    return events
+
+
 async def scan():
     while True:
         try:
@@ -417,29 +476,7 @@ async def scan():
                     )
                     events = []
                     for w, rows in zip(batch, results):
-                        if isinstance(rows, BaseException):
-                            fail("Ошибка ленты")
-                            continue
-                        if len(rows) >= 100:
-                            fail("Полная страница, возможны пропуски")
-                        key = "lab_start_" + w
-                        first = not db.kv_get(key)
-                        for t in rows:
-                            if (
-                                t["wallet"] != w
-                                or t["ts"] < db.now() - c["maxage"]
-                                or db.one(
-                                    "SELECT 1 FROM lab_seen WHERE uid=?", (t["uid"],)
-                                )
-                            ):
-                                continue
-                            db.run(
-                                "INSERT OR IGNORE INTO lab_seen VALUES(?,?)",
-                                (t["uid"], db.now()),
-                            )
-                            if not first:
-                                events.append(t)
-                        db.kv_set(key, 1)
+                        events.extend(read_page(w, rows, db.now(), c["maxage"]))
                     if events:
                         try:
                             await asyncio.wait_for(
@@ -624,7 +661,7 @@ async def delayed():
                             enter(r, rule, b, c, c["stake"], r["px"] - diff)
                 groups = defaultdict(list)
                 for r in active():
-                    if r["r"] in ("J", "K", "P"):
+                    if r["r"] in HOLD:
                         continue
                     if db.now() - r["opened"] >= (300 if r["r"] == "L" else 900):
                         groups[r["tok"], r["r"]].append(r)
@@ -688,10 +725,63 @@ async def settlements():
         await asyncio.sleep(90)
 
 
+async def refresh_books():
+    # Limit additional traffic and reuse quotes from signal/exit processing.
+    last = {}
+    while True:
+        await asyncio.sleep(2)
+        try:
+            now = db.now()
+            for tok, (stamp, _) in list(books.items()):
+                if now - stamp > 30:
+                    del books[tok]
+            if not cfg()["enabled"]:
+                continue
+            tokens = {r["tok"]: r["cond"] for r in db.all(
+                "SELECT DISTINCT tok,cond FROM lab_p JOIN lab_s ON sid=id WHERE closed IS NULL"
+            )}
+            last = {k: v for k, v in last.items() if k in tokens}
+            due = [k for k in tokens if now - books.get(k, (0,))[0] >= 20
+                   and now - last.get(k, 0) >= 15]
+            if due:
+                tok = min(due, key=lambda k: last.get(k, 0))
+                last[tok] = now
+                await quote(tok, tokens[tok])
+        except Exception:
+            health["quote_errors"] = health.get("quote_errors", 0) + 1
+
+
+def valuation(rows, now):
+    # Consume each bid only once per token in a virtual portfolio.
+    groups = defaultdict(list)
+    for r in rows:
+        if r["closed"] is None:
+            groups[r["tok"]].append(r)
+    marked = 0
+    pnl = 0.0
+    oldest = None
+    for tok, positions in groups.items():
+        stamp, b = books.get(tok, (0, None))
+        if not b or not 0 <= now - stamp <= 30:
+            continue
+        qty = sum(p["qty"] for p in positions)
+        try:
+            f = paper.sweep(b["bids"], False, qty, 0.001, b["rate"], b["exp"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        if f["ok"] and f["shares"] >= qty - 1e-6:
+            pnl += f["usd"] - sum(p["cost"] for p in positions)
+            marked += len(positions)
+            oldest = stamp if oldest is None else min(stamp, oldest)
+    complete = marked == sum(map(len, groups.values()))
+    return marked, oldest, pnl if complete else None
+
+
 def stats(days):
+    now = db.now()
     data = db.all(
-        """SELECT p.*,s.w,s.category,s.ask,s.px,s.src,s.ts,s.event FROM lab_p p JOIN lab_s s ON p.sid=s.id WHERE ts>=? ORDER BY closed,sid""",
-        (db.now() - days * 86400,),
+        """SELECT p.*,s.tok,s.w,s.category,s.ask,s.px,s.src,s.ts,s.event FROM lab_p p JOIN lab_s s ON p.sid=s.id WHERE ts>=? ORDER BY closed,sid""",
+        (now - days * 86400 if days else 0,),
     )
 
     def group(key, all_rules=False):
@@ -709,9 +799,18 @@ def stats(days):
                 peak = max(peak, netto)
                 dd = max(dd, peak - netto)
             loss = -sum(z["net"] for z in done if z["net"] < 0)
+            marked, stamp, floating = valuation(rows, now)
+            total = netto + floating if floating is not None else None
             result.append(
                 dict(
                     k=k,
+                    marked=marked,
+                    oldest=stamp,
+                    floating=round(floating, 2) if floating is not None else None,
+                    total=round(total, 2) if total is not None else None,
+                    equity=round(1000 + total, 2) if all_rules and not days and total is not None else None,
+                    sales=sum(z["why"] == "sell" for z in done),
+                    settled=sum(z["why"] == "settled" for z in done),
                     n=len(done),
                     events=len({z["event"] for z in done}),
                     open=len(rows) - len(done),
@@ -756,7 +855,7 @@ async def page():
 
 @api.get("/api/lab")
 async def view(days: int = 30):
-    if days not in [7, 30, 60, 90]:
+    if days not in [0, 7, 30, 60, 90]:
         raise HTTPException(400)
     model = db.kv_get("lab_model") or {}
     recent_rows = [
@@ -773,6 +872,7 @@ async def view(days: int = 30):
     return dict(
         config=cfg(),
         health=health,
+        diagnostics=diagnostics,
         counts=counts,
         names=RULES,
         model={

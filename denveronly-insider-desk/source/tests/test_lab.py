@@ -216,3 +216,72 @@ def test_track(monkeypatch):
         0.55,
         0.56,
     ]
+
+
+def test_pages():
+    def page(start, ts=100):
+        return [dict(wallet=W, uid=str(i), ts=ts) for i in range(start, start + 100)]
+
+    assert not l.read_page(W, page(0), 100, 30)
+    assert not l.read_page(W, page(0), 100, 30)
+    info = l.diagnostics[W]
+    assert (info["full"], info["gaps"]) == (1, 0)
+    assert len(l.read_page(W, page(1), 100, 30)) == 1
+    assert not l.read_page(W, TimeoutError(), 100, 30)
+    assert info["offline"] and info["errors"] == 1
+    assert len(l.read_page(W, page(200), 100, 30)) == 100
+    assert not info["offline"] and info["gaps"] == 1
+    assert not l.read_page(W, page(200), 100, 30)
+    assert not l.read_page(W, page(400, 10), 100, 30)
+    assert info["gaps"] == 1
+
+
+def test_settlement_twins(monkeypatch):
+    monkeypatch.setattr(l.ct, "phase", lambda *args: "before")
+    b = book() | dict(ask=.5, asks=[dict(price=.5, size=100)])
+    l.signal(norm(trade(1), W), b, l.cfg())
+    assert set("STUZ") <= {r["r"] for r in l.active()}
+    monkeypatch.setattr(l.ct, "phase", lambda *args: "live")
+    put(2)
+    put(3, "0x" + "ac" * 20)
+    assert set("VXY") <= {r["r"] for r in l.active()}
+    assert "W" in l.choices(dict(phase="live", w=W, category="cs2", ts=db.now(), p=None),
+                            [0, .5, 0, 0, 3, 1, 0, 0, 0, 0, 0, 0])
+    finish()
+    assert not l.active()
+
+
+def test_sell_independent_depth(monkeypatch):
+    b = book() | dict(ask=.5, asks=[dict(price=.5, size=100)],
+                      bids=[dict(price=.49, size=10)])
+    l.signal(norm(trade(1), W), b, l.cfg())
+
+    async def quote(*args):
+        return b
+
+    monkeypatch.setattr(l, "quote", quote)
+    asyncio.run(l.on_sale(W, TOK, "0xc1", db.now()))
+    assert {r["r"] for r in l.active()}.isdisjoint("KT")
+    assert set("JS") <= {r["r"] for r in l.active()}
+    assert sum(r["sales"] for r in l.stats(0)["rules"]) == 2
+
+
+def test_valuation():
+    put(1)
+    put(2)
+
+    def result(days=0):
+        return next(r for r in l.stats(days)["rules"] if r["k"] == "A")
+
+    assert result()["total"] is None
+    l.books[TOK] = (db.now() - 31, book())
+    assert result()["marked"] == 0
+    l.books[TOK] = (db.now(), book() | dict(bids=[dict(price=.49, size=10)]))
+    assert result()["floating"] is None
+    l.books[TOK] = (db.now(), book())
+    r = result()
+    assert r["marked"] == 2 and r["floating"] < 0
+    assert r["equity"] == pytest.approx(1000 + r["total"])
+    assert result(7)["equity"] is None
+    finish()
+    assert result()["total"] == result()["profit"]

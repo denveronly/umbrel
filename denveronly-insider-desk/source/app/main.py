@@ -128,7 +128,7 @@ async def lifespan(app: FastAPI):
     tasks = []
     if os.environ.get("DESK_NO_BOTS") != "1":
         tasks = [asyncio.create_task(_loop(d, 2 + i * 3)) for i, d in enumerate(DESKS)]
-        tasks.extend(asyncio.create_task(worker()) for worker in (lab.scan,lab.track,lab.stream,lab.delayed,lab.settlements))
+        tasks.extend(asyncio.create_task(worker()) for worker in (lab.scan,lab.track,lab.stream,lab.delayed,lab.settlements,lab.refresh_books))
         db.log("desk", f"Insider Desk {__version__} started")
     yield
     for t in tasks:
