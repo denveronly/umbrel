@@ -4,7 +4,7 @@ name: Insider Desk
 tagline: Desks that read insider, Congress, whale and crypto moves and ping Telegram
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.19.2"
+version: "1.20.0"
 port: 60088
 description: >-
   Insider Desk watches public record feeds around the clock and pings Telegram
@@ -44,6 +44,8 @@ repo: https://github.com/denveronly/umbrel/tree/main/denveronly-insider-desk/sou
 support: https://github.com/denveronly/umbrel/issues
 gallery: []
 releaseNotes: >-
+  1.20.0: PredictBOT QUANT compares Classic, Hybrid, AI, QUANT and QUANT + HMM on new Strategy Lab events. See virtual results and reasons for skipped entries. Uses existing CatBoost predictions and leaves live trading and the selected strategy unchanged.
+
   1.19.2: The Midnight header now displays the full version of the running app.
 
 
