@@ -772,15 +772,23 @@ async def refresh_books():
             if not cfg()["enabled"]:
                 continue
             tokens = {r["tok"]: r["cond"] for r in db.all(
-                "SELECT DISTINCT tok,cond FROM lab_p JOIN lab_s ON sid=id WHERE closed IS NULL"
+                """SELECT tok,cond FROM lab_p JOIN lab_s ON sid=id WHERE closed IS NULL
+                UNION SELECT tok,cond FROM quant_trials JOIN lab_s ON sid=id
+                WHERE cost>0 AND settled=0 AND y IS NULL"""
             )}
             last = {k: v for k, v in last.items() if k in tokens}
             due = [k for k in tokens if now - books.get(k, (0,))[0] >= 20
                    and now - last.get(k, 0) >= 15]
             if due:
-                tok = min(due, key=lambda k: last.get(k, 0))
-                last[tok] = now
-                await quote(tok, tokens[tok])
+                # Share the 30-second freshness window across Lab and QUANT.
+                batch = sorted(due, key=lambda k: last.get(k, 0))[:4]
+                last.update(dict.fromkeys(batch, now))
+                results = await asyncio.gather(
+                    *(quote(tok, tokens[tok]) for tok in batch), return_exceptions=True
+                )
+                errors = sum(isinstance(result, Exception) for result in results)
+                if errors:
+                    health["quote_errors"] = health.get("quote_errors", 0) + errors
         except Exception:
             health["quote_errors"] = health.get("quote_errors", 0) + 1
 

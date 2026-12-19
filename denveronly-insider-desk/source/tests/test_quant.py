@@ -118,6 +118,60 @@ def test_read_only(monkeypatch):
     monkeypatch.setattr(db, "connect", lambda: db.conn())
     with TestClient(main.app) as client:
         assert client.get("/api/predict/quant").json()["modes"] == list(quant.MODES)
+        url = "/api/predict/quant/history"
+        assert client.get(url).json() == {"rows": [], "more": False}
+        for params in [{"mode":"bad"}, {"outcome":"bad"}, {"before":-1}]:
+            assert client.get(url, params=params).status_code == 400
         for mode in quant.MODES[3:]:
             assert client.post("/api/predict/strategy", json={"mode": mode},
                                headers={"X-Desk": "1"}).status_code == 400
+
+
+def test_history_filters_and_cursor(monkeypatch):
+    db.kv_set("lab_model", tree())
+    feed(1)
+    feed(2)
+    monkeypatch.setattr(quant, "PAGE_SIZE", 1)
+    page = quant.history("QUANT", "open", 0)
+    assert page["more"] and page["rows"][0]["pnl"] is None
+    cursor = page["rows"][0]["sid"]
+    feed(3)
+    older = quant.history("QUANT", "all", cursor)
+    assert not older["more"] and older["rows"][0]["sid"] < cursor
+    assert not quant.history("Classic", "all", 0)["rows"]
+    finish(0)
+    assert not quant.history("QUANT", "won", 0)["rows"]
+    lost = quant.history("QUANT + HMM", "lost", 0)["rows"][0]
+    assert lost["payout"] == 0 and lost["pnl"] == -lost["cost"]
+
+
+def test_drawdown_and_outcomes():
+    db.kv_set("lab_model", tree())
+    for i in range(4):
+        feed(i+1, stake=2)
+    for sid, y, ts in [(1, 1, 30), (2, 0, 10), (3, 1, 10), (4, 0, 20)]:
+        db.run("UPDATE lab_s SET y=?,finished=? WHERE id=?", (y, ts, sid))
+    r = next(r for r in quant.report()["stats"] if r["mode"] == "QUANT")
+    assert r["wins"] == r["losses"] == 2
+    assert r["events"] == 1
+    qty = db.one("SELECT qty FROM quant_trials WHERE mode='QUANT' AND sid=1")["qty"]
+    assert r["drawdown"] == pytest.approx(6-qty)
+    assert len(quant.history("QUANT", "won", 0)["rows"]) == 2
+
+
+def test_sale_estimate(monkeypatch):
+    db.kv_set("lab_model", tree())
+    feed(1)
+    feed(2)
+    now = db.now()
+    monkeypatch.setattr(db, "now", lambda: now)
+    b = book()
+    lab.books[TOK] = (now-31, b)
+    assert all(r["value"] is None for r in quant.report()["stats"])
+    lab.books[TOK] = (now, b)
+    for r in quant.report()["stats"]:
+        assert r["marked"] == 2 and 0 < r["value"] < r["tied"]
+        qty = db.one("SELECT sum(qty) n FROM quant_trials WHERE mode=?", (r["mode"],))["n"]
+        assert r["value"] == pytest.approx(qty * (.49 - .05 * .49 * .51))
+    b["bids"][0]["size"] = 10
+    assert all(r["value"] is None and not r["marked"] for r in quant.report()["stats"])

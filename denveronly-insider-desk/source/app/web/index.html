@@ -423,7 +423,15 @@ nav.tabs{overflow-x:auto;min-width:0}nav.tabs button{flex:none;white-space:nowra
 #q-cards strong{display:block;color:var(--accent);font-size:24px;margin:7px 0}
 #view-quant details{margin-top:16px;font-size:14px;line-height:1.55}
 #view-quant summary{cursor:pointer}
-#q-feed td:first-child{min-width:175px;max-width:300px;white-space:normal}
+#q-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:14px 0}
+#q-toolbar select{background:var(--surface-1);color:inherit;border:1px solid var(--line);border-radius:8px;padding:8px}
+#q-toolbar button:disabled{opacity:.45;cursor:default}
+#q-history{overflow:auto}
+#q-history table{white-space:nowrap;width:100%}
+#q-history td,#q-history th{text-align:right;font-variant-numeric:tabular-nums;padding:9px}
+#q-history td:first-child,#q-history th:first-child{text-align:left}
+#q-scores .q-small{color:#f4c579;display:block;font-size:11px}
+#q-history td:first-child,#q-feed td:first-child{min-width:175px;max-width:300px;white-space:normal}
 @media(max-width:600px){
   #q-cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0}
   #q-cards article{padding:10px;font-size:12px}
@@ -525,6 +533,16 @@ nav.tabs{overflow-x:auto;min-width:0}nav.tabs button{flex:none;white-space:nowra
     <div id="q-cards"></div>
     <div class="panel ai-scroll"><h2>Сравнение на новых событиях</h2><div id="q-scores"></div></div>
     <p class="hint">Учитываем новые для Lab события с момента запуска эксперимента. В счётчики попадают сигналы, по которым доступен вход на полную сумму. Все пять стратегий получают одинаковые сигналы с прогнозом и свежим стаканом после накопления котировок. Цена входа учитывает глубину и комиссию. Для каждой стратегии отдельно действуют лимиты на кошелёк, событие и общую сумму. Прибыль и ROI — по закрытым позициям. Несколько входов могут относиться к одному событию.</p>
+    <p class="hint">До 100 разных событий с закрытыми ставками показываем предупреждение. Это ориентир для сравнения. Просадка — наибольшее падение накопленной прибыли по закрытым ставкам от предыдущего максимума. Оценка продажи учитывает комиссии и глубину стакана за последние 30 секунд. Если данных недостаточно, указано число оценённых позиций.</p>
+    <div class="panel">
+      <h2>История виртуальных ставок</h2>
+      <div id="q-toolbar">
+        <select id="q-mode" aria-label="Стратегия"><option>Classic</option><option>Hybrid</option><option>AI</option><option selected>QUANT</option><option>QUANT + HMM</option></select>
+        <select id="q-outcome" aria-label="Результат"><option value="all">Все ставки</option><option value="open">Открытые</option><option value="won">Победы</option><option value="lost">Поражения</option></select>
+        <button id="q-newer" disabled>← Новее</button><span id="q-page" class="muted"></span><button id="q-older" disabled>Старее →</button>
+      </div>
+      <div id="q-history" aria-live="polite"></div>
+    </div>
     <details class="panel"><summary>Как QUANT отбирает входы</summary>
       <p>CatBoost оценивает вероятность исхода. QUANT требует, чтобы она превышала стоимость входа более чем на 5 п.п. плюс оценка волатильности EWMA. Балл кошельков обязателен только для Classic и Hybrid.</p>
       <p>Микроцена должна быть выше середины спреда. До 12 переходов из текущего состояния используем среднюю цену с весами по объёму, затем оценку по переходам стакана на три шага по методу Стоикова. Фильтр Калмана отсеивает скачки вверх больше 0,5¢ или одной оценки волатильности, если она выше.</p>
@@ -1926,8 +1944,34 @@ function aiTable(id,heads,rows){
   $(id).replaceChildren(h("table",{class:"plain"},h("thead",{},h("tr",{},heads.map(t=>h("th",{},t)))),
     h("tbody",{},rows.map(r=>h("tr",{},r.map(v=>h("td",{},v??"—")))))));
 }
+let historySeqQ=0, qPages=[0], qCursor=0;
+async function quantHistory(){
+  const seq=++historySeqQ;
+  const params=new URLSearchParams({mode:$("q-mode").value,outcome:$("q-outcome").value,before:qPages[qPages.length-1]});
+  $("q-newer").disabled=$("q-older").disabled=true;
+  $("q-page").textContent="Стр. "+qPages.length;
+  try{
+    const d=await api("/api/predict/quant/history?"+params);
+    if(seq!==historySeqQ)return;
+    qCursor=d.more?d.rows[d.rows.length-1].sid:0;
+    $("q-older").disabled=!qCursor;
+    const date=t=>t?new Date(t*1000).toLocaleString("ru-RU"):"—";
+    if(!d.rows.length){$("q-history").textContent="По этому фильтру ставок нет.";return}
+    aiTable("q-history",["Событие и исход","Результат","Прибыль","Ставка","Выплата","Цена входа","CatBoost","Модель","Вход","Расчёт"],d.rows.map(r=>[
+      h("div",{},r.title,h("div",{class:"muted"},"#"+r.sid+" · "+(aiLabels[r.category]||r.category))),
+      r.y==null?"Открыта":r.y?"Победа":"Поражение",r.pnl==null?null:signed2(r.pnl),usd2(r.cost),
+      r.payout==null?null:usd2(r.payout),(100*r.entry).toFixed(2)+"¢",(100*r.p).toFixed(1)+"%",
+      aiLabels[r.source]||r.source,date(r.ts),date(r.finished)
+    ]));
+  }catch(e){if(seq===historySeqQ)$("q-history").textContent="Ошибка загрузки истории. "+e.message}
+  finally{if(seq===historySeqQ)$("q-newer").disabled=qPages.length===1}
+}
+$("q-mode").onchange=$("q-outcome").onchange=()=>{qPages=[0];$("q-history").replaceChildren();quantHistory()};
+$("q-newer").onclick=()=>{if(qPages.length>1){qPages.pop();quantHistory()}};
+$("q-older").onclick=()=>{if(qCursor){qPages.push(qCursor);quantHistory()}};
 let quantSeq=0;
 async function loadQuant(){
+  quantHistory();
   const seq=++quantSeq;
   try{
     const d=await api("/api/predict/quant");
@@ -1938,10 +1982,13 @@ async function loadQuant(){
     $("q-status").textContent=(d.enabled?"Сбор включён":"Сбор приостановлен")+" · начало "+date(d.start.ts)+" · минимум котировок на исход "+d.warmup;
     const cards=[["В сравнении","ready"],["Мало котировок","warmup"],["Нет прогноза","model"],["Нет свежего стакана","quote"]];
     $("q-cards").replaceChildren(...cards.map(([title,k])=>h("article",{},title,h("strong",{},String(counts[k]||0)))));
-    aiTable("q-scores",["Стратегия","Открыто","В работе","Закрыто","Событий закрыто","Победы","ROI","Прибыль"],d.modes.map(mode=>{
+    aiTable("q-scores",["Стратегия","Победы / поражения","Закрыто","Событий","ROI","Прибыль","Макс. просадка","Открыто","Вложено","При продаже"],d.modes.map(mode=>{
       const r=d.stats.find(x=>x.mode===mode)||{};
-      return [mode,r.opened||0,usd2(r.tied||0),r.closed||0,r.events||0,r.closed?percent(r.wins/r.closed):null,
-        r.spent?percent(r.pnl/r.spent):null,r.closed?signed2(r.pnl):null];
+      const sample=h("div",{},r.events||0,(r.events||0)<100?h("span",{class:"q-small"},"Недостаточно данных"):null);
+      const value=!r.opened?null:r.value==null?"— ("+r.marked+" из "+r.opened+")":usd2(r.value);
+      return [mode,r.closed?r.wins+" / "+r.losses+" · "+percent(r.wins/r.closed):"0 / 0 · —",r.closed||0,sample,
+        r.spent?percent(r.pnl/r.spent):null,r.closed?signed2(r.pnl):null,r.closed?usd2(r.drawdown):null,
+        r.opened||0,usd2(r.tied||0),value];
     }));
     const why={buy:"Вход",edge:"Малый запас",limit:"Лимит",jump:"Скачок цены",book:"Микроцена не выше середины",fast:"Резкое движение",
       warmup:"Мало котировок",quote:"Нет стакана",model:"Нет прогноза",score:"Балл или кошельки"};

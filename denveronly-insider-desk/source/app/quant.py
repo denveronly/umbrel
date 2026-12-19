@@ -83,6 +83,7 @@ def init():
         smooth REAL, fast REAL, ticks INTEGER, edge REAL, score INTEGER, voters INTEGER);
     CREATE TABLE IF NOT EXISTS quant_trials(
         sid INTEGER, mode TEXT, cost REAL, qty REAL, reason TEXT, settled INTEGER DEFAULT 0, PRIMARY KEY(sid,mode));
+    CREATE INDEX IF NOT EXISTS quant_bets ON quant_trials(mode,sid) WHERE cost>0;
     CREATE INDEX IF NOT EXISTS quant_open ON quant_trials(mode,sid) WHERE cost>0 AND settled=0;
     CREATE TRIGGER IF NOT EXISTS quant_settle AFTER UPDATE OF y ON lab_s
     WHEN NEW.y IS NOT NULL BEGIN
@@ -204,6 +205,35 @@ def allocate(s, c, q, fill, classic, margin):
                (s["id"], mode, fill["usd"] if take else 0, fill["shares"] if take else 0, reason))
 
 
+OUTCOMES = {"all": "1", "open": "s.y IS NULL", "won": "s.y=1", "lost": "s.y=0"}
+PAGE_SIZE = 25
+
+
+def history(mode, outcome, before):
+    # Use signal IDs as cursors so new entries cannot shift older pages.
+    rows = [dict(r) for r in db.all(f"""
+        SELECT t.sid,s.ts,s.title,s.category,s.y,s.finished,s.p,q.source,q.entry,
+               t.cost,t.qty,t.qty*s.y AS payout,t.qty*s.y-t.cost AS pnl
+        FROM quant_trials t JOIN lab_s s ON s.id=t.sid JOIN quant_samples q ON q.sid=t.sid
+        WHERE t.mode=? AND t.cost>0 AND {OUTCOMES[outcome]} AND t.sid<?
+        ORDER BY t.sid DESC LIMIT ?""", (mode, before or 2**63-1, PAGE_SIZE+1))]
+    return dict(rows=rows[:PAGE_SIZE], more=len(rows)>PAGE_SIZE)
+
+
+def drawdowns():
+    # Net simultaneous settlements before updating the realized profit peak.
+    curves = {}
+    for r in db.conn().execute("""
+        SELECT mode,finished,sum(qty*y-cost) change
+        FROM quant_trials JOIN lab_s ON sid=id
+        WHERE cost>0 AND y IS NOT NULL GROUP BY mode,finished ORDER BY mode,finished
+    """):
+        total, peak, worst = curves.get(r["mode"], (0, 0, 0))
+        total += r["change"]
+        curves[r["mode"]] = total, max(peak, total), max(worst, peak-total)
+    return {mode: values[2] for mode, values in curves.items()}
+
+
 def report():
     from . import lab
     counts = {r["status"]: r["n"] for r in db.all("SELECT status,count(*) n FROM quant_samples GROUP BY status")}
@@ -213,7 +243,17 @@ def report():
         sum(case when y IS NULL then cost else 0 end) tied,
         sum(case when y IS NOT NULL then cost else 0 end) spent,
         sum(case when y IS NOT NULL then qty*y-cost else 0 end) pnl,
-        sum(y=1) wins FROM quant_trials JOIN lab_s ON sid=id WHERE cost>0 GROUP BY mode""")]
+        coalesce(sum(y=1),0) wins FROM quant_trials JOIN lab_s ON sid=id WHERE cost>0 GROUP BY mode""")]
+    drops = drawdowns()
+    now = db.now()
+    for r in stats:
+        positions = db.all("""
+            SELECT tok,qty,cost,finished AS closed FROM quant_trials JOIN lab_s ON sid=id
+            WHERE mode=? AND cost>0 AND settled=0 AND y IS NULL""", (r["mode"],))
+        marked, oldest, unrealized = lab.valuation(positions, now)
+        r.update(losses=r["closed"]-(r["wins"] or 0), drawdown=drops.get(r["mode"]),
+                 marked=marked, oldest=oldest,
+                 value=None if unrealized is None else r["tied"]+unrealized)
     rows = [dict(r) for r in db.all("""
         SELECT q.*,s.ts,s.title,s.category,s.p,s.y,t.reason,h.reason hmm,c.reason classic,b.reason hybrid,a.reason ai
         FROM quant_samples q JOIN lab_s s ON s.id=q.sid

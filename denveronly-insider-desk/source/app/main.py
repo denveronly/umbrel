@@ -651,6 +651,13 @@ def _bg(work: Any) -> None:
     t.add_done_callback(lambda done: (_copy_bg.discard(done), done.cancelled() or done.exception()))
 
 
+@app.get("/api/predict/quant/history")
+async def quant_history(mode: str = "QUANT", outcome: str = "all", before: int = 0):
+    if mode not in quant.MODES or outcome not in quant.OUTCOMES or not 0 <= before < 2**63:
+        raise HTTPException(400, "Неверный фильтр истории")
+    return quant.history(mode, outcome, before)
+
+
 @app.get("/api/predict/quant")
 async def quant_view():
     return quant.report()
