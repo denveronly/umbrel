@@ -1,7 +1,7 @@
 """Forward-only experiments. No trader, order credentials or real balances."""
 import json
 
-from . import db, lab_model, paper
+from . import db, lab_model, paper, quant
 
 MODES = ("Classic", "Hybrid", "AI")
 CATEGORIES = "cs2 dota nba tennis esports sports crypto economy politics culture other".split()
@@ -93,6 +93,11 @@ def observe(s, book, c, source):
             (sid,mode,score,voters,source,entry,cost,qty) VALUES(?,?,?,?,?,?,?,?)""",
             (s["id"], mode, score, voters, source, cost,
              f["usd"] if take else 0, f["shares"] if take else 0))
+    try:
+        quant.observe(s, book, c, source, f, score, voters, classic, MARGIN)
+    except Exception as exc:
+        from . import lab
+        lab.fail("QUANT: " + type(exc).__name__)
 
 
 def summary(paired=True):

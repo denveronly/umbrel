@@ -18,7 +18,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
 from . import __version__, auth, config, copytrade, db, deep, llm, marks, net, predict, scoring, wallets
-from . import lab, predict_ai
+from . import lab, predict_ai, quant
 from .bots import brief, chain, congress, convergence, form4, hyper, results, whales
 
 WEB = os.path.join(os.path.dirname(__file__), "web")
@@ -649,6 +649,11 @@ def _bg(work: Any) -> None:
     t = asyncio.create_task(work)
     _copy_bg.add(t)
     t.add_done_callback(lambda done: (_copy_bg.discard(done), done.cancelled() or done.exception()))
+
+
+@app.get("/api/predict/quant")
+async def quant_view():
+    return quant.report()
 
 
 @app.get("/api/predict/ai")

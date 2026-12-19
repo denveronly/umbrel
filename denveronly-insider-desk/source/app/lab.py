@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from . import db, copytrade as ct, paper, predict, wallets, net, lab_model
 from .bots import whales
-from . import predict_ai
+from . import predict_ai, quant
 
 api = APIRouter()
 RULES = dict(
@@ -101,6 +101,7 @@ def init():
  END;
  CREATE TABLE IF NOT EXISTS lab_seen(uid TEXT PRIMARY KEY,ts INTEGER);
  """)
+    quant.init()
 
 
 def category(t):
@@ -230,6 +231,8 @@ async def quote(tok, cond):
     stamp = float(b["timestamp"]) / 1000
     if math.isfinite(stamp):
         books[tok] = (stamp, b)
+        if b["bid"] and b["ask"]:
+            quant.record_tick(tok, b, b["bid"], b["ask"])
     return b
 
 
@@ -630,6 +633,7 @@ async def stream():
                             continue
                         if 0 < bid <= ask < 1:
                             top[tok] = (db.now(), bid, ask)
+                            quant.record_tick(tok, e, bid, ask)
         except Exception as exc:
             health["ws"] = "Повтор подключения · " + type(exc).__name__
             await asyncio.sleep(8)

@@ -418,6 +418,20 @@ nav.tabs{overflow-x:auto;min-width:0}nav.tabs button{flex:none;white-space:nowra
   #pr-periods .compact-periods :is(td,th) {padding:7px 2px;overflow-wrap:anywhere}
   #pr-periods .compact-periods :is(td,th):first-child {width:27%}
 }
+#q-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:12px;margin:18px 0}
+#q-cards article{padding:16px;border:1px solid var(--line);border-radius:14px;background:var(--surface-1)}
+#q-cards strong{display:block;color:var(--accent);font-size:24px;margin:7px 0}
+#view-quant details{margin-top:16px;font-size:14px;line-height:1.55}
+#view-quant summary{cursor:pointer}
+#q-feed td:first-child{min-width:175px;max-width:300px;white-space:normal}
+@media(max-width:600px){
+  #q-cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0}
+  #q-cards article{padding:10px;font-size:12px}
+  #q-cards strong{font-size:20px;margin:3px 0 0}
+  #view-quant .ai-scroll{padding:10px}
+  #q-scores td:first-child,#q-scores th:first-child{position:sticky;left:0;background:var(--surface-1)}
+}
+#q-scores tbody tr:nth-last-child(-n+2){background:rgba(43,192,160,.07)}
 </style></head>
 <body>
 <header class="bar">
@@ -432,6 +446,7 @@ nav.tabs{overflow-x:auto;min-width:0}nav.tabs button{flex:none;white-space:nowra
     <a href="/lab" style="display:inline-block;color:inherit;padding:6px 10px;font-weight:600;white-space:nowrap;flex:none">Strategy Lab</a><button role="tab" data-view="copy" aria-selected="false">CopyBot <span class="dot" id="copydot"></span></button>
     <button role="tab" data-view="predict" aria-selected="false">PredictBOT <span class="dot" id="predictdot"></span></button>
     <button role="tab" data-view="predict-ai" aria-selected="false">PredictBOT AI</button>
+    <button role="tab" data-view="quant" aria-selected="false">QUANT</button>
     <button role="tab" data-view="system" aria-selected="false">System <span class="dot" id="sysdot"></span></button>
   </nav>
   <span class="grow"></span>
@@ -503,6 +518,20 @@ nav.tabs{overflow-x:auto;min-width:0}nav.tabs button{flex:none;white-space:nowra
     <p class="hint" id="copy-hint"></p>
   </div></section>
 
+  <section class="view page" id="view-quant" hidden><div class="pwrap">
+    <div class="ai-top"><div><small>ВИРТУАЛЬНЫЙ ЭКСПЕРИМЕНТ</small><h1>PredictBOT QUANT</h1></div>
+      <a href="/lab">Настройки Strategy Lab ↗</a></div>
+    <p id="q-status" role="status" class="muted"></p>
+    <div id="q-cards"></div>
+    <div class="panel ai-scroll"><h2>Сравнение на новых событиях</h2><div id="q-scores"></div></div>
+    <p class="hint">Учитываем новые для Lab события с момента запуска эксперимента. В счётчики попадают сигналы, по которым доступен вход на полную сумму. Все пять стратегий получают одинаковые сигналы с прогнозом и свежим стаканом после накопления котировок. Цена входа учитывает глубину и комиссию. Для каждой стратегии отдельно действуют лимиты на кошелёк, событие и общую сумму. Прибыль и ROI — по закрытым позициям. Несколько входов могут относиться к одному событию.</p>
+    <details class="panel"><summary>Как QUANT отбирает входы</summary>
+      <p>CatBoost оценивает вероятность исхода. QUANT требует, чтобы она превышала стоимость входа более чем на 5 п.п. плюс оценка волатильности EWMA. Балл кошельков обязателен только для Classic и Hybrid.</p>
+      <p>Микроцена должна быть выше середины спреда. До 12 переходов из текущего состояния используем среднюю цену с весами по объёму, затем оценку по переходам стакана на три шага по методу Стоикова. Фильтр Калмана отсеивает скачки вверх больше 0,5¢ или одной оценки волатильности, если она выше.</p>
+      <p>QUANT + HMM дополнительно пропускает вход при вероятности резкого движения от 60%. У двухрежимной модели фиксированные параметры. Это вероятность режима, не вероятность победы.</p>
+    </details>
+    <div class="panel ai-scroll"><h2>Последние сигналы</h2><div id="q-feed"></div></div>
+  </div></section>
   <section class="view page" id="view-predict-ai" hidden><div class="pwrap">
     <div class="ai-top"><div><small>ВИРТУАЛЬНЫЙ ТЕСТ</small><h1>PredictBOT AI</h1></div><a href="/lab">Настройки Strategy Lab ↗</a></div>
     <div id="ai-switch"><button type="button" id="ai-paired" aria-pressed="true">С прогнозом</button> <button type="button" id="ai-wait" aria-pressed="false">Без прогноза</button></div>
@@ -656,9 +685,10 @@ function show(v) {
     b.setAttribute("aria-selected", String(on));
     if (on && b.scrollIntoView) b.scrollIntoView({ block: "nearest", inline: "nearest" });   // phone: the tabs scroll sideways
   }
-  for (const name of ["signals", "liked", "poly", "copy", "predict", "predict-ai", "system"]) $("view-" + name).hidden = name !== v;
+  for (const name of ["signals", "liked", "poly", "copy", "predict", "predict-ai", "quant", "system"]) $("view-" + name).hidden = name !== v;
   if (v === "predict") loadPredict();
   if (v === "predict-ai") loadAI();
+  if (v === "quant") loadQuant();
   if (v === "liked") loadLiked();
   if (v === "copy") loadCopy();
   if (v === "poly") loadPoly();
@@ -1896,6 +1926,38 @@ function aiTable(id,heads,rows){
   $(id).replaceChildren(h("table",{class:"plain"},h("thead",{},h("tr",{},heads.map(t=>h("th",{},t)))),
     h("tbody",{},rows.map(r=>h("tr",{},r.map(v=>h("td",{},v??"—")))))));
 }
+let quantSeq=0;
+async function loadQuant(){
+  const seq=++quantSeq;
+  try{
+    const d=await api("/api/predict/quant");
+    if(seq!==quantSeq)return;
+    const counts=d.counts, date=t=>new Date(t*1000).toLocaleString("ru-RU"),
+      percent=v=>v==null?"—":(v*100).toFixed(1)+"%",
+      cents=v=>v==null?"—":(v*100).toFixed(2)+"¢";
+    $("q-status").textContent=(d.enabled?"Сбор включён":"Сбор приостановлен")+" · начало "+date(d.start.ts)+" · минимум котировок на исход "+d.warmup;
+    const cards=[["В сравнении","ready"],["Мало котировок","warmup"],["Нет прогноза","model"],["Нет свежего стакана","quote"]];
+    $("q-cards").replaceChildren(...cards.map(([title,k])=>h("article",{},title,h("strong",{},String(counts[k]||0)))));
+    aiTable("q-scores",["Стратегия","Открыто","В работе","Закрыто","Событий закрыто","Победы","ROI","Прибыль"],d.modes.map(mode=>{
+      const r=d.stats.find(x=>x.mode===mode)||{};
+      return [mode,r.opened||0,usd2(r.tied||0),r.closed||0,r.events||0,r.closed?percent(r.wins/r.closed):null,
+        r.spent?percent(r.pnl/r.spent):null,r.closed?signed2(r.pnl):null];
+    }));
+    const why={buy:"Вход",edge:"Малый запас",limit:"Лимит",jump:"Скачок цены",book:"Микроцена не выше середины",fast:"Резкое движение",
+      warmup:"Мало котировок",quote:"Нет стакана",model:"Нет прогноза",score:"Балл или кошельки"};
+    if(!d.rows.length){
+      $("q-feed").textContent="Ждём первые сигналы Lab по новым событиям.";
+      return;
+    }
+    aiTable("q-feed",["Событие","QUANT","С HMM","Вход","CatBoost","Модель","Балл","Кошельки","Classic","Hybrid","AI","Котировки","Микроцена","Метод","Середина","Дисбаланс","Калман","EWMA","Резкий режим"],d.rows.map(r=>[
+      h("div",{},r.title,h("div",{class:"muted"},date(r.ts)+" · "+(aiLabels[r.category]||r.category))),
+      why[r.reason||r.status],why[r.hmm||r.status],cents(r.entry),percent(r.p),aiLabels[r.source]||r.source,
+      r.score,r.voters,why[r.classic],why[r.hybrid],why[r.ai],r.ticks,
+      cents(r.micro),r.method==="transition"?"Переходы":r.method?"По объёму":null,cents(r.mid),percent(r.imbalance),cents(r.smooth),cents(r.sigma),percent(r.fast)
+    ]));
+  }catch(e){if(seq===quantSeq)$("q-status").textContent="Не удалось загрузить сравнение. "+e.message}
+}
+setInterval(()=>{if(view==="quant"&&!document.hidden)loadQuant()},30000);
 let pairedAI=null;
 function aiFilter(flag){pairedAI=flag;loadAI()}
 $("ai-paired").onclick=()=>aiFilter(true);
@@ -2340,7 +2402,7 @@ const start = location.hash.slice(1);
 $("copy-refresh").onclick = refreshCopy;
 loadOverview().then(loadSignals); loadLiked(); loadCopy(); loadPredict();
 $("copy-add").replaceChildren(addWalletForm());
-if (["liked", "poly", "copy", "predict", "predict-ai", "system"].includes(start)) show(start);
+if (["liked", "poly", "copy", "predict", "predict-ai", "quant", "system"].includes(start)) show(start);
 { // links from the classic page: /wallet#0x…?about=…
   const m = location.hash.match(/^#(0x[0-9a-fA-F]{40})(?:\?about=(.*))?$/);
   if (m) openWallet(m[1], m[2] ? decodeURIComponent(m[2]) : "");
