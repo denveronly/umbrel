@@ -1,6 +1,7 @@
 from youtube import Library, LibraryError
-import exports, artwork
+import exports, artwork, collection_export, mirror
 from sync import PlaylistCache
+from moves import MoveQueue
 import os, json, re, threading, requests
 from pathlib import Path
 from flask import Flask, request, abort
@@ -39,6 +40,28 @@ labels = Path('/data/names.json')
 
 cache=PlaylistCache('/data/library',mutex,lambda:client.exists() and Path(token).exists(),connect)
 
+moves=MoveQueue(cache)
+
+from queue import Queue
+cache_updates=Queue()
+
+def refill():
+    while True:
+        generation,key,index=cache_updates.get()
+        try:
+            with mutex:
+                if generation!=cache.generation or not cache.connected():
+                    continue
+                if index and cache.read('index') is None:
+                    cache.store('index',connect().get_library_playlists(limit=None))
+                if key and cache.read(key) is None:
+                    cache.store(key,connect().get_playlist(key,limit=None))
+        except Exception:
+            cache.error=True
+        finally:
+            cache_updates.task_done()
+
+
 @app.get('/art/<key>')
 def art(key):
     if not re.fullmatch('[a-zA-Z0-9_-]{11}',key):
@@ -54,6 +77,14 @@ def audio(key):
         abort(404)
     return send_from_directory('/music', key + '.mp3', conditional=True)
 
+@app.get('/local/<key>')
+def local_mp3(key):
+    if not re.fullmatch('[a-zA-Z0-9_-]{11}',key):
+        abort(404)
+    names=json.loads(labels.read_text()) if labels.exists() else {}
+    return send_from_directory(exports.ROOT,key+'.mp3',conditional=True,as_attachment=True,
+                               download_name=exports.clean(names.get(key,key))+'.mp3')
+
 @app.get('/files/<key>')
 def file_export(key):
     if not exports.ID.fullmatch(key):
@@ -63,11 +94,18 @@ def file_export(key):
         meta=json.loads((folder/'status.json').read_text())
     except (ValueError,OSError):
         abort(404)
-    if meta['state']!='ready':
+    if meta['state']!='ready' or meta.get('folders'):
         abort(404)
     return send_from_directory(folder,meta['name'],as_attachment=True,conditional=True)
 
 def start_export(d):
+    if d.get('format')=='mp3' and d.get('destination')=='browser':
+        exports.validate(d)
+        key=d['tracks'][0]['id']
+        if (exports.ROOT/(key+'.mp3')).is_file():
+            return dict(local=key)
+    if d.get('format')=='zip' and d.get('destination')=='umbrel':
+        d=dict(d,format='library',tracks=collection_export.flatten([dict(id=d.get('playlistId'),title=d['name'],tracks=d['tracks'])]))
     try:
         exports.validate(d)
     except (ValueError,TypeError):
@@ -79,7 +117,7 @@ def start_export(d):
         names=json.loads(labels.read_text()) if labels.exists() else {}
         for i,t in enumerate(d['tracks'],1):
             if t.get('id'):
-                names.setdefault(t['id'],f"{d['name']} · {i:03d} · {t['name']}"[:300])
+                names[t['id']]=t['name'][:300]
         tmp=labels.with_suffix('.tmp')
         tmp.write_text(json.dumps(names))
         tmp.replace(labels)
@@ -167,6 +205,15 @@ def discover(d):
 def api():
     d=request.json
     op=d.get('op')
+    if op=='folders':
+        try:
+            return list(mirror.read().values())
+        except (OSError,ValueError):
+            return []
+    if op=='queueMove':
+        return moves.enqueue(d)
+    if op=='moves':
+        return moves.status()
     if op in ('highlights','catalog','artist'):
         return discover(d)
     if op=='sync':
@@ -178,7 +225,7 @@ def api():
     if key and not d.get('fresh'):
         cached=cache.read(key)
         if cached is not None:
-            return cached
+            return dict(cached,playlistId=key) if op=='open' else cached
     if op in ('state','exports','offline'):
         return handle(d)
     with mutex:
@@ -189,11 +236,25 @@ def api():
             cache.store(key,result)
         else:
             cache.invalidate(d)
+            if op in ('transfer','add','create','rename','remove','move'):
+                cache_updates.put((cache.generation, d.get('target') or d.get('p') or result.get('id'), op in ('rename','create')))
         return result
 
 def handle(d):
     try:
         op = d['op']
+        if op in ('libraryInfo','exportLibrary'):
+            groups=collection_export.snapshot(cache)
+            if not groups:
+                cache.signal.set()
+                return dict(error='Библиотека ещё не готова. Обновляю списки, попробуйте через минуту.')
+            if op=='libraryInfo':
+                available={f.stem for f in exports.ROOT.glob('*.mp3')}
+                local_count=len({t['id'] for g in groups for t in g['tracks'] if t['id'] in available})
+                return dict(local=local_count,count=len(groups),total=sum(len(g['tracks']) for g in groups),
+                            unique=len({t['id'] for g in groups for t in g['tracks'] if t.get('id')}))
+            return start_export(dict(name='Music Shelf',destination=d['destination'],format='library',
+                                     tracks=collection_export.flatten(groups)))
         if op=='export':
             return start_export(d)
         if op=='exports':
@@ -223,7 +284,7 @@ def handle(d):
         if op == 'list':
             return y.get_library_playlists(limit=None)
         if op == 'open':
-            return y.get_playlist(p, limit=None)
+            return dict(y.get_playlist(p, limit=None),playlistId=p)
         if op == 'search':
             return YTMusic().search(d['q'], filter='songs', limit=15)
         if op == 'create':
@@ -283,6 +344,8 @@ def handle(d):
 
 if Path('/data').is_dir():
     threading.Thread(target=cache.run,name='library-sync',daemon=True).start()
+    threading.Thread(target=refill,name='cache-refill',daemon=True).start()
+    threading.Thread(target=mirror.watch,args=(cache,worker),name='local-playlists',daemon=True).start()
 
 @app.get('/listen/<key>')
 def listen(key):

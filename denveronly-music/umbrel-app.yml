@@ -4,8 +4,8 @@ name: Music Shelf
 tagline: Редактор плейлистов YouTube Music и домашний MP3-плеер
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-music/icon.svg
 category: media
-version: "0.4.2"
-releaseNotes: Аудиопоток через Umbrel в нижнем плеере. Перетаскивание переносит песни без перезагрузки, плюс копирует.
+version: "0.5.0"
+releaseNotes: Фоновые переносы, папки плейлистов на Umbrel и выгрузка всей библиотеки в ZIP с повторным использованием локальных MP3.
 port: 60089
 description: >-
   Создавайте и редактируйте плейлисты через Google OAuth. Сохраняйте разрешённые

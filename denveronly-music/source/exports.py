@@ -19,8 +19,8 @@ def clean(text):
 def validate(d):
     tracks=d.get('tracks')
     if (d.get('destination') not in ('browser','umbrel') or
-        d.get('format') not in ('mp3','zip') or not isinstance(tracks,list)
-        or not 1 <= len(tracks) <= 5000 or (d['format']=='mp3' and len(tracks)!=1)):
+        d.get('format') not in ('mp3','zip','library') or not isinstance(tracks,list)
+        or not 1 <= len(tracks) <= (250000 if d['format']=='library' else 5000) or (d['format']=='mp3' and len(tracks)!=1)):
         raise ValueError()
     for item in tracks:
         if not isinstance(item,dict) or not isinstance(item.get('name'),str):
@@ -43,6 +43,9 @@ def create(d):
     meta=dict(id=key,name=clean(d.get('name','Music Shelf'))+'.'+d['format'],
               destination=d['destination'],created=time.time(),state='queued',
               total=len(d['tracks']),done=0,missing=0)
+    if d['format']=='library':
+        meta['folders']=d['destination']=='umbrel'
+        meta['name']=clean(d['name'])+('' if meta['folders'] else '.zip')
     save(folder,meta)
     return folder,meta
 

@@ -1,4 +1,4 @@
-import exports, artwork
+import exports, artwork, collection_export, mirror
 import re, subprocess, threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -13,7 +13,7 @@ def fetch(key,folder):
     try:
         subprocess.run(['yt-dlp', '--ignore-config', '--no-playlist', '--js-runtimes', 'node',
                         '--match-filter', '!is_live & duration < 3600', '-f', 'bestaudio/best',
-                        '--embed-metadata', '--embed-thumbnail', '--convert-thumbnails', 'jpg', '-x', '--audio-format', 'mp3', '--audio-quality', '2',
+                        '--embed-metadata', '--embed-thumbnail', '--convert-thumbnails', 'jpg', '-x', '--audio-format', 'mp3', '--audio-quality', '0',
                         '-o', str(folder/'%(id)s.%(ext)s'), 'https://www.youtube.com/watch?v=' + key],
                        timeout=900, check=True, stdout=subprocess.DEVNULL)
     except (OSError,subprocess.SubprocessError):
@@ -46,7 +46,8 @@ def export():
             if sum(m['state'] in ('queued','working') for _,m in exports.listing())>=20:
                 abort(429)
             folder,meta=exports.create(d)
-            pool.submit(exports.build,folder,meta,d['tracks'],fetch)
+            fn=collection_export.build if d['format']=='library' else exports.build
+            pool.submit(fn,folder,meta,d['tracks'],fetch)
             return dict(id=meta['id'])
     except (TypeError,ValueError):
         abort(400)
@@ -72,3 +73,8 @@ def status():
 
 from radio import stream
 app.add_url_rule('/listen/<key>',view_func=stream)
+
+
+@app.post('/mirror')
+def sync_files():
+    return dict(count=mirror.reconcile(request.json['groups']))
