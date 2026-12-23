@@ -9,7 +9,7 @@
       <td>{% if who == 'tenant' %}<a href="{{ url_for('tenant_edit', tid=c.tid) }}"><b>{{ c.name }}</b></a>{% else %}<a href="{{ url_for('warehouse_edit', wid=c.wid) }}"><b>{{ c.name }}</b></a>{% endif %}
         <span class="badge">{{ _("сейчас") }}</span></td>
       <td>{% if c.contract_no %}№ {{ c.contract_no }}{% endif %}{% if c.contract_date %} <span class="muted">{{ _("от") }} {{ c.contract_date|dmy }}</span>{% endif %}{% if not c.contract_no and not c.contract_date %}<span class="muted">—</span>{% endif %}</td>
-      <td class="n"><b>{{ money(c.rent) }}</b> {{ _("грн") }}<br><span class="muted">{{ money(c.price_m2) }} {{ _("грн/м²") }}{% if c.pt %} · {{ PAYMENT_TYPES[c.pt] }}{% endif %}</span></td>
+      <td class="n"><b>{{ money(c.rent) }}</b> {{ _("грн") }}<br><span class="muted">{% if c.price_m2 is none %}{{ _("цена не указана") }}{% else %}{{ money(c.price_m2) }} {{ _("грн/м²") }}{% endif %}{% if c.pt %} · {{ PAYMENT_TYPES[c.pt] }}{% endif %}</span></td>
       <td>{{ _("Въехал") }}: <b>{{ c.since|dmy if c.since else '…' }}</b><br><span class="muted">{{ _("арендует сейчас") }}{% if c.since %} · {{ c.since|span }}{% endif %}</span></td>
       <td></td>
     </tr>
@@ -20,7 +20,7 @@
           {% else %}<a href="{{ url_for('warehouse_edit', wid=h.warehouse_id) }}">{{ h.wh_name or '—' }}</a>{% endif %}
         {% if h.note %}<div class="muted">{{ h.note }}</div>{% endif %}</td>
       <td>{% if h.contract_no %}№ {{ h.contract_no }}{% endif %}{% if h.contract_date %} {{ _("от") }} {{ h.contract_date|dmy }}{% endif %}{% if not h.contract_no and not h.contract_date %}—{% endif %}</td>
-      <td class="n">{{ money(h.rent) }} {{ _("грн") }}<br>{{ money(h.price_m2) }} {{ _("грн/м²") }}{% if h.payment_type %} · {{ PAYMENT_TYPES[h.payment_type] }}{% endif %}</td>
+      <td class="n">{{ money(h.rent) }} {{ _("грн") }}<br>{% if h.price_m2 is none %}{{ _("цена не указана") }}{% else %}{{ money(h.price_m2) }} {{ _("грн/м²") }}{% endif %}{% if h.payment_type %} · {{ PAYMENT_TYPES[h.payment_type] }}{% endif %}</td>
       <td>{{ _("Въехал") }}: {{ h.started|dmy if h.started else '…' }}<br>
         {% if h.moved_out %}<span class="badge off">🚪 {{ _("Съехал") }}</span> <b>{{ h.ended|dmy if h.ended else '…' }}</b>
         {% else %}{{ _("Аренда до") }}: {{ h.ended|dmy if h.ended else '…' }}{% endif %}
