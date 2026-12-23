@@ -2,7 +2,8 @@
 
 Дохід — ті самі суми, що у вкладці «Економіка» кожного об'єкта (economics.month_totals), згруповані за компанією.
 Компанії в кожному об'єкті свої: однакові зводимо в одну секцію за ЄДРПОУ, а якщо його немає — за назвою.
-Витрати (зарплата, податки…) вносяться вручну по місяцях і лежать у базі «База» (company_expenses).
+Витрати: внесені вручну по місяцях (company_expenses) і автоматичні — рахунки YASNO об'єктів та податок компанії
+у % від доходу (company_tax). Усе, що вноситься тут, лежить у базі «База».
 """
 import math
 import re
@@ -16,13 +17,16 @@ import economics
 import i18n
 from audit import log
 from banks import party_key
-from db import MAIN_SITE, SITES, current_site, get_db, using_site
+from db import MAIN_SITE, SITES, current_site, get_db, set_setting, settings, using_site
 from i18n import _
 
 bp = Blueprint("economics_all", __name__)
 
 CATEGORIES = ("Зарплата", "Податки", "Електроенергія", "Вода", "Вивіз сміття", "Охорона", "Ремонт", "Обслуговування", "Банк")
 UTIL_COOKIE = "overall_util"
+TAX_BASES = {"all": "весь доход без ПДВ", "rent": "только аренда без ПДВ"}
+YASNO_KEY = "overall_yasno_"                          # + об'єкт -> "об'єкт:id" компанії, що платить за рахунками YASNO
+YASNO_PAYER = {"base": "вангард"}                     # поки не вибрано: на кого виписані рахунки кабінету «Бази»
 
 
 def rent_sites():
@@ -35,12 +39,14 @@ def allowed():
     return auth.can("economics") and all(auth.site_ok(s) for s in rent_sites())
 
 
-def has_expenses(company_id):
-    """Чи є витрати в компанії поточного об'єкта (видаляти її не можна: id дістанеться новій)."""
+def in_use(company_id):
+    """Чи є в компанії поточного об'єкта витрати, податок або рахунки YASNO (видаляти її не можна: id дістанеться новій)."""
     site = current_site()
     with using_site(MAIN_SITE):
-        return get_db().execute("SELECT 1 FROM company_expenses WHERE site=? AND company_id=? LIMIT 1",
-                                (site, company_id)).fetchone() is not None
+        s = settings()
+        return any(s.get(YASNO_KEY + x) == f"{site}:{company_id}" for x in rent_sites()) or any(
+            get_db().execute(f"SELECT 1 FROM {t} WHERE site=? AND company_id=? LIMIT 1", (site, company_id)).fetchone()
+            for t in ("company_expenses", "company_tax"))
 
 
 # ---------------- секції ----------------
@@ -95,6 +101,21 @@ def _load_groups():
     return groups
 
 
+def _yasno_payer(groups, site, conf):
+    """Секція, на яку лягають рахунки YASNO об'єкта: вибрана на сторінці; інакше — типова; інакше — «не указана»."""
+    psite, _sep, cid = (conf.get(YASNO_KEY + site) or "").partition(":")
+    if cid.isdigit() and (psite, int(cid)) in groups.by_ref:
+        return groups.by_ref[(psite, int(cid))]
+    word = YASNO_PAYER.get(site)
+    return next((x for x in groups.items if word and any(word in k for k in x["keys"])), None) or groups.find(site, None)
+
+
+def _tax_rule(rules, period):
+    """Ставка, що діє в місяці; для місяців до першої ставки — перша (як тарифи в «Домі»)."""
+    past = [r for r in rules if r["from_period"] <= period]
+    return past[-1] if past else (rules[0] if rules else None)
+
+
 def collect(periods, cur, with_util=True):
     """Дохід, витрати й заробіток кожної секції по місяцях."""
     groups = _load_groups()
@@ -103,7 +124,8 @@ def collect(periods, cur, with_util=True):
 
     def cell(grp, p):
         return cells.setdefault((id(grp), p), {"income": 0.0, "rent": 0.0, "util": 0.0, "vat": 0.0, "expense": 0.0,
-                                               "sites": {}, "expenses": []})
+                                               "rent_vat": 0.0, "yasno": 0.0, "tax": 0.0, "rule": None,
+                                               "sites": {}, "expenses": [], "bills": []})
     for site in rent_sites():
         with using_site(site):
             for p in periods:
@@ -117,22 +139,50 @@ def collect(periods, cur, with_util=True):
                     c["rent"] += it["rent"]
                     c["util"] += it["util"]
                     c["vat"] += it["vat"] if with_util else it["rent_vat"]
+                    c["rent_vat"] += it["rent_vat"]
                     c["sites"][site] = c["sites"].get(site, 0) + amount
     with using_site(MAIN_SITE):
         rows = get_db().execute("SELECT * FROM company_expenses WHERE period BETWEEN ? AND ? ORDER BY id",
                                 (periods[0], periods[-1])).fetchall()
+        taxes = get_db().execute("SELECT * FROM company_tax ORDER BY from_period, rowid").fetchall()
+        conf = settings()
+    if with_util:                                    # лише оренда — без комунальних з обох боків: і доходу, і рахунків YASNO
+        for site in rent_sites():
+            with using_site(site):                   # місяць — як у вкладці YASNO; планові (авансові) рахунки не беремо
+                bills = {b["period"]: b for b in get_db().execute(
+                    "SELECT period, SUM(amount) AS amount, SUM(kwh) AS kwh FROM yasno_bills "
+                    "WHERE planned=0 AND period IS NOT NULL GROUP BY period").fetchall()}
+            if not bills:
+                continue
+            payer = _yasno_payer(groups, site, conf)
+            for p in periods:
+                b = bills.get(p)
+                amount = (b["amount"] or 0) if b else 0
+                c = cell(payer, p)
+                c["bills"].append({"site": site, "amount": amount, "kwh": b["kwh"] if b else None, "found": bool(b)})
+                c["yasno"] += amount
+                c["expense"] += amount
     for r in rows:
         if r["period"] in periods:
             c = cell(groups.find(r["site"], r["company_id"], r["company_name"]), r["period"])
             c["expense"] += r["amount"]
             c["expenses"].append(dict(r))
+    rules = {}
+    for r in taxes:
+        rules.setdefault(id(groups.find(r["site"], r["company_id"], r["company_name"])), []).append(r)
     out = []
     for grp in groups.items:
         months = [cell(grp, p) for p in periods]
+        for p, m in zip(periods, months):
+            rule = m["rule"] = _tax_rule(rules.get(id(grp), []), p)
+            if rule and rule["rate"]:
+                net = m["income"] - m["vat"] if rule["base"] == "all" else m["rent"] - m["rent_vat"]
+                m["tax"] = calc.r2(net * rule["rate"] / 100)
+                m["expense"] += m["tax"]
         if not (grp["active"] or any(m["income"] or m["expense"] for m in months)):
             continue
         for m in months:
-            for k in ("income", "rent", "util", "vat", "expense"):
+            for k in ("income", "rent", "util", "vat", "expense", "yasno"):
                 m[k] = calc.r2(m[k])
             m["profit"] = calc.r2(m["income"] - m["expense"])
         out.append({**grp, "months": months})
@@ -183,7 +233,7 @@ def page():
     sections, estimated = collect([calc.prev_period(periods[0])] + periods, cur, with_util)
     totals = []
     for i, p in enumerate(periods, 1):
-        t = {k: calc.r2(sum(s["months"][i][k] for s in sections)) for k in ("income", "rent", "util", "vat", "expense", "profit")}
+        t = {k: calc.r2(sum(s["months"][i][k] for s in sections)) for k in ("income", "rent", "util", "vat", "expense", "yasno", "tax", "profit")}
         before = calc.r2(sum(s["months"][i - 1]["profit"] for s in sections))
         t["diff"], t["pct"] = change(t["profit"], before)
         t.update(period=p, label=i18n.period_label_ui(p), estimated=p in estimated, has_prev=bool(before),
@@ -202,7 +252,7 @@ def page():
     sums = {k: calc.r2(sum(t[k] for t in totals)) for k in ("income", "expense", "profit")}
     resp = make_response(render_template(
         "economics_all.html", tab="overall", sections=sections, rows=totals, sel=totals[si - 1], sums=sums, months=n,
-        with_util=with_util, rate=rate, cats=cats, to_copy=_copy_rows(sel),
+        with_util=with_util, tax_bases=TAX_BASES, rate=rate, cats=cats, to_copy=_copy_rows(sel),
         sel_prev=calc.prev_period(sel), sel_next=calc.next_period(sel) if sel < last else None, cur=cur,
         prev_label=i18n.period_label_ui(calc.prev_period(sel)), site_names={s: _(SITES[s]["name"]) for s in rent_sites()},
         chart={"labels": [t["label"] for t in totals], "est": [t["estimated"] for t in totals],
@@ -292,6 +342,56 @@ def expense_copy():
         db.commit()
         log("Затраты скопированы с прошлого месяца", f"{period}: {len(rows)}")
     flash(_("Скопировано затрат: {n}").format(n=len(rows)))
+    return _back(period)
+
+
+# ---------------- автоматичні витрати: податок і YASNO ----------------
+
+def _group_of(ref):
+    site, _sep, cid = (ref or "").partition(":")
+    grp = _load_groups().by_ref.get((site, int(cid))) if cid.isdigit() else None
+    if not grp:
+        abort(400)
+    return site, int(cid), grp
+
+
+@bp.route("/economics/all/tax", methods=["POST"])
+def tax_save():
+    """Ставка податку компанії — з вибраного місяця і далі; 0 — податку немає."""
+    period = _period(request.form.get("period"))
+    site, cid, grp = _group_of(request.form.get("ref"))
+    base = request.form.get("base") if request.form.get("base") in TAX_BASES else "all"
+    try:
+        rate = float(re.sub(r"[\s%]", "", request.form.get("rate") or "").replace(",", "."))
+    except ValueError:
+        rate = -1
+    if not 0 <= rate <= 100:
+        flash(_("Укажите ставку налога от 0 до 100 %"))
+        return _back(period)
+    with using_site(MAIN_SITE):
+        db = get_db()
+        for ref in grp["refs"]:                      # у зведеній секції — одна ставка на місяць
+            rsite, _sep, rid = ref.partition(":")
+            db.execute("DELETE FROM company_tax WHERE site=? AND company_id=? AND from_period=?", (rsite, int(rid), period))
+        db.execute("INSERT INTO company_tax(site, company_id, company_name, from_period, rate, base) VALUES (?,?,?,?,?,?)",
+                   (site, cid, grp["name"], period, rate, base))
+        db.commit()
+        log("Налог компании изменён", f"{grp['name']}: {rate:g}% ({base}) с {period}")
+    return _back(period)
+
+
+@bp.route("/economics/all/yasno", methods=["POST"])
+def yasno_payer():
+    """На яку компанію записувати рахунки YASNO об'єкта."""
+    period = _period(request.form.get("period"))
+    site = request.form.get("site")
+    if site not in rent_sites():
+        abort(400)
+    psite, cid, grp = _group_of(request.form.get("ref"))
+    with using_site(MAIN_SITE):
+        set_setting(YASNO_KEY + site, f"{psite}:{cid}")
+        get_db().commit()
+        log("Компания для счетов YASNO изменена", f"{SITES[site]['name']}: {grp['name']}")
     return _back(period)
 
 
