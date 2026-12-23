@@ -74,11 +74,15 @@
     {% endfor %}</tbody>
     <tfoot>
       {% if d.totals.vat_rate %}
-        <tr><td colspan="7" class="n">{{ _("Разом без ПДВ") }}</td><td class="n">{{ money(lay.util_sum) }}</td></tr>
+        <tr><td colspan="7" class="n">{{ _("Разом без ПДВ") }}</td><td class="n">{{ money(lay.util_base) }}</td></tr>
+        {% if lay.adj %}<tr><td colspan="7" class="n">{{ lay.adj.name }}</td><td class="n">{{ money(lay.adj.sum) }}</td></tr>
+        <tr><td colspan="7" class="n">{{ adj_label }}</td><td class="n">{{ money(lay.util_sum) }}</td></tr>{% endif %}
         <tr><td colspan="7" class="n">{{ _("ПДВ") }} {{ d.totals.vat_rate }}%</td><td class="n">{{ money(lay.util_vat) }}</td></tr>
         <tr><td colspan="7" class="n"><b>{{ _("Всього з ПДВ") }}</b></td><td class="n"><b>{{ money(lay.util_total) }}</b></td></tr>
       {% else %}
-        <tr><td colspan="7" class="n"><b>{{ _("Всього (без ПДВ") }})</b></td><td class="n"><b>{{ money(lay.util_sum) }}</b></td></tr>
+        <tr><td colspan="7" class="n"><b>{{ _("Всього (без ПДВ") }})</b></td><td class="n"><b>{{ money(lay.util_base) }}</b></td></tr>
+        {% if lay.adj %}<tr><td colspan="7" class="n">{{ lay.adj.name }}</td><td class="n">{{ money(lay.adj.sum) }}</td></tr>
+        <tr><td colspan="7" class="n"><b>{{ adj_label }}</b></td><td class="n"><b>{{ money(lay.util_sum) }}</b></td></tr>{% endif %}
       {% endif %}
     </tfoot>
   </table>

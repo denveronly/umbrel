@@ -204,6 +204,15 @@ CREATE TABLE IF NOT EXISTS tenant_shares (
     UNIQUE (tenant_id, service_id, from_period)
 );
 
+-- знижка (pct < 0) або індексація (pct > 0) орендаря на комунальні, %; діє з місяця споживання from_period і далі,
+-- доки не змінять; 0 — вимкнено
+CREATE TABLE IF NOT EXISTS tenant_util_adj (
+    tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    from_period TEXT NOT NULL,                   -- YYYY-MM
+    pct REAL NOT NULL,
+    PRIMARY KEY (tenant_id, from_period)
+);
+
 -- YASNO: рахунки постачальника електроенергії з кабінету (лише «База»)
 CREATE TABLE IF NOT EXISTS yasno_bills (
     number TEXT PRIMARY KEY,

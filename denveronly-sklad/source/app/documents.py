@@ -242,8 +242,21 @@ def _totals_rows(act):
     return [("Всього (без ПДВ):", fmt_money(tt["total"]))]
 
 
+def adj_rows(lay):
+    """Знижка / індексація в деталізації: [(підпис, сума)] — «Знижка 10%», «Усього з урахуванням знижки»; без неї — []."""
+    a = lay["adj"]
+    if not a:
+        return []
+    what = "знижки" if a["pct"] < 0 else "індексації"
+    return [(a["name"], a.get("gross", a["sum"])), (f"Усього з урахуванням {what}", lay["util_total"])]
+
+
 def _detail_totals_rows(act, lay):
     vr = act["data"]["totals"].get("vat_rate")
+    if lay["adj"]:
+        rows = [("Усього з ПДВ:" if vr else "Всього (без ПДВ):", fmt_money(lay["util_base_total"]))]
+        rows += [(f"{name}:", fmt_money(x)) for name, x in adj_rows(lay)]
+        return rows + ([(f"у т.ч. ПДВ {vr}%:", fmt_money(lay["util_vat"]))] if vr else [])
     if vr:
         return [("Усього з ПДВ:", fmt_money(lay["util_total"])), (f"у т.ч. ПДВ {vr}%:", fmt_money(lay["util_vat"]))]
     return [("Всього (без ПДВ):", fmt_money(lay["util_sum"]))]
@@ -263,7 +276,7 @@ def _words(act):
 def _detail_rows(lay, act=None):
     """Рядки таблиці деталізації (текстом). Для актів з ПДВ — ціни й суми з ПДВ."""
     rows = []
-    g = _gross(lay["util"], _vat_rate(act) if act else 0, lay["util_total"])
+    g = _gross(lay["util"], _vat_rate(act) if act else 0, lay["util_base_total"])
     for i, l in enumerate(lay["util"], 1):
         l = dict(l, price=g[i - 1][0], sum=g[i - 1][1])
         if "service" in l:                                    # структуровані дані
@@ -557,7 +570,12 @@ def _boroda_head(i, b):
 
 def _boroda_total(b):
     vat = f" (у т.ч. ПДВ {fmt_money(b['vat'])})" if b.get("vat") else ""
-    return f"Разом {b['name']}{vat}:"
+    return f"Разом {b['name']}{' з урахуванням ' + b['adj'][2] if b.get('adj') else ''}{vat}:"
+
+
+def _boroda_ends(b):
+    """Рядки під послугами орендаря: [(підпис, сума, жирний)] — знижка / індексація, якщо є, і «Разом»."""
+    return ([(f"{b['adj'][0]}:", b["adj"][1], False)] if b.get("adj") else []) + [(_boroda_total(b), b["total"], True)]
 
 
 def _boroda_summary(d):
@@ -616,9 +634,12 @@ def boroda_pdf(d):
         for row in b["rows"]:
             data.append([Paragraph(escape(str(x)), small) if j in (1, 2, 3) else Paragraph(escape(str(x)), small_r) if j == 4
                          else x for j, x in enumerate(row)])
-        r = len(data)
-        data.append([Paragraph(escape(_boroda_total(b)), bold_r)] + [""] * (last - 1) + [Paragraph(money(b["total"]), bold_r)])
-        style += [("SPAN", (0, r), (last - 1, r)), ("NOSPLIT", (0, r - 1), (-1, r))]
+        ends = _boroda_ends(b)
+        for text, x, strong in ends:
+            st_ = bold_r if strong else small_r
+            style.append(("SPAN", (0, len(data)), (last - 1, len(data))))
+            data.append([Paragraph(escape(text), st_)] + [""] * (last - 1) + [Paragraph(money(x), st_)])
+        style.append(("NOSPLIT", (0, len(data) - len(ends) - 1), (-1, len(data) - 1)))
     tb = Table(data, colWidths=[w * mm for w in BORODA_WIDTHS], repeatRows=1)
     tb.setStyle(TableStyle(style))
 
@@ -726,9 +747,11 @@ def boroda_docx(d):
         for k, row in enumerate(b["rows"], 1):
             for j, (cell, v) in enumerate(zip(new_row(), row)):
                 put(cell, [(str(v), False)], align=right if j >= 4 else None, keep=k == len(b["rows"]))
-        c = new_row()
-        put(c[last], [(fmt_money(b["total"]), True)], align=right)
-        put(c[0].merge(c[last - 1]), [(_boroda_total(b), True)], align=right)
+        ends = _boroda_ends(b)
+        for text, x, strong in ends:
+            c, keep = new_row(), text != ends[-1][0]
+            put(c[last], [(fmt_money(x), strong)], align=right, keep=keep)
+            put(c[0].merge(c[last - 1]), [(text, strong)], align=right, keep=keep)
 
     if not d["blocks"]:
         tbl._tbl.getparent().remove(tbl._tbl)

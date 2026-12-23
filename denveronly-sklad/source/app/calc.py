@@ -114,6 +114,9 @@ def current_value(meter_id, period):
 
 # ---------- акт ----------
 
+UTIL_GROUPS = ("util", "service")         # рядки деталізації; знижка / індексація на них — окрема група «adj»
+
+
 def next_period(period):
     y, m = map(int, period.split("-"))
     return f"{y + 1}-01" if m == 12 else f"{y}-{m + 1:02d}"
@@ -280,6 +283,27 @@ def tenant_share(tenant_id, service_id, period, db=None):
     r = db.execute("SELECT pct FROM tenant_shares WHERE tenant_id=? AND service_id=? AND from_period<=? "
                    "ORDER BY from_period DESC, id DESC LIMIT 1", (tenant_id, service_id, period)).fetchone()
     return r["pct"] if r else 0
+
+
+def util_adj(tenant_id, period, db=None):
+    """Знижка (< 0) або індексація (> 0) на комунальні, %, на місяць споживання: останнє значення, що діє
+    з місяця <= period (переходить на наступні); 0 — немає."""
+    db = db or get_db()
+    r = db.execute("SELECT pct FROM tenant_util_adj WHERE tenant_id=? AND from_period<=? "
+                   "ORDER BY from_period DESC LIMIT 1", (tenant_id, period)).fetchone()
+    return r["pct"] if r else 0
+
+
+def _adj_line(pct, util_net, vat):
+    """Рядок знижки / індексації від підсумку комунальних. З ПДВ — відсоток від суми з ПДВ (її бачить орендар)."""
+    kind = "Знижка" if pct < 0 else "Індексація"
+    amount = r2(util_net * pct / 100)
+    line = {"group": "adj", "name": f"{kind} {abs(pct):g}%".replace(".", ","), "service": kind, "pct": pct,
+            "unit": "послуга", "qty": 1, "price": amount, "sum": amount}
+    if vat:
+        gross = r2(r2(util_net + r2(util_net * vat)) * pct / 100)
+        line.update(gross=gross, gross_price=gross)
+    return line
 
 
 def main_values(svc, period, db=None):
@@ -509,12 +533,18 @@ def build_act(tenant_id, period):
                           # без загального лічильника в деталізації — лише % і сума (без «0,20 × 9 000»)
                           "only_sum": not svc["has_main"]})
 
+    # --- знижка / індексація на всі комунальні разом ---
+    adj = util_adj(tenant_id, uperiod, db)
+    util_net = r2(sum(l["sum"] for l in lines if l["group"] in UTIL_GROUPS))
+    if adj and util_net:
+        lines.append(_adj_line(adj, util_net, vat))
+
     net = r2(sum(l["sum"] for l in lines))
     if vat:
-        # оренда з ПДВ — точна сума з договору (ціна за м² вже з ПДВ), решта — без ПДВ + ПДВ; без копійчаних розбіжностей
-        rent_gross = sum(l["gross"] for l in lines if "gross" in l)
+        # оренда (й знижка / індексація) з ПДВ — точна сума з договору (ціна за м² вже з ПДВ), решта — без ПДВ + ПДВ; без копійчаних розбіжностей
+        exact_gross = sum(l["gross"] for l in lines if "gross" in l)
         rest = r2(sum(l["sum"] for l in lines if "gross" not in l))
-        total = r2(rent_gross + rest + r2(rest * vat))
+        total = r2(exact_gross + rest + r2(rest * vat))
         vat_sum = r2(total - net)
     else:
         vat_sum, total = 0, net
@@ -523,14 +553,16 @@ def build_act(tenant_id, period):
     return lines, totals, warnings
 
 
-UTIL_GROUPS = ("util", "service")
-
-
 def act_layout(data):
-    """Структура документа: строки першого аркуша (оренда + одна компенсація) і деталізація."""
+    """Структура документа: строки першого аркуша (оренда + одна компенсація) і деталізація.
+
+    util_sum / util_vat / util_total — з урахуванням знижки чи індексації (adj); util_base / util_base_total — до неї."""
     util = [l for l in data["lines"] if l.get("group") in UTIL_GROUPS]
-    main = [l for l in data["lines"] if l.get("group") not in UTIL_GROUPS]
-    util_sum = r2(sum(l["sum"] for l in util))
+    adj = next((l for l in data["lines"] if l.get("group") == "adj"), None)
+    rent = [l for l in data["lines"] if l.get("group") not in UTIL_GROUPS + ("adj",)]
+    main = list(rent)
+    util_base = r2(sum(l["sum"] for l in util))
+    util_sum = r2(util_base + (adj["sum"] if adj else 0))
     if util:
         ulabel = data.get("util_period_label") or data["period_label"]
         main.append({"group": "comp", "name": f"Компенсація комунальних послуг за {ulabel}",
@@ -539,12 +571,12 @@ def act_layout(data):
     util_vat = 0
     if vat_rate and util:
         # ПДВ деталізації = ПДВ акта − ПДВ оренди, щоб суми сходились до копійки
-        rent = [l for l in data["lines"] if l.get("group") not in UTIL_GROUPS]
-        rent_net = r2(sum(l["sum"] for l in rent))
         rent_vat = r2(sum((l["gross"] - l["sum"]) if "gross" in l else l["sum"] * float(vat_rate) / 100 for l in rent))
         util_vat = r2(data["totals"]["vat"] - rent_vat)
-    return {"main": main, "util": util, "util_sum": util_sum, "util_vat": util_vat,
-            "util_total": r2(util_sum + util_vat)}
+    util_total = r2(util_sum + util_vat)
+    return {"main": main, "util": util, "util_sum": util_sum, "util_vat": util_vat, "util_total": util_total,
+            "adj": adj, "util_base": util_base,
+            "util_base_total": r2(util_total - adj.get("gross", adj["sum"])) if adj else util_total}
 
 
 def act_date_text(period, mode=None):

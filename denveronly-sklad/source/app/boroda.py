@@ -47,7 +47,7 @@ def _act_period(uperiod):
 
 
 def tenant_blocks(uperiod):
-    """Комунальні кожного орендаря за місяць -> [{t, whs, rows, total, vat, vat_rate, warnings}]."""
+    """Комунальні кожного орендаря за місяць -> [{t, whs, rows, adj, total, vat, vat_rate, warnings}]."""
     db = get_db()
     period = _act_period(uperiod)
     finals = {r["tenant_id"]: json.loads(r["data"]) for r in
@@ -61,7 +61,9 @@ def tenant_blocks(uperiod):
             data = {"lines": lines, "totals": totals, "period_label": calc.period_label(period),
                     "util_period_label": calc.period_label(uperiod)}
         lay = calc.act_layout(data)
-        out.append({"t": t, "whs": ", ".join(w["name"] for w in calc.warehouses_of(t["id"], uperiod, db)),
+        a = lay["adj"]                                     # (назва, сума, «знижки» / «індексації»)
+        out.append({"t": t, "adj": (a["name"], a.get("gross", a["sum"]), "знижки" if a["pct"] < 0 else "індексації") if a else None,
+                    "whs": ", ".join(w["name"] for w in calc.warehouses_of(t["id"], uperiod, db)),
                     "rows": documents._detail_rows(lay, {"data": data}), "total": lay["util_total"], "vat": lay["util_vat"],
                     "vat_rate": data["totals"].get("vat_rate"),
                     "warnings": [w for w in warnings if not any(x in w for x in NOT_UTIL)]})
@@ -81,7 +83,7 @@ def extras(uperiod):
 
 def build_doc(uperiod, blocks, picked):
     """Дані документа з відмічених орендарів і своїх витрат; None — нема чого показувати."""
-    out = [{"name": b["t"]["name"], "whs": b["whs"], "contract": b["t"]["contract_no"], "rows": b["rows"],
+    out = [{"name": b["t"]["name"], "whs": b["whs"], "contract": b["t"]["contract_no"], "rows": b["rows"], "adj": b["adj"],
             "total": b["total"], "vat": b["vat"], "vat_rate": b["vat_rate"]} for b in blocks if b["rows"] and b["t"]["id"] in picked]
     ex = [(x["name"], x["amount"]) for x in extras(uperiod)]
     if not out and not ex:
