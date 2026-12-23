@@ -1552,7 +1552,9 @@ def acts_make_company():
         who = re.sub(r'[\\/:*?"<>|]+', " ", co["name"]) if co else "Без компанії"
     act_ids = [calc.save_act(tid, period)[0] for tid in ids]
     log("Акты компании сформированы", f"{len(act_ids)} шт. за {calc.period_label(period)}")
-    return _zip_acts(act_ids, fmt, _zip_name(period, fmt, _part(), who), _part())
+    # «Усе одним архівом» — ще й АКТ Борода, поруч із папками компаній
+    extra = boroda.archive_file(period, fmt) if scope == "all" and _part() == "both" else None
+    return _zip_acts(act_ids, fmt, _zip_name(period, fmt, _part(), who), _part(), extra)
 
 
 def load_act(aid):
@@ -1635,11 +1637,13 @@ def _folder(name):
     return re.sub(r"\s+", " ", re.sub(r'[\\/:*?"<>|\r\n]+', " ", n)).strip().strip(".")[:80] or "Без компанії"
 
 
-def _zip_acts(act_ids, fmt, name, part="all"):
+def _zip_acts(act_ids, fmt, name, part="all", extra=None):
     import io
     import zipfile
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        if extra:                                          # (ім'я, вміст) — у корені архіву
+            z.writestr(*extra)
         for aid in act_ids:
             act = load_act(aid)
             has_util = bool(calc.act_layout(act["data"])["util"])
