@@ -545,7 +545,7 @@ def act_docx(act, part="all"):
 
 # ---------------- АКТ Борода: комунальні кількох орендарів одним списком ----------------
 
-BORODA_WIDTHS = [8, 38, 27, 27, 21, 17, 18, 24]
+BORODA_WIDTHS = [7, 43, 32, 37, 19, 16, 16, 20]          # разом 190 мм: поля по 10 мм, щоб акт займав менше сторінок
 
 
 def _boroda_head(i, b):
@@ -560,16 +560,30 @@ def _boroda_total(b):
     return f"Разом {b['name']}{vat}:"
 
 
+def _boroda_summary(d):
+    """Кінець акта: [(підпис, сума, головний рядок)] — разом комунальні, що додається, що віднімається, що залишається."""
+    vat = f" (у т.ч. ПДВ {fmt_money(d['vat'])})" if d.get("vat") else ""
+    if not d["extras"]:
+        return [(f"ВСЬОГО{vat}:", d["total"], True)]
+    plus, minus = [x for x in d["extras"] if x[1] > 0], [x for x in d["extras"] if x[1] < 0]
+    out = [(f"Разом комунальні{vat}:", d["util"], True)] if d["blocks"] else []
+    out += [(f"Додається — {n}:", a, False) for n, a in plus]
+    if plus and minus:
+        out.append(("Разом:", r2(d["util"] + sum(a for _n, a in plus)), True))
+    out += [(f"Віднімається — {n}:", a, False) for n, a in minus]
+    return out + [("ЗАЛИШАЄТЬСЯ:" if minus else "ВСЬОГО:", d["total"], True)]
+
+
 def _boroda_words(d):
     words = amount_in_words(abs(d["total"]))
-    s = "Загальна сума: " + ("мінус " + words[:1].lower() + words[1:] if d["total"] < 0 else words)
-    return s + (f", у т.ч. ПДВ {fmt_money(d['vat'])} грн." if d.get("vat") else ".")
+    s = "Сума прописом: " + ("Мінус " + words[:1].lower() + words[1:] if d["total"] < 0 else words)
+    return s + (f", у т.ч. ПДВ {fmt_money(d['vat'])} грн." if d.get("vat") and not d["extras"] else ".")
 
 
 def boroda_pdf(d):
     from xml.sax.saxutils import escape
     from reportlab.lib import colors
-    from reportlab.lib.enums import TA_CENTER, TA_RIGHT
+    from reportlab.lib.enums import TA_RIGHT
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
@@ -581,15 +595,17 @@ def boroda_pdf(d):
     small_r = ParagraphStyle("sr", parent=small, alignment=TA_RIGHT)
     bold_s = ParagraphStyle("bos", parent=small, fontName="DejaVu-Bold")
     bold_r = ParagraphStyle("bor", parent=bold_s, alignment=TA_RIGHT)
-    title = ParagraphStyle("t", parent=base, fontName="DejaVu-Bold", fontSize=13, leading=16, alignment=TA_CENTER)
-    center = ParagraphStyle("c", parent=base, alignment=TA_CENTER)
-    big_r = ParagraphStyle("br", parent=base, fontName="DejaVu-Bold", fontSize=11, leading=14, alignment=TA_RIGHT)
+    head_s = ParagraphStyle("hs", parent=bold_s, fontSize=7, leading=9)
+    big_r = ParagraphStyle("br", parent=base, fontName="DejaVu-Bold", fontSize=10, leading=12, alignment=TA_RIGHT)
+    money = lambda x: fmt_money(x).replace(" ", "\u00a0")
 
     last = len(DETAIL_HEAD) - 1
-    data = [[Paragraph(h, bold_s) for h in DETAIL_HEAD]]
+    data = [[Paragraph(h, head_s) for h in DETAIL_HEAD]]
     style = [("FONT", (0, 0), (-1, -1), "DejaVu", 8), ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
              ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eeeeee")), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-             ("ALIGN", (4, 1), (-1, -1), "RIGHT"), ("ALIGN", (0, 1), (0, -1), "CENTER")]
+             ("ALIGN", (4, 1), (-1, -1), "RIGHT"), ("ALIGN", (0, 1), (0, -1), "CENTER"),
+             ("TOPPADDING", (0, 0), (-1, -1), 1.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
+             ("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3)]
     for i, b in enumerate(d["blocks"], 1):
         r = len(data)
         name, rest = _boroda_head(i, b)
@@ -601,33 +617,39 @@ def boroda_pdf(d):
             data.append([Paragraph(escape(str(x)), small) if j in (1, 2, 3) else Paragraph(escape(str(x)), small_r) if j == 4
                          else x for j, x in enumerate(row)])
         r = len(data)
-        data.append([Paragraph(escape(_boroda_total(b)), bold_r)] + [""] * (last - 1) + [Paragraph(fmt_money(b["total"]).replace(" ", "\u00a0"), bold_r)])
+        data.append([Paragraph(escape(_boroda_total(b)), bold_r)] + [""] * (last - 1) + [Paragraph(money(b["total"]), bold_r)])
         style += [("SPAN", (0, r), (last - 1, r)), ("NOSPLIT", (0, r - 1), (-1, r))]
     tb = Table(data, colWidths=[w * mm for w in BORODA_WIDTHS], repeatRows=1)
     tb.setStyle(TableStyle(style))
 
-    end = [Spacer(1, 4 * mm), Paragraph(f"ВСЬОГО: {fmt_money(d['total'])} грн", big_r)]
-    if d.get("vat"):
-        end.append(Paragraph(f"у т.ч. ПДВ: {fmt_money(d['vat'])} грн", small_r))
-    end += [Spacer(1, 3 * mm), Paragraph(_boroda_words(d), base)]
+    rows = [[Paragraph(escape(a), big_r if strong else small_r), Paragraph(money(x), big_r if strong else small_r)]
+            for a, x, strong in _boroda_summary(d)]
+    end_tb = Table(rows, colWidths=[150 * mm, 40 * mm])
+    end_tb.setStyle(TableStyle([("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+                                ("RIGHTPADDING", (0, 0), (-1, -1), 3), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                                ("LINEABOVE", (0, len(rows) - 1), (-1, len(rows) - 1), 0.7, colors.black)]))
+    end = [Spacer(1, 2 * mm), end_tb, Spacer(1, 1 * mm), Paragraph(_boroda_words(d), small_r)]
 
     def page_no(canvas, doc):
         canvas.setFont("DejaVu", 7)
-        canvas.drawRightString(A4[0] - 15 * mm, 8 * mm, f"{d['title']}, {d['subtitle']} — стор. {doc.page}")
+        canvas.drawRightString(A4[0] - 10 * mm, 5 * mm, f"{d['title']}, {d['subtitle']} — стор. {doc.page}")
 
+    top = Table([[Paragraph(f'<font size="11"><b>{escape(d["title"])}</b></font> — {escape(d["subtitle"])}', base),
+                  Paragraph(d["date"], small_r)]], colWidths=[150 * mm, 40 * mm])
+    top.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                             ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                             ("VALIGN", (0, 0), (-1, -1), "BOTTOM")]))
     buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=15 * mm, rightMargin=15 * mm, topMargin=15 * mm,
-                            bottomMargin=15 * mm, title=f"{d['title']} — {d['subtitle']}")
-    doc.build([Paragraph(d["title"], title), Paragraph(d["subtitle"], center), Spacer(1, 2 * mm),
-               Paragraph(d["date"], small_r), Spacer(1, 3 * mm), tb, KeepTogether(end)],
-              onFirstPage=page_no, onLaterPages=page_no)
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=10 * mm, rightMargin=10 * mm, topMargin=6 * mm,
+                            bottomMargin=8 * mm, title=f"{d['title']} — {d['subtitle']}")
+    doc.build([top] + ([tb] if d["blocks"] else []) + [KeepTogether(end)], onFirstPage=page_no, onLaterPages=page_no)
     return buf.getvalue()
 
 
 def boroda_docx(d):
     from docx import Document
     from docx.enum.table import WD_TABLE_ALIGNMENT
-    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
     from docx.shared import Mm, Pt
@@ -635,13 +657,15 @@ def boroda_docx(d):
     doc = Document()
     sec = doc.sections[0]
     sec.page_width, sec.page_height = Mm(210), Mm(297)
-    sec.left_margin = sec.right_margin = sec.top_margin = sec.bottom_margin = Mm(15)
+    sec.left_margin = sec.right_margin = Mm(10)
+    sec.top_margin = sec.bottom_margin = Mm(8)
+    sec.header_distance = sec.footer_distance = Mm(4)
     st = doc.styles["Normal"]
     st.font.name = "Times New Roman"
     st.font.size = Pt(11)
     st.element.rPr.rFonts.set(qn("w:eastAsia"), "Times New Roman")
-    st.paragraph_format.space_after = Pt(2)
-    right, center = WD_ALIGN_PARAGRAPH.RIGHT, WD_ALIGN_PARAGRAPH.CENTER
+    st.paragraph_format.space_after = Pt(0)
+    right = WD_ALIGN_PARAGRAPH.RIGHT
 
     def para(text, bold=False, align=None, size=None, keep=False):
         p = doc.add_paragraph()
@@ -666,9 +690,13 @@ def boroda_docx(d):
             shd.set(qn("w:fill"), fill)
             cell._tc.get_or_add_tcPr().append(shd)
 
-    para(d["title"], bold=True, align=center, size=14)
-    para(d["subtitle"], align=center)
-    para(d["date"], align=right)
+    p = doc.add_paragraph()                                # заголовок і дата — одним рядком
+    p.paragraph_format.tab_stops.add_tab_stop(Mm(190), WD_TAB_ALIGNMENT.RIGHT)
+    p.paragraph_format.space_after = Pt(3)
+    r = p.add_run(d["title"])
+    r.bold = True
+    r.font.size = Pt(13)
+    p.add_run(f" — {d['subtitle']}\t{d['date']}").font.size = Pt(10)
 
     last = len(DETAIL_HEAD) - 1
     widths = [Mm(w) for w in BORODA_WIDTHS]
@@ -702,11 +730,11 @@ def boroda_docx(d):
         put(c[last], [(fmt_money(b["total"]), True)], align=right)
         put(c[0].merge(c[last - 1]), [(_boroda_total(b), True)], align=right)
 
-    para("", keep=True)
-    para(f"ВСЬОГО: {fmt_money(d['total'])} грн", bold=True, align=right, size=13, keep=True)
-    if d.get("vat"):
-        para(f"у т.ч. ПДВ: {fmt_money(d['vat'])} грн", align=right, size=9, keep=True)
-    para(_boroda_words(d))
+    if not d["blocks"]:
+        tbl._tbl.getparent().remove(tbl._tbl)
+    for a, x, strong in _boroda_summary(d):
+        para(f"{a} {fmt_money(x)} грн", bold=strong, align=right, size=12 if strong else 10, keep=True)
+    para(_boroda_words(d), align=right, size=10)
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue()

@@ -83,15 +83,13 @@ def build_doc(uperiod, blocks, picked):
     """Дані документа з відмічених орендарів і своїх витрат; None — нема чого показувати."""
     out = [{"name": b["t"]["name"], "whs": b["whs"], "contract": b["t"]["contract_no"], "rows": b["rows"],
             "total": b["total"], "vat": b["vat"], "vat_rate": b["vat_rate"]} for b in blocks if b["rows"] and b["t"]["id"] in picked]
-    ex = extras(uperiod)
-    if ex:
-        out.append({"name": "Додатково", "vat": 0, "total": calc.r2(sum(x["amount"] for x in ex)),
-                    "rows": [[str(i), x["name"] + (" (віднімається)" if x["amount"] < 0 else ""), "—", "—", "послуга", "", "", calc.fmt_money(x["amount"])] for i, x in enumerate(ex, 1)]})
-    if not out:
+    ex = [(x["name"], x["amount"]) for x in extras(uperiod)]
+    if not out and not ex:
         return None
+    util = calc.r2(sum(b["total"] for b in out))
     return {"title": "АКТ БОРОДА", "subtitle": f"комунальні послуги за {calc.period_label(uperiod)}",
             "date": calc.act_date_text(_act_period(uperiod)), "blocks": out,
-            "total": calc.r2(sum(b["total"] for b in out)), "vat": calc.r2(sum(b["vat"] for b in out))}
+            "extras": ex, "util": util, "total": calc.r2(util + sum(a for _n, a in ex)), "vat": calc.r2(sum(b["vat"] for b in out))}
 
 
 def render(doc, uperiod, fmt):
