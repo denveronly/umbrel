@@ -17,6 +17,7 @@ import i18n
 import backup
 import ai
 import economics
+import overall
 import photos
 import tenant_files
 import diag
@@ -47,6 +48,7 @@ photos.init_app(app)
 tenant_files.init_app(app)
 diag.init_app(app)
 economics.init_app(app)
+overall.init_app(app)
 ai.init_app(app)
 lines.init_app(app)
 yasno.init_app(app)
@@ -1038,6 +1040,8 @@ def companies_page():
             used = db.execute("SELECT COUNT(*) FROM tenants WHERE company_id=?", (cid,)).fetchone()[0]
             if used:
                 flash(_("Компания используется в {n} договорах — сначала переназначьте их или отключите компанию").format(n=used))
+            elif overall.has_expenses(cid):
+                flash(_("По компании есть затраты в «Общей экономике» — вместо удаления отключите её (снимите галочку «активна»)"))
             else:
                 db.execute("DELETE FROM companies WHERE id=?", (cid,))
                 flash(_("Компания удалена"))

@@ -1,0 +1,198 @@
+{% extends "base.html" %}
+{% block title %}{{ _("Общая экономика") }}{% endblock %}
+{% block head %}
+<style>
+.viz-root { --up: #2a78d6; --down: #e34948; --grid: #e7e5df; --axis: #8a8d93; }
+@media (prefers-color-scheme: dark) { :root:where(:not([data-theme="light"])) .viz-root { --up: #3987e5; --down: #e66767; --grid: #2e3238; --axis: #8d9198; } }
+:root[data-theme="dark"] .viz-root { --up: #3987e5; --down: #e66767; --grid: #2e3238; --axis: #8d9198; }
+.econ-head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+.kpi.total { border-color: var(--accent); }
+.kpi.total b { font-size: 26px; white-space: nowrap; }
+@media (max-width: 560px) { .kpi.total { grid-column: 1 / -1; } }
+.delta.up { color: #2e9e66; } .delta.down { color: #d93d42; }
+:root[data-theme="dark"] .delta.up { color: #4fc48a; } :root[data-theme="dark"] .delta.down { color: #ff7b7f; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .delta.up { color: #4fc48a; } :root:not([data-theme="light"]) .delta.down { color: #ff7b7f; } }
+.secs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 14px; align-items: start; }
+.secs .card { margin: 0; }
+.sec h2 { margin: 0; font-size: 18px; }
+.sec .line { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; font-variant-numeric: tabular-nums; }
+.sec .line.main { font-weight: 600; border-top: 1px solid var(--line); margin-top: 6px; padding-top: 9px; }
+.sec .line.res { font-size: 18px; }
+.sec .sub { padding: 1px 0 1px 12px; }
+.exp > summary { list-style: none; cursor: pointer; display: flex; gap: 8px; padding: 4px 6px 4px 12px; border-radius: 6px; font-variant-numeric: tabular-nums; }
+.exp > summary::-webkit-details-marker { display: none; }
+.exp > summary:hover, .exp[open] > summary { background: var(--accent-soft); }
+.expform { display: grid; grid-template-columns: 1.2fr 1fr; gap: 6px; padding: 8px 0 4px 12px; }
+.expform input { padding: 6px 8px; min-width: 0; }
+.expform .full { display: flex; gap: 6px; } .expform .full input { flex: 1; }
+.chart { position: relative; width: 100%; }
+.chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.chart text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chart .val { fill: var(--ink); font-weight: 600; }
+.vtip { position: absolute; pointer-events: none; background: var(--card); border: 1px solid var(--line); border-radius: 8px;
+        box-shadow: 0 6px 20px rgba(0,0,0,.14); padding: 8px 10px; font-size: 12px; min-width: 170px; display: none; z-index: 5; }
+.vtip .r { display: flex; justify-content: space-between; gap: 14px; }
+.viz-root table td:first-child { white-space: nowrap; }
+tr.selrow td { background: var(--accent-soft); }
+</style>
+{% endblock %}
+{% block content %}
+{% macro delta(d, pct, has=true) %}{% if has and d %}<span class="delta {{ 'up' if d > 0 else 'down' }}">{{ '▲ +' if d > 0 else '▼ −' }}{{ money(d|abs) }}{% if pct is not none %} ({{ '%+.0f'|format(pct)|replace('-', '−') }}%){% endif %}</span>{% elif has %}<span class="muted">±0</span>{% else %}<span class="muted">—</span>{% endif %}{% endmacro %}
+{% macro signed(v) %}{{ '−' if v < 0 }}{{ money(v|abs) }}{% endmacro %}
+<div class="viz-root">
+{% include "_economics_tabs.html" %}
+<div class="econ-head">
+  <h1 style="margin:0">{{ _("Общая экономика") }}</h1>
+  <span class="spacer"></span>
+  <form method="get" class="row" style="gap:6px">
+    <input type="hidden" name="m" value="{{ sel.period }}">
+    <span class="muted">{{ _("Доход") }}:</span>
+    <select name="util" onchange="this.form.submit()" style="width:auto" aria-label="{{ _("Доход") }}">
+      <option value="1" {{ 'selected' if with_util }}>{{ _("аренда + коммунальные") }}</option>
+      <option value="0" {{ 'selected' if not with_util }}>{{ _("только аренда") }}</option>
+    </select>
+    <span class="muted">{{ _("Период") }}:</span>
+    <select name="months" onchange="this.form.submit()" style="width:auto" aria-label="{{ _("Период") }}">
+      {% for m in (6, 12, 24, 36) %}<option value="{{ m }}" {{ 'selected' if months == m }}>{{ m }} {{ _("мес.") }}</option>{% endfor %}
+    </select>
+  </form>
+</div>
+<p class="muted">{{ _("Все объекты вместе") }}: {{ site_names.values()|join(' + ') }}. {{ _("Доход — начислено по актам и расчётам (с ПДВ, если он есть), а не поступления на счёт. Заработок = доход − затраты, которые вы внесли.") }}</p>
+
+<h2 class="row" style="gap:8px;align-items:center" id="month">
+  <a class="btn sm ghost" href="{{ url_for('economics_all.page', months=months, m=sel_prev) }}" title="{{ _("Предыдущий месяц") }}">‹</a>
+  <span>{{ sel.label }}</span>
+  {% if sel_next %}<a class="btn sm ghost" href="{{ url_for('economics_all.page', months=months, m=sel_next) }}" title="{{ _("Следующий месяц") }}">›</a>{% endif %}
+  {% if sel.estimated %}<span class="badge warnb">{{ _("оценка") }}</span>{% endif %}
+  {% if sel.period != cur %}<a class="muted" style="font-weight:400" href="{{ url_for('economics_all.page', months=months) }}">{{ _("к текущему") }}</a>{% endif %}
+</h2>
+<div class="kpis">
+  <div class="kpi"><small class="muted">{{ _("Доход") }}</small><b>{{ money(sel.income) }}</b>
+    <small class="muted">{{ _("аренда") }} {{ money(sel.rent) }}{% if with_util %} · {{ _("коммунальные") }} {{ money(sel.util) }}{% endif %}</small></div>
+  <div class="kpi"><small class="muted">{{ _("Затраты") }}</small><b>{{ money(sel.expense) }}</b></div>
+  <div class="kpi total"><small class="muted">{{ _("Заработок, грн") }}</small><b>{{ signed(sel.profit) }}</b>
+    <small>{{ delta(sel.diff, sel.pct, sel.has_prev) }} <span class="muted">{{ _("к прошлому месяцу") }}</span></small>
+    {% if rate %}<small class="muted">≈ {{ '−' if sel.profit < 0 }}${{ money((sel.profit / rate)|abs) }} {{ _("по курсу") }} {{ '%.2f'|format(rate) }}</small>{% endif %}</div>
+</div>
+
+{% if to_copy %}
+<form method="post" action="{{ url_for('economics_all.expense_copy') }}" class="card row">
+  <input type="hidden" name="period" value="{{ sel.period }}"><input type="hidden" name="months" value="{{ months }}">
+  <span>{{ _("Затраты за") }} {{ prev_label }}, {{ _("которых ещё нет в этом месяце") }}: <b>{{ to_copy|length }}</b> <span class="muted">({{ money(to_copy|sum(attribute='amount')) }} {{ _("грн") }})</span></span>
+  <span class="spacer"></span><button class="sm">{{ _("Повторить в этом месяце") }}</button>
+</form>
+{% endif %}
+
+<datalist id="expcats">{% for c in cats %}<option>{{ c }}</option>{% endfor %}</datalist>
+<div class="secs">
+{% for s in sections %}{% set c = s.cur %}
+  <section class="card sec">
+    <h2>{{ s.name }}</h2>
+    <div class="line main" style="border-top:0"><span>{{ _("Доход") }}</span><span>{{ money(c.income) }}</span></div>
+    {% if with_util and c.income %}
+    <div class="line sub muted"><span>{{ _("Аренда") }}</span><span>{{ money(c.rent) }}</span></div>
+    <div class="line sub muted"><span>{{ _("Коммунальные") }}</span><span>{{ money(c.util) }}</span></div>{% endif %}
+    {% if c.vat %}<div class="line sub muted"><span>{{ _("в т.ч. ПДВ") }}</span><span>{{ money(c.vat) }}</span></div>{% endif %}
+    {% if c.sites|length > 1 %}<div class="line sub muted"><span>{% for k, v in c.sites.items() %}{{ ' · ' if not loop.first }}{{ site_names[k] }} {{ money(v) }}{% endfor %}</span></div>{% endif %}
+
+    <div class="line main"><span>{{ _("Затраты") }}</span><span>{{ '−' if c.expense }}{{ money(c.expense) }}</span></div>
+    {% for e in c.expenses %}
+    <details class="exp"><summary title="{{ _("Изменить") }}"><span>{{ e.category }}{% if e.note %} <span class="muted">· {{ e.note }}</span>{% endif %}</span><span class="spacer"></span><span>{{ money(e.amount) }}</span><span class="muted">✎</span></summary>
+      <form method="post" action="{{ url_for('economics_all.expense_edit', eid=e.id) }}" class="expform">
+        <input type="hidden" name="months" value="{{ months }}">
+        <input name="category" list="expcats" value="{{ e.category }}" aria-label="{{ _("Статья") }}" required maxlength="60">
+        <input name="amount" inputmode="decimal" value="{{ e.amount|plain }}" aria-label="{{ _("Сумма, грн") }}" required>
+        <div class="full"><input name="note" value="{{ e.note or '' }}" placeholder="{{ _("Примечание") }}" maxlength="200">
+          <button class="sm">{{ _("Сохранить") }}</button>
+          <button class="sm danger" name="delete" value="1" formnovalidate onclick="return confirm(t('Удалить эту затрату?'))">{{ _("Удалить") }}</button></div>
+      </form></details>
+    {% endfor %}
+    {% if s.refs %}
+    <details class="exp"><summary style="color:var(--accent)">+ {{ _("Добавить затрату") }}</summary>
+      <form method="post" action="{{ url_for('economics_all.expense_add') }}" class="expform">
+        <input type="hidden" name="ref" value="{{ s.refs[0] }}"><input type="hidden" name="period" value="{{ sel.period }}"><input type="hidden" name="months" value="{{ months }}">
+        <input name="category" list="expcats" placeholder="{{ _("Зарплата, налоги…") }}" aria-label="{{ _("Статья") }}" required maxlength="60">
+        <input name="amount" inputmode="decimal" placeholder="{{ _("Сумма, грн") }}" aria-label="{{ _("Сумма, грн") }}" required>
+        <div class="full"><input name="note" placeholder="{{ _("Примечание") }}" maxlength="200"><button class="sm">{{ _("Добавить") }}</button></div>
+      </form></details>
+    {% endif %}
+
+    <div class="line main res"><span>{{ _("Заработок") }}</span><span>{{ signed(c.profit) }}</span></div>
+    <div class="line sub" style="padding-left:0"><span class="muted">{{ _("к прошлому месяцу") }}</span>{{ delta(s.diff, s.pct, s.prev.income or s.prev.expense) }}</div>
+  </section>
+{% endfor %}
+</div>
+
+<div class="card" style="margin-top:14px">
+  <h2 style="margin:0 0 8px">{{ _("Заработок по месяцам, грн") }}</h2>
+  <div class="chart" id="ch-profit"></div>
+</div>
+
+<h2>{{ _("По месяцам") }}</h2>
+<div class="tablewrap"><table>
+  <thead><tr><th>{{ _("Месяц") }}</th><th class="n">{{ _("Доход") }}</th><th class="n">{{ _("Затраты") }}</th><th class="n">{{ _("Заработок") }}</th><th class="n">{{ _("Изменение") }}</th>
+    {% for s in sections %}<th class="n">{{ s.name }}</th>{% endfor %}</tr></thead>
+  <tbody>{% for r in rows|reverse %}
+    <tr class="{{ 'selrow' if r.period == sel.period }}"><td><a href="{{ url_for('economics_all.page', months=months, m=r.period) }}">{{ r.label }}</a>{% if r.estimated %} <span class="muted">· {{ _("оценка") }}</span>{% endif %}</td>
+      <td class="n">{{ money(r.income) }}</td><td class="n">{{ money(r.expense) }}</td><td class="n"><b>{{ signed(r.profit) }}</b></td>
+      <td class="n">{{ delta(r.diff, r.pct, r.has_prev) }}</td>
+      {% for v in r.cells %}<td class="n">{{ signed(v) if v else '—' }}</td>{% endfor %}</tr>
+  {% endfor %}</tbody>
+  <tfoot><tr><td>{{ _("Итого за период") }}</td><td class="n">{{ money(sums.income) }}</td><td class="n">{{ money(sums.expense) }}</td><td class="n">{{ signed(sums.profit) }}</td><td></td>
+    {% for s in sections %}<td class="n">{{ signed(s.sum) }}</td>{% endfor %}</tr></tfoot>
+</table></div>
+<p class="muted">{{ _("В колонках компаний — заработок: доход минус затраты.") }}</p>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+  const D = {{ chart|tojson }}, box = document.getElementById('ch-profit'), n = D.labels.length;
+  const L = {income: {{ _("Доход")|tojson }}, expense: {{ _("Затраты")|tojson }}, profit: {{ _("Заработок")|tojson }}, est: {{ _("оценка")|tojson }}, k: {{ _("тыс")|tojson }}};
+  const NS = 'http://www.w3.org/2000/svg', css = v => getComputedStyle(document.querySelector('.viz-root')).getPropertyValue(v).trim();
+  const el = (tag, a, parent) => { const e = document.createElementNS(NS, tag); for (const k in a) e.setAttribute(k, a[k]); parent.appendChild(e); return e; };
+  const fmt = (x, d = 0) => x.toLocaleString('uk-UA', {minimumFractionDigits: d, maximumFractionDigits: d}).replace('-', '−');
+  const niceStep = raw => { const p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p; };
+  const short = v => Math.abs(v) >= 10000 ? fmt(v / 1000) + ' ' + L.k : fmt(v);
+  function draw() {
+    box.innerHTML = '';
+    const W = Math.max(300, box.clientWidth), H = 270, M = {l: 62, r: 12, t: 18, b: 26}, iw = W - M.l - M.r, ih = H - M.t - M.b;
+    const hi = Math.max(0, ...D.profit), low = Math.min(0, ...D.profit), step = niceStep(Math.max(hi - low, 4) / 4);
+    const top = Math.ceil(hi / step) * step, lo = Math.floor(low / step) * step, y = v => M.t + ih - (v - lo) / (top - lo) * ih;
+    const svg = el('svg', {viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': {{ _("Заработок по месяцам, грн")|tojson }}}, box);
+    const dec = step >= 1000 && step % 1000 ? 1 : 0, big = Math.max(top, -lo) >= 10000;
+    for (let i = 0, v = lo; v <= top + step / 2; v = lo + step * ++i) {
+      const zero = Math.abs(v) < step / 2;
+      el('line', {x1: M.l, x2: W - M.r, y1: y(v), y2: y(v), stroke: css(zero ? '--axis' : '--grid'), 'stroke-width': 1}, svg);
+      el('text', {x: M.l - 6, y: y(v) + 4, 'text-anchor': 'end'}, svg).textContent = zero ? '0' : big ? fmt(v / 1000, dec) + ' ' + L.k : fmt(v);
+    }
+    const tip = document.createElement('div'); tip.className = 'vtip'; box.appendChild(tip);
+    const bw = iw / n, barW = Math.min(46, bw * .62), xc = i => M.l + bw * (i + .5), every = Math.ceil(n / Math.max(1, Math.floor(iw / 64)));
+    D.profit.forEach((v, i) => {
+      if (v) {
+        const x = xc(i) - barW / 2, y0 = y(0), y1 = y(v), s = v > 0 ? 1 : -1, r = Math.min(4, Math.abs(y0 - y1), barW / 2);
+        el('path', {d: `M${x},${y0} V${y1 + s * r} Q${x},${y1} ${x + r},${y1} H${x + barW - r} Q${x + barW},${y1} ${x + barW},${y1 + s * r} V${y0} Z`,
+                    fill: css(v > 0 ? '--up' : '--down'), opacity: D.est[i] ? .55 : 1}, svg);
+        if (i === n - 1) el('text', {x: xc(i), y: v > 0 ? y1 - 6 : y1 + 14, 'text-anchor': 'middle', class: 'val'}, svg).textContent = short(v);
+      }
+      if ((n - 1 - i) % every === 0) { const p = D.labels[i].split(' '); el('text', {x: xc(i), y: H - 6, 'text-anchor': 'middle'}, svg).textContent = p[0].slice(0, 3) + ' ' + p[1].slice(2); }
+    });
+    D.profit.forEach((v, i) => {
+      const hit = el('rect', {x: M.l + bw * i, y: M.t, width: bw, height: ih, fill: 'transparent'}, svg);
+      hit.addEventListener('mousemove', () => {
+        tip.innerHTML = `<b>${D.labels[i]}</b>${D.est[i] ? ` <span class="muted">· ${L.est}</span>` : ''}` +
+          ['income', 'expense', 'profit'].map(k => `<div class="r"><span>${L[k]}</span><b>${fmt(D[k][i], 2)}</b></div>`).join('');
+        tip.style.display = 'block';
+        const sc = svg.getBoundingClientRect().width / W; let left = xc(i) * sc + 12;
+        if (left + tip.offsetWidth > W * sc) left = xc(i) * sc - tip.offsetWidth - 12;
+        tip.style.left = Math.max(0, left) + 'px'; tip.style.top = Math.max(0, y(Math.max(v, 0)) * sc - 10) + 'px';
+      });
+      hit.addEventListener('mouseleave', () => tip.style.display = 'none');
+    });
+  }
+  draw();
+  let tm; window.addEventListener('resize', () => { clearTimeout(tm); tm = setTimeout(draw, 150); });
+  window.addEventListener('themechange', draw);
+})();
+</script>
+{% endblock %}

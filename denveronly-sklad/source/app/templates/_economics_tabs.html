@@ -1,4 +1,6 @@
 <div class="tabs">
   <a href="{{ url_for('economics.economics') }}" class="{{ 'on' if tab == 'overview' }}">{{ _("Обзор") }}</a>
   <a href="{{ url_for('economics.economics_plans') }}" class="{{ 'on' if tab == 'plans' }}">📅 {{ _("План цен") }}</a>
+  {% if overall_ok() %}<span class="spacer"></span>
+  <a class="btn sm{{ ' ghost' if tab != 'overall' }}" style="align-self:center;margin-bottom:6px;{{ 'color:#fff' if tab == 'overall' else 'color:var(--accent);border:1px solid var(--accent)' }}" href="{{ url_for('economics_all.page') }}">Σ {{ _("Общая экономика") }}</a>{% endif %}
 </div>
