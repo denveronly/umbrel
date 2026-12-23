@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% from "_icons.html" import ico_pdf, ico_doc %}
+{% block title %}{{ _("АКТ Борода") }}{% endblock %}
+{% block head %}<style>
+.brow { display: flex; align-items: flex-start; gap: 10px; border-top: 1px solid var(--line); padding: 4px 0; }
+.brow:first-child { border-top: 0; }
+.brow > input { width: 20px; height: 20px; margin: 10px 0 0 4px; flex: none; accent-color: var(--accent); cursor: pointer; }
+.brow > details { flex: 1; min-width: 0; }
+.brow summary { display: flex; gap: 10px; align-items: center; padding: 8px; cursor: pointer; border-radius: 7px; list-style: none; }
+.brow summary::-webkit-details-marker { display: none; }
+.brow summary:hover { background: var(--bg); }
+.brow summary .who { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.brow summary .sum { white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
+.brow.on summary { background: var(--accent-soft); }
+.brow .tablewrap { margin: 6px 0; } .brow table { font-size: 13px; } .brow th, .brow td { padding: 5px 8px; }
+.bbar { position: sticky; bottom: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: 0;
+  box-shadow: 0 -4px 16px rgb(0 0 0 / .08); }
+.bbar b.tot { font-size: 20px; font-variant-numeric: tabular-nums; }
+.bbar button.icob { padding: 6px 10px; gap: 6px; }
+.bbar button:disabled { opacity: .45; cursor: default; }
+</style>{% endblock %}
+{% block content %}
+{% include "_acts_tabs.html" %}
+<div class="row">
+  <h1>{{ _("АКТ Борода") }}</h1><span class="spacer"></span>
+  <span class="muted">{{ _("Коммунальные за месяц") }}</span>
+  <a class="btn ghost sm" href="?period={{ prev_p }}">←</a>
+  <form method="get"><input type="month" name="period" value="{{ period }}" onchange="this.form.submit()" style="width:auto"></form>
+  <a class="btn ghost sm" href="?period={{ next_p }}">→</a>
+</div>
+<p class="muted">{{ _("Отметьте арендаторов: их коммунальные за месяц войдут в один длинный акт, в конце — общая сумма. Галочки запоминаются до следующего раза.") }}</p>
+
+{% if blocks %}
+<form method="post" action="{{ url_for('acts_boroda.make') }}" id="bform">
+  <input type="hidden" name="period" value="{{ period }}">
+  <div class="row" style="margin-bottom:10px">
+    <button type="button" class="sm ghost" onclick="pickAll(true)">{{ _("Отметить всех") }}</button>
+    <button type="button" class="sm ghost" onclick="pickAll(false)">{{ _("Снять все") }}</button>
+  </div>
+  <div class="card">
+    {% for b in blocks %}
+    <div class="brow">
+      <input type="checkbox" name="tid" value="{{ b.t.id }}" data-sum="{{ b.total }}" aria-label="{{ b.t.name }}" {{ 'checked' if b.t.id in picked }}>
+      <details>
+        <summary><span class="who"><b>{{ b.t.name }}</b>{% if not b.t.active %} <span class="badge off">{{ _("выехал") }}</span>{% endif %}
+          {% if b.warnings %}<span class="badge warnb">⚠ {{ b.warnings|length }}</span>{% endif %}
+          {% if b.whs %}<br><span class="muted">{{ b.whs }}</span>{% endif %}</span>
+          <span class="sum"><b>{{ money(b.total) }}</b>{% if b.vat %}<br><span class="muted">{{ _("в т.ч. ПДВ") }} {{ money(b.vat) }}</span>{% endif %}</span></summary>
+        {% for w in b.warnings %}<div class="warn" style="margin-bottom:4px">{{ w }}</div>{% endfor %}
+        <div class="tablewrap"><table>
+          <thead><tr><th>{{ _("Позиция") }}</th><th>{{ _("Показания") }}</th><th class="n">{{ _("К-сть") }}</th><th class="n">{{ _("Ціна") }}{% if b.vat_rate %} {{ _("з ПДВ") }}{% endif %}</th><th class="n">{{ _("Сума") }}{% if b.vat_rate %} {{ _("з ПДВ") }}{% endif %}</th></tr></thead>
+          <tbody>{% for r in b.rows %}<tr><td>{{ r[1] }}{% if r[2] != '—' %}<br><span class="muted">{{ r[2] }}</span>{% endif %}</td><td>{{ r[3] }}</td>
+            <td class="n">{{ r[5] }} {{ r[4] if r[5] }}</td><td class="n">{{ r[6] }}</td><td class="n">{{ r[7] }}</td></tr>{% endfor %}</tbody>
+        </table></div>
+      </details>
+    </div>
+    {% endfor %}
+  </div>
+  <div class="card bbar">
+    <span>{{ _("Отмечено") }}: <b id="bcnt">0</b> / {{ blocks|length }}</span>
+    <span class="spacer"></span>
+    <span>{{ _("Итого") }}: <b class="tot" id="btot"></b> {{ _("грн") }}</span>
+    <button class="ghost icob" name="fmt" value="pdf" title="PDF">{{ ico_pdf() }} PDF</button>
+    <button class="ghost icob" name="fmt" value="docx" title="Word">{{ ico_doc() }} Word</button>
+  </div>
+</form>
+{% else %}
+<div class="card">{{ _("За этот месяц коммунальных ни у кого нет. Внесите показания и цены или выберите другой месяц.") }}</div>
+{% endif %}
+{% if empty %}
+<details style="margin-top:14px"><summary class="muted" style="cursor:pointer">{{ _("Без коммунальных за этот месяц") }}: {{ empty|length }}</summary>
+  <ul class="muted">{% for b in empty %}<li>{{ b.t.name }}{% for w in b.warnings %}<br>⚠ {{ w }}{% endfor %}</li>{% endfor %}</ul></details>
+{% endif %}
+{% endblock %}
+{% block scripts %}{% if blocks %}
+<script>
+const boxes = [...document.querySelectorAll('#bform input[name=tid]')];
+function recount() {
+  let kop = 0, n = 0;
+  boxes.forEach(b => { b.closest('.brow').classList.toggle('on', b.checked); if (b.checked) { n++; kop += Math.round(b.dataset.sum * 100); } });
+  document.getElementById('bcnt').textContent = n;
+  const [i, f] = (Math.abs(kop) / 100).toFixed(2).split('.');
+  document.getElementById('btot').textContent = (kop < 0 ? '-' : '') + i.replace(/\B(?=(\d{3})+$)/g, '\u00a0') + ',' + f;
+  document.querySelectorAll('#bform button[name=fmt]').forEach(b => b.disabled = !n);
+}
+function pickAll(on) { boxes.forEach(b => b.checked = on); recount(); }
+boxes.forEach(b => b.addEventListener('change', recount));
+window.addEventListener('pageshow', recount);
+recount();
+</script>
+{% endif %}{% endblock %}

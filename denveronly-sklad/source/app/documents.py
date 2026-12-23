@@ -292,17 +292,9 @@ def _detail_rows(lay, act=None):
 
 # ---------------- PDF ----------------
 
-def act_pdf(act, part="all"):
-    """part: all — акт і деталізація; detail — лише деталізація."""
-    from reportlab.lib import colors
-    from reportlab.lib.enums import TA_CENTER, TA_RIGHT
-    from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import ParagraphStyle
-    from reportlab.lib.units import mm
+def _pdf_fonts():
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
-    from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-
     if "DejaVu" not in pdfmetrics.getRegisteredFontNames():
         pdfmetrics.registerFont(TTFont("DejaVu", _font("DejaVuSans.ttf")))
         pdfmetrics.registerFont(TTFont("DejaVu-Bold", _font("DejaVuSans-Bold.ttf")))
@@ -312,6 +304,17 @@ def act_pdf(act, part="all"):
         addMapping("DejaVu", 0, 1, "DejaVu")
         addMapping("DejaVu", 1, 1, "DejaVu-Bold")
 
+
+def act_pdf(act, part="all"):
+    """part: all — акт і деталізація; detail — лише деталізація."""
+    from reportlab.lib import colors
+    from reportlab.lib.enums import TA_CENTER, TA_RIGHT
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+    _pdf_fonts()
     base = ParagraphStyle("b", fontName="DejaVu", fontSize=9, leading=12)
     small = ParagraphStyle("s", parent=base, fontSize=8, leading=10)
     title = ParagraphStyle("t", parent=base, fontName="DejaVu-Bold", fontSize=13, leading=16, alignment=TA_CENTER)
@@ -535,6 +538,174 @@ def act_docx(act, part="all"):
         para(_prices_note(act), size=9)
         signatures(full=False)
 
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+# ---------------- АКТ Борода: комунальні кількох орендарів одним списком ----------------
+
+BORODA_WIDTHS = [8, 38, 27, 27, 21, 17, 18, 24]
+
+
+def _boroda_head(i, b):
+    """(жирна частина, решта) заголовка орендаря в таблиці."""
+    rest = [x for x in (b.get("whs"), f"договір № {b['contract']}" if b.get("contract") else "",
+                        "ціни з ПДВ" if b.get("vat_rate") else "") if x]
+    return f"{i}. {b['name']}", (" — " + ", ".join(rest)) if rest else ""
+
+
+def _boroda_total(b):
+    vat = f" (у т.ч. ПДВ {fmt_money(b['vat'])})" if b.get("vat") else ""
+    return f"Разом {b['name']}{vat}:"
+
+
+def _boroda_words(d):
+    s = f"Загальна сума: {amount_in_words(d['total'])}"
+    return s + (f", у т.ч. ПДВ {fmt_money(d['vat'])} грн." if d.get("vat") else ".")
+
+
+def boroda_pdf(d):
+    from xml.sax.saxutils import escape
+    from reportlab.lib import colors
+    from reportlab.lib.enums import TA_CENTER, TA_RIGHT
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+    _pdf_fonts()
+    base = ParagraphStyle("b", fontName="DejaVu", fontSize=9, leading=12)
+    small = ParagraphStyle("s", parent=base, fontSize=8, leading=10)
+    small_r = ParagraphStyle("sr", parent=small, alignment=TA_RIGHT)
+    bold_s = ParagraphStyle("bos", parent=small, fontName="DejaVu-Bold")
+    bold_r = ParagraphStyle("bor", parent=bold_s, alignment=TA_RIGHT)
+    title = ParagraphStyle("t", parent=base, fontName="DejaVu-Bold", fontSize=13, leading=16, alignment=TA_CENTER)
+    center = ParagraphStyle("c", parent=base, alignment=TA_CENTER)
+    big_r = ParagraphStyle("br", parent=base, fontName="DejaVu-Bold", fontSize=11, leading=14, alignment=TA_RIGHT)
+
+    last = len(DETAIL_HEAD) - 1
+    data = [[Paragraph(h, bold_s) for h in DETAIL_HEAD]]
+    style = [("FONT", (0, 0), (-1, -1), "DejaVu", 8), ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#eeeeee")), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+             ("ALIGN", (4, 1), (-1, -1), "RIGHT"), ("ALIGN", (0, 1), (0, -1), "CENTER")]
+    for i, b in enumerate(d["blocks"], 1):
+        r = len(data)
+        name, rest = _boroda_head(i, b)
+        data.append([Paragraph(f"<b>{escape(name)}</b>{escape(rest)}", small)] + [""] * last)
+        # назва орендаря не лишається внизу сторінки без рядків, підсумок — не відривається від останнього рядка
+        style += [("SPAN", (0, r), (-1, r)), ("BACKGROUND", (0, r), (-1, r), colors.HexColor("#e3f0ec")),
+                  ("NOSPLIT", (0, r), (-1, r + 1))]
+        for row in b["rows"]:
+            data.append([Paragraph(escape(str(x)), small) if j in (1, 2, 3) else Paragraph(escape(str(x)), small_r) if j == 4
+                         else x for j, x in enumerate(row)])
+        r = len(data)
+        data.append([Paragraph(escape(_boroda_total(b)), bold_r)] + [""] * (last - 1) + [Paragraph(fmt_money(b["total"]).replace(" ", "\u00a0"), bold_r)])
+        style += [("SPAN", (0, r), (last - 1, r)), ("NOSPLIT", (0, r - 1), (-1, r))]
+    tb = Table(data, colWidths=[w * mm for w in BORODA_WIDTHS], repeatRows=1)
+    tb.setStyle(TableStyle(style))
+
+    end = [Spacer(1, 4 * mm), Paragraph(f"ВСЬОГО: {fmt_money(d['total'])} грн", big_r)]
+    if d.get("vat"):
+        end.append(Paragraph(f"у т.ч. ПДВ: {fmt_money(d['vat'])} грн", small_r))
+    end += [Spacer(1, 3 * mm), Paragraph(_boroda_words(d), base)]
+
+    def page_no(canvas, doc):
+        canvas.setFont("DejaVu", 7)
+        canvas.drawRightString(A4[0] - 15 * mm, 8 * mm, f"{d['title']}, {d['subtitle']} — стор. {doc.page}")
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=15 * mm, rightMargin=15 * mm, topMargin=15 * mm,
+                            bottomMargin=15 * mm, title=f"{d['title']} — {d['subtitle']}")
+    doc.build([Paragraph(d["title"], title), Paragraph(d["subtitle"], center), Spacer(1, 2 * mm),
+               Paragraph(d["date"], small_r), Spacer(1, 3 * mm), tb, KeepTogether(end)],
+              onFirstPage=page_no, onLaterPages=page_no)
+    return buf.getvalue()
+
+
+def boroda_docx(d):
+    from docx import Document
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Mm, Pt
+
+    doc = Document()
+    sec = doc.sections[0]
+    sec.page_width, sec.page_height = Mm(210), Mm(297)
+    sec.left_margin = sec.right_margin = sec.top_margin = sec.bottom_margin = Mm(15)
+    st = doc.styles["Normal"]
+    st.font.name = "Times New Roman"
+    st.font.size = Pt(11)
+    st.element.rPr.rFonts.set(qn("w:eastAsia"), "Times New Roman")
+    st.paragraph_format.space_after = Pt(2)
+    right, center = WD_ALIGN_PARAGRAPH.RIGHT, WD_ALIGN_PARAGRAPH.CENTER
+
+    def para(text, bold=False, align=None, size=None, keep=False):
+        p = doc.add_paragraph()
+        r = p.add_run(text)
+        r.bold = bold
+        if size:
+            r.font.size = Pt(size)
+        p.alignment = align
+        p.paragraph_format.keep_with_next = keep
+
+    def put(cell, parts, align=None, fill=None, keep=False):
+        p = cell.paragraphs[0]
+        for text, bold in parts:
+            r = p.add_run(text)
+            r.bold = bold
+            r.font.size = Pt(9)
+        p.alignment = align
+        p.paragraph_format.keep_with_next = keep
+        if fill:
+            shd = OxmlElement("w:shd")
+            shd.set(qn("w:val"), "clear")
+            shd.set(qn("w:fill"), fill)
+            cell._tc.get_or_add_tcPr().append(shd)
+
+    para(d["title"], bold=True, align=center, size=14)
+    para(d["subtitle"], align=center)
+    para(d["date"], align=right)
+
+    last = len(DETAIL_HEAD) - 1
+    widths = [Mm(w) for w in BORODA_WIDTHS]
+    tbl = doc.add_table(rows=1, cols=last + 1)
+    tbl.style = "Table Grid"
+    tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
+    tbl.autofit = False
+    for gc, w in zip(tbl._tbl.tblGrid.findall(qn("w:gridCol")), widths):
+        gc.set(qn("w:w"), str(int(w.twips)))
+
+    def new_row():
+        cells = tbl.add_row().cells
+        for c, w in zip(cells, widths):
+            c.width = w
+        return cells
+
+    for c, h, w in zip(tbl.rows[0].cells, DETAIL_HEAD, widths):
+        c.width = w
+        put(c, [(h, True)], fill="EEEEEE")
+    rep = OxmlElement("w:tblHeader")                       # шапка повторюється на кожній сторінці
+    rep.set(qn("w:val"), "true")
+    tbl.rows[0]._tr.get_or_add_trPr().append(rep)
+    for i, b in enumerate(d["blocks"], 1):
+        name, rest = _boroda_head(i, b)
+        c = new_row()
+        put(c[0].merge(c[last]), [(name, True), (rest, False)], fill="E3F0EC", keep=True)
+        for k, row in enumerate(b["rows"], 1):
+            for j, (cell, v) in enumerate(zip(new_row(), row)):
+                put(cell, [(str(v), False)], align=right if j >= 4 else None, keep=k == len(b["rows"]))
+        c = new_row()
+        put(c[last], [(fmt_money(b["total"]), True)], align=right)
+        put(c[0].merge(c[last - 1]), [(_boroda_total(b), True)], align=right)
+
+    para("", keep=True)
+    para(f"ВСЬОГО: {fmt_money(d['total'])} грн", bold=True, align=right, size=13, keep=True)
+    if d.get("vat"):
+        para(f"у т.ч. ПДВ: {fmt_money(d['vat'])} грн", align=right, size=9, keep=True)
+    para(_boroda_words(d))
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue()

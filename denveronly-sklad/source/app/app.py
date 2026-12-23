@@ -23,6 +23,7 @@ import tenant_files
 import diag
 import lines
 import sheet
+import boroda
 import yasno
 import bas
 import guard
@@ -63,6 +64,7 @@ isp.init_app(app)
 notes.init_app(app)
 banks.init_app(app)
 sheet.init_app(app)
+boroda.init_app(app)
 
 
 @app.template_filter("dmy")
@@ -1472,19 +1474,7 @@ def acts():
     """Расчёт за месяц по каждой компании: что программа насчитала, перед формированием акта."""
     db = get_db()
     period = get_period(acts_default_period())
-    tenants = db.execute("SELECT t.*, c.name AS company_name FROM tenants t LEFT JOIN companies c "
-                         "ON c.id=t.company_id ORDER BY t.name").fetchall()
-    uperiod = calc.util_period_for(period)
-    # колишні орендарі (неактивні або без складу зараз) — лише якщо мали склад у цьому місяці чи місяці споживання
-    had = set()
-    for w in db.execute("SELECT id FROM warehouses").fetchall():
-        tens = calc.tenancies(w["id"], db)
-        for p in {period, uperiod}:
-            t_ = calc.tenancy_for(tens, p)
-            if t_ and t_["tid"]:
-                had.add(t_["tid"])
-        had.update(x["tid"] for x in tens if x["tid"] and calc.ended_in(x, period))
-    tenants = [t for t in tenants if t["active"] or t["id"] in had]
+    tenants = calc.month_tenants(period, db)
     groups = {}
     for c in companies():
         groups[c["id"]] = {"c": c, "rows": [], "tot": {"net": 0, "vat": 0, "total": 0}, "by_pt": {}}
