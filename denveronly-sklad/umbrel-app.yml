@@ -4,7 +4,7 @@ name: Склады
 tagline: Аренда складов, показания счётчиков и ежемесячные акты
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/icon.png
 category: finance
-version: "1.85.0"
+version: "1.85.1"
 port: 60085
 description: >-
   Учёт складской базы: план территории со складами, арендаторы и договоры,
@@ -31,9 +31,7 @@ gallery:
   - https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/2.jpg
   - https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/3.jpg
 releaseNotes: >-
-  Загальна економіка: рахунок YASNO потрапляє у свій місяць за номером рахунку, його можна вибрати й вручну.
-  Плановий рахунок рахується, поки немає фактичного. У кожній секції видно орендарів із сумами.
-  У вкладці YASNO фактичні рахунки мають мітку.
+  Виправлено помилку: картка орендаря й картка складу знову відкриваються, якщо для складу ще не вказано ціну.
 dependencies: []
 path: ""
 defaultUsername: ""
