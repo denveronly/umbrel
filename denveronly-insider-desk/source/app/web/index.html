@@ -1167,6 +1167,34 @@ function modeButtons(o) {
   out.push(msg);
   return out;
 }
+// A real order Polymarket has not confirmed. The app asks Polymarket about it by itself; typing the result in is the way out
+// when Polymarket has no clear answer. In dry run it blocks nothing, so it is not red there.
+function reviewBox(d, token, q) {
+  const live = d.mode === "live", msg = h("span", { class: "down", style: "font-size:13px" });
+  const check = h("button", { type: "button", title: "Asks Polymarket what became of this order. Places and cancels nothing." }, "Check Polymarket");
+  check.addEventListener("click", async () => {
+    check.disabled = true; check.textContent = "Asking Polymarket…";
+    try { await api("/api/copy/review/check?bot=" + d.bot, { method: "POST" }); await loadCopy(); }
+    catch (e) { msg.textContent = e.message; check.disabled = false; check.textContent = "Check Polymarket"; }
+  });
+  const byHand = h("button", { type: "button", class: "ghost", title: "Only after you have seen the result on polymarket.com. This changes CopyBot's ledger, not Polymarket." }, "Enter the result by hand");
+  byHand.addEventListener("click", async () => {
+    const v = prompt("First look the order up on polymarket.com. If it is still processing, press Cancel. Type 0 if nothing was bought or sold, or the shares and the total in dollars with a space between, for example 10 4.82");
+    if (!v || !v.trim()) return;
+    const n = v.trim().replaceAll(",", ".").split(/\s+/).map(Number), filled = n.length === 2;
+    if (!(filled && n.every((x) => Number.isFinite(x) && x > 0)) && !(n.length === 1 && n[0] === 0)) { msg.textContent = "Type 0, or two numbers above 0."; return; }
+    if (!confirm("Write this to CopyBot's real-money ledger? " + (filled ? `${n[0]} shares, $${n[1]}` : "Nothing was bought or sold"))) return;
+    try { await api("/api/copy/reconcile?bot=" + d.bot, { method: "POST", body: { token, ref: q.ref, filled, shares: n[0], usd: n[1] || 0 } }); await loadCopy(); }
+    catch (e) { msg.textContent = e.message; }
+  });
+  const id = q.order_id ? q.order_id.slice(0, 6) + "…" + q.order_id.slice(-4) : "no number";
+  return h("div", { class: live ? "down" : "muted", style: "flex-basis:100%;overflow-wrap:anywhere;font-size:13px;display:flex;flex-wrap:wrap;gap:8px;align-items:center" },
+    h("span", { style: "flex-basis:100%", title: q.order_id || "" },
+      (live ? "Real-money buys are paused: a real order is not confirmed yet. " : "A real order from before this dry run is not confirmed yet. The dry run is not affected, but real-money buys stay paused until it is cleared up. ")
+      + `${q.side} · ${q.title || token} · ${whenLocal(q.ts)} · order ${id}.`
+      + (q.note ? ` Last check${q.checked ? " " + whenLocal(q.checked) : ""}: ${q.note}.` : "")),
+    q.order_id ? check : "", byHand, msg);
+}
 function renderCopy(d) {
   const me = d.label || "CopyBot", more = (d.bots || []).length > 1;
   const sizing = d.sizing === "fixed" ? `${money(d.fixed_usd)} per buy` : `${d.pct}% of all the whale has in an outcome, rounded up to whole dollars` + (d.ingame_bonus ? ", up to $3 more when it keeps buying in-game" : "");
@@ -1182,17 +1210,7 @@ function renderCopy(d) {
         try { await api("/api/settings", { method: "PUT", body: { copy_bots: d.bots.length + 1 } }); setBots((await api("/api/copy/bots")).bots); selectBot(d.bots.length + 1); }
         catch (err) { e.currentTarget.textContent = "Could not add: " + err.message; }
       } }, "＋ Add a CopyBot") : "",
-    ...Object.entries(d.review||{}).map(([token,q])=>h("div",{class:"down",style:"flex-basis:100%;overflow-wrap:anywhere"},
-      "LIVE · Покупки приостановлены. Сверьте "+q.side+" · "+(q.title||token)+" · "+whenLocal(q.ts)+" · "+(q.order_id||"без номера")+" · "+q.reason+" ",
-      h("button",{type:"button",onclick:async()=>{
-        const v=prompt("Сначала проверьте итог на бирже. Если заявка ещё обрабатывается — Отмена. Введите 0 при подтверждённом отсутствии исполнения или фактические акции и сумму USD через пробел. Пример 10 4.82");
-        if(!v||!v.trim())return;
-        const values=v.trim().replaceAll(",",".").split(/\s+/).map(Number);
-        const filled=values.length===2;
-        if(!(filled&&values.every(x=>Number.isFinite(x)&&x>0))&&!(values.length===1&&values[0]===0))return alert("Проверьте числовые значения");
-        if(!confirm("Изменить журнал LIVE и снять ограничение после сверки? "+(filled?values[0]+" акций, $"+values[1]:"Нет исполнения")))return;
-        try{await api("/api/copy/reconcile?bot="+d.bot,{method:"POST",body:{token,ref:q.ref,filled,shares:values[0],usd:values[1]||0}});await loadCopy()}catch(err){alert(err.message)}
-      }},"Сверить"))),
+    ...Object.entries(d.review || {}).map(([token, q]) => reviewBox(d, token, q)),
     h("a", { href: "/api/copy/audit.json?bot=" + (d.bot || 1), title: "Current bot and mode. Includes amounts, market names and balance history. Wallet addresses are replaced." }, "Export audit JSON"),
     h("button", { type: "button", onclick: testCopy, title: "Asks Polymarket whether this Umbrel may trade, signs in with your key and reads your cash" }, "Test connection"),
     h("button", { type: "button", onclick: () => openSettings(botLabel()) }, me + " settings"),

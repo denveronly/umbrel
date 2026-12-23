@@ -489,6 +489,14 @@ async def reconcile_copy(body: dict = Body(...), bot: int = 1):
         return {"ok": True}
 
 
+@app.post("/api/copy/review/check")
+async def check_copy_reviews(bot: int = 1) -> dict[str, Any]:
+    """Ask Polymarket what became of this CopyBot's unconfirmed orders. Reads only, never places an order."""
+    with _copybot(bot):
+        settled = await copytrade.check_reviews(force=True)
+        return {"settled": settled, "open": len(copytrade.reviews())}
+
+
 @app.post("/api/copy/stop")
 async def copy_stop(bot: int = 1) -> dict[str, Any]:
     """Kill switch (of one CopyBot)."""

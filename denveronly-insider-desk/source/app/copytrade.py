@@ -974,6 +974,8 @@ async def upkeep(force: bool = False) -> str | None:
         raise
     except Exception as e:
         _log(f"whale positions not followed: {type(e).__name__}: {e}"[:300], "warn")
+    if reviews():
+        await check_reviews()   # before settle(): an order found filled may be in a market that has ended
     settled = settle()
     for row in settled:
         _log(f"{row['title'][:60]}: {row['reason']}")
@@ -1834,9 +1836,115 @@ def hold_review(tok, side, result, requested):
     )
     db.kv_set(K("copy_review"), pending)
     _log(f"{side} {tok}: unconfirmed; new entries paused. Check account.", "error")
+    if result.get("order_id"):
+        _later(_check_soon())
 
 
-def reconcile(tok, ref, filled, shares=0.0, usd=0.0):
+REVIEW_SOON = (8, 20, 45)    # seconds between the first questions about an order Polymarket had not settled yet
+REVIEW_LATE = 3600           # an order older than this is asked about only every REVIEW_SLOW seconds
+REVIEW_SLOW = 600
+ORDER_ID = re.compile(r"0x[0-9a-fA-F]{64}")
+
+
+async def _check_soon() -> None:
+    """Sports markets hold an order for some seconds and answer "delayed" at first: ask again shortly after."""
+    for wait in REVIEW_SOON:
+        await asyncio.sleep(wait)
+        if not reviews():
+            return
+        await check_reviews(force=True)
+
+
+async def _order_outcome(client: Any, job: dict[str, Any], tok: str) -> tuple[bool | None, float, float, str]:
+    """What became of one order, read from Polymarket: (filled, shares, usd, note). filled None = not certain yet.
+
+    Only certainty changes the ledger: a fill needs trades of this very order, all of them settled and adding up
+    to what the order says was matched. "Not filled" needs the order itself to say it ended with nothing matched.
+    An order Polymarket does not know proves nothing (the account's key may have changed since)."""
+    from polymarket import errors as sdk
+
+    oid = str(job["order_id"]).lower()
+    order = None
+    try:
+        order = await client.get_order(order_id=job["order_id"])
+    except sdk.RequestRejectedError as exc:
+        if getattr(exc, "status", None) != 404:
+            raise
+    fills: dict[str, tuple[str, float, float]] = {}
+    pages = client.list_account_trades(token_id=tok, after=str(int(job["ts"]) - 120))
+    async for page in pages:
+        for t in page.items:
+            if str(t.taker_order_id).lower() != oid:
+                continue
+            # each maker's own price; a maker on the other outcome paid 1 - price of ours
+            made = [(float(m.matched_amount), float(m.price) if str(m.asset_id) == tok else 1 - float(m.price)) for m in t.maker_orders]
+            size = float(t.size)
+            exact = made and abs(sum(q for q, _ in made) - size) < 0.01
+            fills[t.id] = (str(t.status).upper(), size, sum(q * p for q, p in made) if exact else size * float(t.price))
+    good = [f for f in fills.values() if f[0] == "CONFIRMED"]
+    if any(f[0] not in ("CONFIRMED", "FAILED") for f in fills.values()):
+        return None, 0.0, 0.0, "matched, the payment is still settling"
+    state = str(order.status).upper() if order is not None else ""
+    matched = float(order.size_matched) if order is not None else None
+    ended = "CANCEL" in state or "INVALID" in state or "MATCHED" in state   # MATCHED also covers UNMATCHED
+    old = db.now() - int(job["ts"]) > REVIEW_SLOW
+    if fills:
+        total = sum(f[1] for f in fills.values())
+        if (ended and abs(total - matched) < 0.02) or (order is None and old):
+            shares, usd = sum(f[1] for f in good), sum(f[2] for f in good)
+            return (True, round(shares, 4), round(usd, 4), "filled") if good else (False, 0.0, 0.0, "the trade failed to settle")
+        return None, 0.0, 0.0, "trades found, but not all of them yet"
+    if order is None:
+        return None, 0.0, 0.0, "Polymarket does not know this order and lists no trade of it"
+    if matched:
+        return None, 0.0, 0.0, "matched, waiting for its trades"
+    if "CANCEL" in state or "INVALID" in state or ("UNMATCHED" in state and old):
+        return False, 0.0, 0.0, "ended with nothing bought or sold"
+    return None, 0.0, 0.0, f"Polymarket still says: {state.lower() or 'no status'}"
+
+
+def _review_note(tok: str, ref: str, note: str) -> None:
+    pending = reviews()
+    if pending.get(tok, {}).get("ref") == ref:
+        pending[tok].update(checked=db.now(), note=note[:200])
+        db.kv_set(K("copy_review"), pending)
+
+
+async def check_reviews(force: bool = False) -> int:
+    """Ask Polymarket about this CopyBot's unconfirmed orders and settle the ones it is certain about.
+    Reads only: no order is placed or cancelled. Works in dry run too. Returns how many were settled."""
+    done = 0
+    for tok, job in list(reviews().items()):
+        wait = REVIEW_SLOW if db.now() - int(job["ts"]) > REVIEW_LATE else 0
+        if not force and db.now() - int(job.get("checked") or 0) < wait:
+            continue
+        if not ORDER_ID.fullmatch(str(job.get("order_id") or "")):
+            _review_note(tok, job["ref"], "the answer was lost before Polymarket gave the order a number: check it by hand")
+            continue
+        try:
+            filled, shares, usd, note = await asyncio.wait_for(_order_outcome(await live_client(), job, tok), 30)
+        except Exception as e:
+            _review_note(tok, job["ref"], f"could not ask Polymarket: {type(e).__name__}")
+            continue
+        if filled is None:
+            _review_note(tok, job["ref"], note)
+            continue
+        try:
+            async with _busy():
+                reconcile(tok, job["ref"], filled, shares, usd, by="Checked with Polymarket")
+        except ValueError as e:   # settled by hand meanwhile, or the numbers do not fit the order
+            _review_note(tok, job["ref"], f"{note}, but not written to the ledger: {e}")
+            continue
+        done += 1
+        what = f"{shares:g} shares for ${usd:.2f}" if filled else note
+        _log(f"{job['side']} {str(job.get('title') or tok)[:60]}: unconfirmed order settled ({what})")
+        if cfg("copy_telegram") and brief.configured():
+            _later(brief.send_html(f"🔎 <b>{label()}: real {job['side']} order cleared up</b>\n<b>{html.escape(str(job.get('title') or 'market'))}</b>\n"
+                                   f"{'It went through: ' if filled else 'It did not go through: '}{html.escape(what)}"))
+    return done
+
+
+def reconcile(tok, ref, filled, shares=0.0, usd=0.0, by="Manually verified"):
     """Только после сверки пользователем. Изменяем журнал, не создаём заявку."""
     pending = reviews()
     job = pending.get(tok)
@@ -1864,7 +1972,7 @@ def reconcile(tok, ref, filled, shares=0.0, usd=0.0):
                 shares,
                 usd,
                 usd / shares if filled else None,
-                "Manually verified: " + ("filled" if filled else "not executed") + " · " + job["reason"],
+                by + ": " + ("filled" if filled else "not executed") + " · " + job["reason"],
                 job["row_id"],
                 mode_id,
                 tok,
