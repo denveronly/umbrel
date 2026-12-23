@@ -96,6 +96,11 @@ tr.selrow td { background: var(--accent-soft); }
     <div class="line sub muted"><span>{{ _("Коммунальные") }}</span><span>{{ money(c.util) }}</span></div>{% endif %}
     {% if c.vat %}<div class="line sub muted"><span>{{ _("в т.ч. ПДВ") }}</span><span>{{ money(c.vat) }}</span></div>{% endif %}
     {% if c.sites|length > 1 %}<div class="line sub muted"><span>{% for k, v in c.sites.items() %}{{ ' · ' if not loop.first }}{{ site_names[k] }} {{ money(v) }}{% endfor %}</span></div>{% endif %}
+    {% if c.tenants %}
+    <details class="exp" {{ 'open' if s.none }}><summary class="muted"><span>{{ _("Арендаторы") }} ({{ c.tenants|length }})</span><span class="spacer"></span><span>▾</span></summary>
+      {% for x in c.tenants %}<div class="line sub"><span><a href="{{ url_for('tenant_edit', tid=x.id) if x.site == cur_site else url_for('switch_site', sid=x.site, next='/tenants') }}">{{ x.name }}</a> <span class="muted">· {{ site_names[x.site] }}{% if s.none and x.final %} · {{ _("утверждённый акт") }} №{{ x.number }}{% endif %}</span></span><span>{{ money(x.amount) }}</span></div>{% endfor %}
+      {% if s.none %}<p class="muted" style="margin:4px 0 4px 12px">{{ _("Выберите в карточке арендатора «Компания-получатель денег» — сумма перейдёт в её секцию. В утверждённых актах компания уже зафиксирована.") }}</p>{% endif %}
+    </details>{% endif %}
 
     <div class="line main"><span>{{ _("Затраты") }}</span><span>{{ '−' if c.expense }}{{ money(c.expense) }}</span></div>
     {% for b in c.bills %}

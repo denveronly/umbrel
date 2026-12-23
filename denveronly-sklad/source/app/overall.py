@@ -125,7 +125,7 @@ def collect(periods, cur, with_util=True):
     def cell(grp, p):
         return cells.setdefault((id(grp), p), {"income": 0.0, "rent": 0.0, "util": 0.0, "vat": 0.0, "expense": 0.0,
                                                "rent_vat": 0.0, "yasno": 0.0, "tax": 0.0, "rule": None,
-                                               "sites": {}, "expenses": [], "bills": []})
+                                               "sites": {}, "expenses": [], "bills": [], "tenants": []})
     for site in rent_sites():
         with using_site(site):
             for p in periods:
@@ -141,6 +141,9 @@ def collect(periods, cur, with_util=True):
                     c["vat"] += it["vat"] if with_util else it["rent_vat"]
                     c["rent_vat"] += it["rent_vat"]
                     c["sites"][site] = c["sites"].get(site, 0) + amount
+                    if amount:
+                        c["tenants"].append({"site": site, "id": it["tenant_id"], "name": it["name"], "amount": amount,
+                                             "act_id": it["act_id"], "number": it["number"], "final": it["src"] == "final"})
     with using_site(MAIN_SITE):
         rows = get_db().execute("SELECT * FROM company_expenses WHERE period BETWEEN ? AND ? ORDER BY id",
                                 (periods[0], periods[-1])).fetchall()
@@ -182,6 +185,7 @@ def collect(periods, cur, with_util=True):
         if not (grp["active"] or any(m["income"] or m["expense"] for m in months)):
             continue
         for m in months:
+            m["tenants"].sort(key=lambda x: -x["amount"])
             for k in ("income", "rent", "util", "vat", "expense", "yasno"):
                 m[k] = calc.r2(m[k])
             m["profit"] = calc.r2(m["income"] - m["expense"])

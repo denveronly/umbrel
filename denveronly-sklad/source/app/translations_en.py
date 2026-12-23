@@ -1805,4 +1805,5 @@ EN = {
     'Укажите ставку налога от 0 до 100 %': 'Enter a tax rate from 0 to 100%',
     'Налог компании изменён': 'Company tax changed',
     'Компания для счетов YASNO изменена': 'Company for YASNO bills changed',
+    'Выберите в карточке арендатора «Компания-получатель денег» — сумма перейдёт в её секцию. В утверждённых актах компания уже зафиксирована.': 'Choose the recipient company in the tenant card and the amount moves to its section. Approved acts keep the company they were issued with.',
 }
