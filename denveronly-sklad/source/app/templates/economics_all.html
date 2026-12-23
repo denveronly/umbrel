@@ -112,7 +112,7 @@ tr.selrow td { background: var(--accent-soft); }
           {% for x in sections if x.refs %}<option value="{{ x.refs[0] }}" {{ 'selected' if x is sameas s }}>{{ x.name }}</option>{% endfor %}</select>
         </div>
         <div class="full"><select name="bill" aria-label="{{ _("Счёт за этот месяц") }}">
-          <option value="auto">{{ _("Счёт за этот месяц") }}: {{ _("автоматически") }}{% if b.pick is none and b.numbers %} (№{{ b.numbers|join(', №') }}){% endif %}</option>
+          <option value="auto">{{ _("автоматически")|capitalize }}{% if b.pick is none and b.numbers %} (№{{ b.numbers|join(', №') }}){% endif %}</option>
           {% for x in b.all %}<option value="{{ x.number }}" {{ 'selected' if b.pick == x.number }}>№{{ x.number }}{% if x.planned %} ({{ _("плановый") }}){% endif %}{% if x.received %} · {{ _("от") }} {{ x.received|dmy }}{% endif %} · {{ money(x.amount or 0) }}{% if x.month and x.month != sel.period %} · {{ _("сейчас") }}: {{ period_label(x.month) }}{% elif not x.month %} · {{ _("не учтён") }}{% endif %}</option>{% endfor %}
           <option value="none" {{ 'selected' if b.pick == '' }}>{{ _("Без счёта в этом месяце") }}</option></select>
           <button class="sm">{{ _("Сохранить") }}</button></div>
