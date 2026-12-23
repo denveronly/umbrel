@@ -75,7 +75,8 @@
         <div class="tablewrap"><table>
           <thead><tr><th>{{ _("Позиция") }}</th><th>{{ _("Показания") }}</th><th class="n">{{ _("К-сть") }}</th><th class="n">{{ _("Ціна") }}{% if b.vat_rate %} {{ _("з ПДВ") }}{% endif %}</th><th class="n">{{ _("Сума") }}{% if b.vat_rate %} {{ _("з ПДВ") }}{% endif %}</th></tr></thead>
           <tbody>{% for r in b.rows %}<tr><td>{{ r[1] }}{% if r[2] != '—' %}<br><span class="muted">{{ r[2] }}</span>{% endif %}</td><td>{{ r[3] }}</td>
-            <td class="n">{{ r[5] }} {{ r[4] if r[5] }}</td><td class="n">{{ r[6] }}</td><td class="n">{{ r[7] }}</td></tr>{% endfor %}</tbody>
+            <td class="n">{{ r[5] }} {{ r[4] if r[5] }}</td><td class="n">{{ r[6] }}</td><td class="n">{{ r[7] }}</td></tr>{% endfor %}
+            {% if b.adj %}<tr><td colspan="4">{{ b.adj[0] }}</td><td class="n">{{ money(b.adj[1]) }}</td></tr>{% endif %}</tbody>
         </table></div>
       </details>
     </div>

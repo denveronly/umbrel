@@ -1839,4 +1839,12 @@ EN = {
     'фактический': 'actual',
     'Фактического счёта ещё нет — когда придёт, он сам заменит плановый': 'No actual bill yet; it will replace the scheduled one when it arrives',
     "цена не указана": "price not set",
+    'Скидка / индексация в детализации': 'Discount / indexation in the breakdown',
+    'скидка': 'discount',
+    'индексация': 'indexation',
+    'Процент': 'Percentage',
+    '— на коммунальные с': '— on utilities from',
+    'и на следующие месяцы': 'and the following months',
+    'Укажите процент больше нуля (скидка — не больше 100)': 'Enter a percentage above zero (a discount cannot exceed 100)',
+    'Скидка / индексация коммунальных': 'Utilities discount / indexation',
 }

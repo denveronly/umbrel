@@ -1492,6 +1492,7 @@ def acts():
         rent_g = calc.r2(sum(x[1] for l, x in zip(lines, gl) if l.get("group") == "rent"))
         g["rows"].append({"t": t, "act": act, "lines": lines, "totals": totals, "warnings": warnings,
                           "wa": ["+" + r["phone"] for r in whatsapp.recipients(t["id"], db)] if wa_ready else [],
+                          "adj": calc.util_adj(t["id"], calc.util_period_for(period), db),
                           "gl": gl, "rent_g": rent_g, "svc_g": calc.r2(sum(x[1] for x in gl) - rent_g),
                            "whs": calc.warehouses_of(t["id"], period, db),
                            "changed": bool(act and act["status"] == "draft" and abs(act["total"] - totals["total"]) > 0.005)})
@@ -1534,6 +1535,38 @@ def tenant_rent_merge(tid):
     return redirect(url_for("acts", period=period) if re.fullmatch(r"\d{4}-\d{2}", period) else url_for("acts"))
 
 
+@app.route("/tenants/<int:tid>/util_adj", methods=["POST"])
+def tenant_util_adj(tid):
+    """Знижка / індексація на комунальні орендаря: діє з місяця споживання цього акта й на наступні місяці."""
+    db = get_db()
+    period, kind = request.form.get("period") or "", request.form.get("kind") or ""
+    t = db.execute("SELECT name FROM tenants WHERE id=?", (tid,)).fetchone()
+    if not t:
+        abort(404)
+    if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", period) or kind not in ("", "-", "+"):
+        abort(400)
+    back = redirect(url_for("acts", period=period))
+    pct = 0
+    if kind:
+        try:
+            pct = round(float((request.form.get("pct") or "").replace("%", "").replace(",", ".").strip()), 3)
+        except ValueError:
+            pct = 0
+        if not 0 < pct <= (100 if kind == "-" else 1000):      # nan теж не пройде
+            flash(_("Укажите процент больше нуля (скидка — не больше 100)"))
+            return back
+        pct = -pct if kind == "-" else pct
+    frm = calc.util_period_for(period)
+    if pct != calc.util_adj(tid, frm, db):
+        db.execute("INSERT INTO tenant_util_adj(tenant_id, from_period, pct) VALUES (?,?,?) "
+                   "ON CONFLICT(tenant_id, from_period) DO UPDATE SET pct=excluded.pct", (tid, frm, pct))
+        db.commit()
+        what = f"{'скидка' if pct < 0 else 'индексация'} {abs(pct):g}%" if pct else "убрана"
+        log("Скидка / индексация коммунальных", f"{t['name']}: {what} с {calc.period_label(frm)}")
+    flash(_("Сохранено. Черновик акта пересчитается при следующем формировании."))
+    return back
+
+
 @app.route("/acts/make_company", methods=["POST"])
 def acts_make_company():
     """Сформировать акты всех контактов компании за месяц и скачать архивом."""
@@ -1570,7 +1603,7 @@ def load_act(aid):
 def act_view(aid):
     act = load_act(aid)
     lay = calc.act_layout(act["data"])
-    return render_template("act_view.html", act=act, lay=lay,
+    return render_template("act_view.html", act=act, lay=lay, adj_label=documents.adj_rows(lay)[1][0] if lay["adj"] else "",
                            words=calc.amount_in_words(act["data"]["totals"]["total"]),
                            util_words=calc.amount_in_words(lay["util_total"]))
 

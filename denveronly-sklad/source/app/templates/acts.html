@@ -144,15 +144,33 @@
         <span class="muted">{{ _("— сохраняется и для следующих месяцев") }}</span>
       </form>
       {% endif %}
+      {% if it.adj or it.lines|selectattr('group', 'in', ['util', 'service'])|list %}{% if not (it.act and it.act.status == 'final') %}
+      <form method="post" action="{{ url_for('tenant_util_adj', tid=it.t.id) }}" class="row mergebar" data-tid="{{ it.t.id }}"
+            onsubmit="try { sessionStorage.setItem('openAct', this.dataset.tid) } catch (e) {}">
+        <input type="hidden" name="period" value="{{ period }}">
+        <span class="muted">{{ _("Скидка / индексация в детализации") }}:</span>
+        <select name="kind" style="width:auto" aria-label="{{ _("Скидка / индексация в детализации") }}"
+                onchange="const p = this.form.querySelector('.adjpct'), i = p.querySelector('input'); p.hidden = i.disabled = !this.value; if (this.value) i.focus()">
+          <option value="">{{ _("нет") }}</option>
+          <option value="-" {{ 'selected' if it.adj < 0 }}>− {{ _("скидка") }}</option>
+          <option value="+" {{ 'selected' if it.adj > 0 }}>+ {{ _("индексация") }}</option>
+        </select>
+        <span class="adjpct" {{ 'hidden' if not it.adj }}><input name="pct" value="{{ it.adj|abs|plain if it.adj }}" inputmode="decimal" required
+          {{ 'disabled' if not it.adj }} placeholder="10" aria-label="{{ _("Процент") }}" style="width:70px;text-align:right"> %</span>
+        <button class="sm">{{ _("Сохранить") }}</button>
+        <span class="muted">{{ _("— на коммунальные с") }} {{ period_label(util_period) }} {{ _("и на следующие месяцы") }}</span>
+      </form>
+      {% endif %}{% endif %}
       <table>
         <thead><tr><th>{{ _("Позиция") }}</th><th class="n">{{ _("К-сть") }}</th><th class="n">{{ _("Ціна") }}{% if it.totals.vat_rate %} {{ _("з ПДВ") }}{% endif %}</th><th class="n">{{ _("Сума") }}{% if it.totals.vat_rate %} {{ _("з ПДВ") }}{% endif %}</th></tr></thead>
         <tbody>{% for l in it.lines %}
-          <tr><td>{{ l.name }}</td><td class="n">
+          {% if l.group == 'adj' %}<tr><td colspan="3"><b>{{ l.name }}</b></td><td class="n"><b>{{ money(it.gl[loop.index0][1]) }}</b></td></tr>
+          {% else %}<tr><td>{{ l.name }}</td><td class="n">
             {% if l.svc_id and l.pct is defined %}
               {% if l.unit != 'послуга' %}{{ num(l.qty) }} {{ l.unit }}<br>{% endif %}
               {% if not it.act or it.act.status != 'final' %}<span class="pctedit"><input value="{{ l.pct|plain }}" inputmode="decimal" data-tid="{{ it.t.id }}" data-sid="{{ l.svc_id }}" data-orig="{{ l.pct|plain }}" title="{{ _("Доля арендатора, % — действует с") }} {{ period_label(util_period) }}">%</span>
               {% else %}{{ num(l.pct) }}%{% endif %}
-            {% else %}{{ num(l.qty) }} {{ l.unit }}{% endif %}</td><td class="n">{{ money(it.gl[loop.index0][0]) }}</td><td class="n">{{ money(it.gl[loop.index0][1]) }}</td></tr>
+            {% else %}{{ num(l.qty) }} {{ l.unit }}{% endif %}</td><td class="n">{{ money(it.gl[loop.index0][0]) }}</td><td class="n">{{ money(it.gl[loop.index0][1]) }}</td></tr>{% endif %}
         {% else %}<tr><td colspan="4" class="muted">{{ _("Нечего начислять") }}.</td></tr>{% endfor %}</tbody>
         <tfoot>
           {% if it.lines %}
