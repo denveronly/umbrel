@@ -96,17 +96,27 @@ tr.selrow td { background: var(--accent-soft); }
     <div class="line sub muted"><span>{{ _("Коммунальные") }}</span><span>{{ money(c.util) }}</span></div>{% endif %}
     {% if c.vat %}<div class="line sub muted"><span>{{ _("в т.ч. ПДВ") }}</span><span>{{ money(c.vat) }}</span></div>{% endif %}
     {% if c.sites|length > 1 %}<div class="line sub muted"><span>{% for k, v in c.sites.items() %}{{ ' · ' if not loop.first }}{{ site_names[k] }} {{ money(v) }}{% endfor %}</span></div>{% endif %}
+    {% if c.tenants %}
+    <details class="exp" {{ 'open' if s.none }}><summary class="muted"><span>{{ _("Арендаторы") }} ({{ c.tenants|length }})</span><span class="spacer"></span><span>▾</span></summary>
+      {% for x in c.tenants %}<div class="line sub"><span><a href="{{ url_for('tenant_edit', tid=x.id) if x.site == cur_site else url_for('switch_site', sid=x.site, next='/tenants') }}">{{ x.name }}</a> <span class="muted">· {{ site_names[x.site] }}{% if s.none and x.final %} · {{ _("утверждённый акт") }} №{{ x.number }}{% endif %}</span></span><span>{{ money(x.amount) }}</span></div>{% endfor %}
+      {% if s.none %}<p class="muted" style="margin:4px 0 4px 12px">{{ _("Выберите в карточке арендатора «Компания-получатель денег» — сумма перейдёт в её секцию. В утверждённых актах компания уже зафиксирована.") }}</p>{% endif %}
+    </details>{% endif %}
 
     <div class="line main"><span>{{ _("Затраты") }}</span><span>{{ '−' if c.expense }}{{ money(c.expense) }}</span></div>
     {% for b in c.bills %}
-    <details class="exp"><summary title="{{ _("Изменить") }}"><span>⚡ YASNO · {{ site_names[b.site] }} <span class="muted">{% if not b.found %}· {{ _("счёта за этот месяц нет") }}{% elif b.kwh %}· {{ num(b.kwh) }} {{ _("кВт·год") }}{% endif %}</span> <span class="badge off">{{ _("авто") }}</span></span><span class="spacer"></span><span>{{ money(b.amount) if b.found else '—' }}</span><span class="muted">✎</span></summary>
+    <details class="exp"><summary title="{{ _("Изменить") }}"><span>⚡ YASNO · {{ site_names[b.site] }} <span class="muted">{% if not b.found %}· {{ _("счёта за этот месяц нет") }}{% elif b.kwh %}· {{ num(b.kwh) }} {{ _("кВт·год") }}{% endif %}</span> {% if b.planned %}<span class="badge warnb" title="{{ _("Фактического счёта ещё нет — когда придёт, он сам заменит плановый") }}">{{ _("плановый") }}</span> {% endif %}<span class="badge off">{{ _("авто") if b.pick is none else _("вручную") }}</span></span><span class="spacer"></span><span>{{ money(b.amount) if b.found else '—' }}</span><span class="muted">✎</span></summary>
       <form method="post" action="{{ url_for('economics_all.yasno_payer') }}" class="expform">
         <input type="hidden" name="site" value="{{ b.site }}"><input type="hidden" name="period" value="{{ sel.period }}"><input type="hidden" name="months" value="{{ months }}">
         <div class="full"><select name="ref" required aria-label="{{ _("Кто платит по этим счетам") }}">
           {% if s.none %}<option value="">{{ _("Кто платит по этим счетам") }}…</option>{% endif %}
           {% for x in sections if x.refs %}<option value="{{ x.refs[0] }}" {{ 'selected' if x is sameas s }}>{{ x.name }}</option>{% endfor %}</select>
+        </div>
+        <div class="full"><select name="bill" aria-label="{{ _("Счёт за этот месяц") }}">
+          <option value="auto">{{ _("автоматически")|capitalize }}{% if b.pick is none and b.numbers %} (№{{ b.numbers|join(', №') }}){% endif %}</option>
+          {% for x in b.all %}<option value="{{ x.number }}" {{ 'selected' if b.pick == x.number }}>№{{ x.number }} ({{ _("плановый") if x.planned else _("фактический") }}){% if x.received %} · {{ _("от") }} {{ x.received|dmy }}{% endif %} · {{ money(x.amount or 0) }}{% if x.month and x.month != sel.period %} · {{ _("сейчас") }}: {{ period_label(x.month) }}{% elif not x.month %} · {{ _("не учтён") }}{% endif %}</option>{% endfor %}
+          <option value="none" {{ 'selected' if b.pick == '' }}>{{ _("Без счёта в этом месяце") }}</option></select>
           <button class="sm">{{ _("Сохранить") }}</button></div>
-        <span class="full muted">{{ _("Счета кабинета YASNO этого объекта будут в затратах выбранной компании — за все месяцы.") }}</span>
+        <span class="full muted">{{ _("Компания — для счетов этого объекта за все месяцы. Счёт — только для выбранного месяца: в другом месяце он тогда не считается.") }}</span>
       </form></details>
     {% endfor %}
     {% if s.refs %}{% set r = c.rule %}{% set on = r and r.rate %}
