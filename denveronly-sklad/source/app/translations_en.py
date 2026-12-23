@@ -1807,7 +1807,7 @@ EN = {
     'Компания для счетов YASNO изменена': 'Company for YASNO bills changed',
     'Акты по арендаторам': 'Acts by tenant',
     'АКТ Борода': 'AKT Boroda',
-    'Отметьте арендаторов: их коммунальные за месяц войдут в один длинный акт, в конце — общая сумма. Галочки запоминаются до следующего раза.': 'Tick the tenants: their utilities for the month go into one long act with the grand total at the end. The ticks are remembered for next time.',
+    'Отметьте арендаторов: их коммунальные за месяц войдут в один длинный акт, в конце — общая сумма. Галочки сохраняются сразу и переходят на следующие месяцы.': 'Tick the tenants: their utilities for the month go into one long act with the grand total at the end. The ticks are saved right away and carry over to the following months.',
     'Коммунальные за месяц': 'Utilities for the month',
     'Отметить всех': 'Select all',
     'Снять все': 'Clear all',
@@ -1816,4 +1816,5 @@ EN = {
     'Без коммунальных за этот месяц': 'No utilities this month',
     'За этот месяц коммунальных ни у кого нет. Внесите показания и цены или выберите другой месяц.': 'Nobody has utilities for this month. Enter readings and prices or choose another month.',
     'АКТ Борода сформирован': 'AKT Boroda generated',
+    'Галочки не сохранились, обновите страницу': 'The ticks were not saved, refresh the page',
 }

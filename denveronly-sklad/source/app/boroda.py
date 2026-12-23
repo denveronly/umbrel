@@ -1,12 +1,13 @@
 """АКТ Борода: комунальні за місяць кількох орендарів одним довгим документом із загальною сумою в кінці.
 
-Орендарі відмічаються галочками; вибір запам'ятовується для об'єкта й підставляється наступного разу.
+Орендарі відмічаються галочками; вибір запам'ятовується для об'єкта одразу при натисканні
+й підставляється в усі наступні місяці.
 Рядки й суми — ті самі, що в деталізації акта кожного орендаря (затверджений акт — як зафіксований).
 """
 import io
 import json
 
-from flask import Blueprint, abort, flash, redirect, render_template, request, send_file, url_for
+from flask import Blueprint, abort, flash, jsonify, redirect, render_template, request, send_file, url_for
 
 import calc
 import documents
@@ -27,6 +28,14 @@ def _saved():
         return {int(x) for x in json.loads(settings().get(SETTING) or "[]")}
     except (ValueError, TypeError):
         return set()
+
+
+def _save(on, off):
+    """Додати / зняти галочки. Запис блокується до читання, щоб одночасні натискання не затирали одне одного."""
+    db = get_db()
+    db.execute("BEGIN IMMEDIATE")
+    set_setting(SETTING, json.dumps(sorted((_saved() - set(off)) | set(on))))
+    db.commit()
 
 
 def _act_period(uperiod):
@@ -71,6 +80,17 @@ def page():
                            picked=_saved(), prev_p=calc.prev_period(period), next_p=calc.next_period(period))
 
 
+@bp.route("/acts/boroda/pick", methods=["POST"])
+def pick():
+    """Галочки зберігаються одразу: {"on": [id…], "off": [id…]}."""
+    d = request.get_json(silent=True) or {}
+    on, off = d.get("on") or [], d.get("off") or []
+    if not all(isinstance(x, list) and all(type(i) is int for i in x) for x in (on, off)):
+        abort(400)
+    _save(on, off)
+    return jsonify(ok=True)
+
+
 @bp.route("/acts/boroda/make", methods=["POST"])
 def make():
     period = _uperiod()
@@ -84,9 +104,8 @@ def make():
         flash(_("Отметьте хотя бы одного арендатора"))
         return redirect(url_for("acts_boroda.page", period=period))
     # хто цього місяця без комунальних — у списку не був, його галочку не чіпаємо
-    keep = _saved() - {b["t"]["id"] for b in offered}
-    set_setting(SETTING, json.dumps(sorted(keep | {b["t"]["id"] for b in chosen})))
-    get_db().commit()
+    ids = {b["t"]["id"] for b in chosen}
+    _save(ids, {b["t"]["id"] for b in offered} - ids)
     total = calc.r2(sum(b["total"] for b in chosen))
     doc = {"title": "АКТ БОРОДА", "subtitle": f"комунальні послуги за {calc.period_label(period)}",
            "date": calc.act_date_text(_act_period(period)), "total": total, "vat": calc.r2(sum(b["vat"] for b in chosen)),

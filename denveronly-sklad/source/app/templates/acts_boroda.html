@@ -28,7 +28,7 @@
   <form method="get"><input type="month" name="period" value="{{ period }}" onchange="this.form.submit()" style="width:auto"></form>
   <a class="btn ghost sm" href="?period={{ next_p }}">→</a>
 </div>
-<p class="muted">{{ _("Отметьте арендаторов: их коммунальные за месяц войдут в один длинный акт, в конце — общая сумма. Галочки запоминаются до следующего раза.") }}</p>
+<p class="muted">{{ _("Отметьте арендаторов: их коммунальные за месяц войдут в один длинный акт, в конце — общая сумма. Галочки сохраняются сразу и переходят на следующие месяцы.") }}</p>
 
 {% if blocks %}
 <form method="post" action="{{ url_for('acts_boroda.make') }}" id="bform">
@@ -58,6 +58,7 @@
   </div>
   <div class="card bbar">
     <span>{{ _("Отмечено") }}: <b id="bcnt">0</b> / {{ blocks|length }}</span>
+    <span class="warn" id="bsave" hidden></span>
     <span class="spacer"></span>
     <span>{{ _("Итого") }}: <b class="tot" id="btot"></b> {{ _("грн") }}</span>
     <button class="ghost icob" name="fmt" value="pdf" title="PDF">{{ ico_pdf() }} PDF</button>
@@ -83,8 +84,18 @@ function recount() {
   document.getElementById('btot').textContent = (kop < 0 ? '-' : '') + i.replace(/\B(?=(\d{3})+$)/g, '\u00a0') + ',' + f;
   document.querySelectorAll('#bform button[name=fmt]').forEach(b => b.disabled = !n);
 }
-function pickAll(on) { boxes.forEach(b => b.checked = on); recount(); }
-boxes.forEach(b => b.addEventListener('change', recount));
+// галочки зберігаються одразу й діють на наступні місяці; запити йдуть по черзі
+let queue = Promise.resolve();
+function save(changed) {
+  if (!changed.length) return;
+  const body = JSON.stringify({on: changed.filter(b => b.checked).map(b => +b.value), off: changed.filter(b => !b.checked).map(b => +b.value)});
+  const warn = document.getElementById('bsave');
+  queue = queue.then(() => fetch({{ url_for('acts_boroda.pick')|tojson }}, {method: 'POST', keepalive: true, headers: {'Content-Type': 'application/json'}, body}))
+    .then(r => { if (!r.ok || r.redirected) throw new Error(r.status); warn.hidden = true; })
+    .catch(() => { warn.textContent = t('Галочки не сохранились, обновите страницу'); warn.hidden = false; });
+}
+function pickAll(on) { const ch = boxes.filter(b => b.checked !== on); ch.forEach(b => b.checked = on); recount(); save(ch); }
+boxes.forEach(b => b.addEventListener('change', () => { recount(); save([b]); }));
 window.addEventListener('pageshow', recount);
 recount();
 </script>
