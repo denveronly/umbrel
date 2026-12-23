@@ -4,7 +4,7 @@ name: Склады
 tagline: Аренда складов, показания счётчиков и ежемесячные акты
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/icon.png
 category: finance
-version: "1.77.0"
+version: "1.78.0"
 port: 60085
 description: >-
   Учёт складской базы: план территории со складами, арендаторы и договоры,
@@ -31,9 +31,9 @@ gallery:
   - https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/2.jpg
   - https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/3.jpg
 releaseNotes: >-
-  Економіка: кнопка «Загальна економіка» — База й Офіс разом. Окрема секція для кожної компанії: дохід, свої витрати
-  (зарплата, податки тощо) і заробіток, порівняння з минулим місяцем. Загальний заробіток, графік і таблиця за місяцями.
-  Витрати минулого місяця можна повторити однією кнопкою, а дохід рахувати з комунальними або лише оренду.
+  Загальна економіка: рахунок YASNO за місяць сам потрапляє у витрати цього місяця (компанію-платника можна змінити
+  в рядку YASNO). Для кожної компанії можна задати податок у %, і він рахується автоматично від доходу без ПДВ
+  або лише від оренди.
 dependencies: []
 path: ""
 defaultUsername: ""
