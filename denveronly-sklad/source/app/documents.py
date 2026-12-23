@@ -561,7 +561,8 @@ def _boroda_total(b):
 
 
 def _boroda_words(d):
-    s = f"Загальна сума: {amount_in_words(d['total'])}"
+    words = amount_in_words(abs(d["total"]))
+    s = "Загальна сума: " + ("мінус " + words[:1].lower() + words[1:] if d["total"] < 0 else words)
     return s + (f", у т.ч. ПДВ {fmt_money(d['vat'])} грн." if d.get("vat") else ".")
 
 
