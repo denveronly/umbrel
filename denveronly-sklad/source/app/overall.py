@@ -129,16 +129,19 @@ def _yasno_bills(picks):
     """Рахунки YASNO поточного об'єкта: [{…, month — у якому місяці враховано (None — ні в якому)}].
 
     picks — {місяць: номер}, вибрані вручну: у такому місяці рахується лише вибраний рахунок, а сам він — більше ніде.
-    Планові (авансові) самі не підставляються, але вибрати їх можна.
+    Плановий (авансовий) рахунок рахується, поки за його місяць немає фактичного; далі — лише фактичний.
     """
     chosen = {n: p for p, n in picks.items() if n}
     out = []
     for r in get_db().execute("SELECT number, planned, period, received, kwh, amount FROM yasno_bills "
                               "ORDER BY COALESCE(received, period, '') DESC, number DESC").fetchall():
         b = dict(r)
-        b["auto"] = None if b["planned"] else _bill_period(b)
-        b["month"] = chosen.get(b["number"]) or (b["auto"] if b["auto"] not in picks else None)
+        b["auto"] = _bill_period(b)
         out.append(b)
+    actual = {b["auto"] for b in out if not b["planned"]}
+    for b in out:
+        auto = None if b["auto"] in picks or (b["planned"] and b["auto"] in actual) else b["auto"]
+        b["month"] = chosen.get(b["number"]) or auto
     return out
 
 
@@ -195,7 +198,7 @@ def collect(periods, cur, with_util=True):
                 now = [b for b in bills if b["month"] == p]
                 amount = sum(b["amount"] or 0 for b in now)
                 c = cell(payer, p)
-                c["bills"].append({"site": site, "amount": amount, "kwh": sum(b["kwh"] or 0 for b in now), "found": bool(now),
+                c["bills"].append({"site": site, "amount": amount, "kwh": sum(b["kwh"] or 0 for b in now), "found": bool(now), "planned": any(b["planned"] for b in now),
                                    "all": bills, "pick": picks.get(site, {}).get(p), "numbers": [b["number"] for b in now]})
                 c["yasno"] += amount
                 c["expense"] += amount

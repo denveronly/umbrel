@@ -1836,4 +1836,6 @@ EN = {
     'Без счёта в этом месяце': 'No bill this month',
     'Компания — для счетов этого объекта за все месяцы. Счёт — только для выбранного месяца: в другом месяце он тогда не считается.': "The company applies to this site's bills for all months. The bill applies to the selected month only and is then not counted in any other month.",
     'Счёт YASNO за месяц выбран': 'YASNO bill for the month chosen',
+    'фактический': 'actual',
+    'Фактического счёта ещё нет — когда придёт, он сам заменит плановый': 'No actual bill yet; it will replace the scheduled one when it arrives',
 }

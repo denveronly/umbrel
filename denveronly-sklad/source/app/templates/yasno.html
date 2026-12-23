@@ -57,7 +57,7 @@
     <thead><tr><th>{{ _("Номер") }}</th><th>{{ _("Месяц") }}</th><th>{{ _("Получен") }}</th><th>{{ _("Оплатить до") }}</th>
       <th class="n">{{ _("кВт·г") }}</th><th class="n">{{ _("Начислено, грн") }}</th><th class="n">{{ _("грн/кВт·г") }}</th><th class="n">{{ _("Оплачено") }}</th><th class="n">{{ _("К оплате") }}</th><th></th></tr></thead>
     <tbody>{% for b in bills %}
-      <tr><td><b>{{ b.number }}</b>{% if b.planned %} <span class="badge off">{{ _("плановый") }}</span>{% endif %}</td>
+      <tr><td><b>{{ b.number }}</b>{% if b.planned %} <span class="badge off">{{ _("плановый") }}</span>{% else %} <span class="badge">{{ _("фактический") }}</span>{% endif %}</td>
         <td>{{ period_label(b.period) if b.period else '—' }}</td><td>{{ b.received|dmy if b.received else '—' }}</td>
         <td class="{{ 'warnt' if (b.to_pay or 0) > 0 and b.due and b.due < today_iso }}">{{ b.due|dmy if b.due else '—' }}</td>
         <td class="n">{{ b.kwh|kwh if b.kwh is not none else '—' }}</td><td class="n">{{ money(b.amount) if b.amount is not none else '—' }}</td>
