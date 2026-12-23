@@ -783,6 +783,8 @@ def fmt_num(x, digits=None):
 
 
 def fmt_money(x):
+    if x is None:           # суми ще немає (наприклад, склад без ціни) — прочерк, а не помилка сторінки
+        return "—"
     return f"{float(x):,.2f}".replace(",", " ").replace(".", ",")
 
 

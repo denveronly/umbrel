@@ -1838,4 +1838,5 @@ EN = {
     'Счёт YASNO за месяц выбран': 'YASNO bill for the month chosen',
     'фактический': 'actual',
     'Фактического счёта ещё нет — когда придёт, он сам заменит плановый': 'No actual bill yet; it will replace the scheduled one when it arrives',
+    "цена не указана": "price not set",
 }
