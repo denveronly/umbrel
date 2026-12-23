@@ -110,6 +110,43 @@ def _yasno_payer(groups, site, conf):
     return next((x for x in groups.items if word and any(word in k for k in x["keys"])), None) or groups.find(site, None)
 
 
+def _bill_period(b, shift):
+    """Місяць витрат рахунку YASNO.
+
+    «52792018/10/1» — рахунок за 10-й місяць. Дата формування («Жовтень 2026») для цього не годиться: рахунок формують
+    то в середині місяця, то на початку наступного, тож в одному місяці їх буває два, а в іншому — жодного.
+    shift — комунальні в актах за попередній місяць: тоді й рахунок за жовтень іде у витрати листопада, поруч із доходом
+    за ту саму електрику. Номер іншого вигляду — місяць формування, як у вкладці YASNO.
+    """
+    formed = b["period"] or (b["received"] or "")[:7]
+    m = re.match(r"\d{5,}/(0?[1-9]|1[0-2])/", b["number"] or "")
+    if not m or not formed:
+        return formed or None
+    y, fm = map(int, formed.split("-"))
+    diff = (fm - int(m.group(1)) + 5) % 12 - 5       # рік — найближчий до дати формування (грудневий приходить у січні)
+    n = y * 12 + fm - 1 - diff
+    p = f"{n // 12}-{n % 12 + 1:02d}"
+    return calc.next_period(p) if shift else p
+
+
+def _yasno_bills(picks):
+    """Рахунки YASNO поточного об'єкта: [{…, month — у якому місяці враховано (None — ні в якому)}].
+
+    picks — {місяць: номер}, вибрані вручну: у такому місяці рахується лише вибраний рахунок, а сам він — більше ніде.
+    Планові (авансові) самі не підставляються, але вибрати їх можна.
+    """
+    shift = settings().get("util_shift", "1") == "1"
+    chosen = {n: p for p, n in picks.items() if n}
+    out = []
+    for r in get_db().execute("SELECT number, planned, period, received, kwh, amount FROM yasno_bills "
+                              "ORDER BY COALESCE(received, period, '') DESC, number DESC").fetchall():
+        b = dict(r)
+        b["auto"] = None if b["planned"] else _bill_period(b, shift)
+        b["month"] = chosen.get(b["number"]) or (b["auto"] if b["auto"] not in picks else None)
+        out.append(b)
+    return out
+
+
 def _tax_rule(rules, period):
     """Ставка, що діє в місяці; для місяців до першої ставки — перша (як тарифи в «Домі»)."""
     past = [r for r in rules if r["from_period"] <= period]
@@ -149,20 +186,22 @@ def collect(periods, cur, with_util=True):
                                 (periods[0], periods[-1])).fetchall()
         taxes = get_db().execute("SELECT * FROM company_tax ORDER BY from_period, rowid").fetchall()
         conf = settings()
+        picks = {}
+        for r in get_db().execute("SELECT * FROM company_yasno").fetchall():
+            picks.setdefault(r["site"], {})[r["period"]] = r["number"]
     if with_util:                                    # лише оренда — без комунальних з обох боків: і доходу, і рахунків YASNO
         for site in rent_sites():
-            with using_site(site):                   # місяць — як у вкладці YASNO; планові (авансові) рахунки не беремо
-                bills = {b["period"]: b for b in get_db().execute(
-                    "SELECT period, SUM(amount) AS amount, SUM(kwh) AS kwh FROM yasno_bills "
-                    "WHERE planned=0 AND period IS NOT NULL GROUP BY period").fetchall()}
+            with using_site(site):
+                bills = _yasno_bills(picks.get(site, {}))
             if not bills:
                 continue
             payer = _yasno_payer(groups, site, conf)
             for p in periods:
-                b = bills.get(p)
-                amount = (b["amount"] or 0) if b else 0
+                now = [b for b in bills if b["month"] == p]
+                amount = sum(b["amount"] or 0 for b in now)
                 c = cell(payer, p)
-                c["bills"].append({"site": site, "amount": amount, "kwh": b["kwh"] if b else None, "found": bool(b)})
+                c["bills"].append({"site": site, "amount": amount, "kwh": sum(b["kwh"] or 0 for b in now), "found": bool(now),
+                                   "all": bills, "pick": picks.get(site, {}).get(p), "numbers": [b["number"] for b in now]})
                 c["yasno"] += amount
                 c["expense"] += amount
     for r in rows:
@@ -386,16 +425,32 @@ def tax_save():
 
 @bp.route("/economics/all/yasno", methods=["POST"])
 def yasno_payer():
-    """На яку компанію записувати рахунки YASNO об'єкта."""
+    """На яку компанію записувати рахунки YASNO об'єкта і який рахунок рахувати за вибраний місяць."""
     period = _period(request.form.get("period"))
     site = request.form.get("site")
     if site not in rent_sites():
         abort(400)
     psite, cid, grp = _group_of(request.form.get("ref"))
+    bill = request.form.get("bill")                  # auto | none | номер рахунку
+    if bill not in (None, "auto", "none"):
+        with using_site(site):
+            if not get_db().execute("SELECT 1 FROM yasno_bills WHERE number=?", (bill,)).fetchone():
+                abort(400)
     with using_site(MAIN_SITE):
-        set_setting(YASNO_KEY + site, f"{psite}:{cid}")
-        get_db().commit()
-        log("Компания для счетов YASNO изменена", f"{SITES[site]['name']}: {grp['name']}")
+        db = get_db()
+        if settings().get(YASNO_KEY + site) != f"{psite}:{cid}":
+            set_setting(YASNO_KEY + site, f"{psite}:{cid}")
+            log("Компания для счетов YASNO изменена", f"{SITES[site]['name']}: {grp['name']}")
+        old = db.execute("SELECT number FROM company_yasno WHERE site=? AND period=?", (site, period)).fetchone()
+        new = {None: old["number"] if old else None, "auto": None, "none": ""}.get(bill, bill)
+        if new != (old["number"] if old else None):
+            # один рахунок — в одному місяці: якщо його вибрали в іншому, той місяць знову рахується автоматично
+            db.execute("DELETE FROM company_yasno WHERE site=? AND (period=? OR (number=? AND number<>''))", (site, period, new))
+            if new is not None:
+                db.execute("INSERT INTO company_yasno(site, period, number) VALUES (?,?,?)", (site, period, new))
+            log("Счёт YASNO за месяц выбран", f"{SITES[site]['name']}, {period}: "
+                + ("автоматически" if new is None else f"№{new}" if new else "без счёта"))
+        db.commit()
     return _back(period)
 
 

@@ -1797,7 +1797,6 @@ EN = {
     'Налог, %': 'Tax, %',
     'счёта за этот месяц нет': 'no bill for this month',
     'Кто платит по этим счетам': 'Who pays these bills',
-    'Счета кабинета YASNO этого объекта будут в затратах выбранной компании — за все месяцы.': "This site's YASNO bills will be expenses of the selected company, for all months.",
     'весь доход без ПДВ': 'all income excl. VAT',
     'только аренда без ПДВ': 'rent only excl. VAT',
     'С чего считать': 'Tax base',
@@ -1831,4 +1830,10 @@ EN = {
     'Прибавить или вычесть': 'Add or subtract',
     'прибавить': 'add',
     'вычесть': 'subtract',
+    'Счёт за этот месяц': 'Bill for this month',
+    'автоматически': 'automatic',
+    'не учтён': 'not counted',
+    'Без счёта в этом месяце': 'No bill this month',
+    'Компания — для счетов этого объекта за все месяцы. Счёт — только для выбранного месяца: в другом месяце он тогда не считается.': "The company applies to this site's bills for all months. The bill applies to the selected month only and is then not counted in any other month.",
+    'Счёт YASNO за месяц выбран': 'YASNO bill for the month chosen',
 }

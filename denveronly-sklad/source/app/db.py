@@ -454,6 +454,13 @@ CREATE TABLE IF NOT EXISTS company_tax (
     base TEXT NOT NULL DEFAULT 'all',            -- all — оренда + комунальні | rent — лише оренда; завжди без ПДВ
     PRIMARY KEY (site, company_id, from_period)
 );
+-- який рахунок YASNO рахувати за місяць у «Загальній економіці», якщо вибрано вручну (інакше — автоматично)
+CREATE TABLE IF NOT EXISTS company_yasno (
+    site TEXT NOT NULL,
+    period TEXT NOT NULL,                        -- YYYY-MM
+    number TEXT NOT NULL,                        -- номер рахунку; порожньо — у цьому місяці рахунку немає
+    PRIMARY KEY (site, period)
+);
 
 -- журнал дій
 CREATE TABLE IF NOT EXISTS audit (
