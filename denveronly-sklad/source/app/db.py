@@ -62,6 +62,7 @@ def current_site():
 def using_site(site):
     """Тимчасово працювати з іншим об'єктом (автобекап усіх об'єктів, створення об'єкта)."""
     prev_site, prev_db = g.get("site"), g.pop("db", None)
+    prev_idx = g.pop("_tenancy_idx", None)           # кеш оренд (calc) — теж свій у кожного об'єкта
     g.site = site
     try:
         yield
@@ -74,6 +75,7 @@ def using_site(site):
             g.pop("site", None)
         if prev_db is not None:
             g.db = prev_db
+        g._tenancy_idx = prev_idx
 
 
 # сумісність зі старим кодом: шляхи «Бази»
@@ -417,6 +419,21 @@ CREATE TABLE IF NOT EXISTS fx_rates (
     date TEXT PRIMARY KEY,                       -- YYYY-MM-DD
     usd REAL NOT NULL
 );
+
+-- «Загальна економіка»: витрати компаній по місяцях (зарплата, податки…). Лише в базі «База»; компанія — (об'єкт, id у ньому)
+CREATE TABLE IF NOT EXISTS company_expenses (
+    id INTEGER PRIMARY KEY,
+    site TEXT NOT NULL,
+    company_id INTEGER NOT NULL,
+    company_name TEXT NOT NULL,                  -- назва на момент запису: якщо компанію видалено, витрати не губляться
+    period TEXT NOT NULL,                        -- YYYY-MM
+    category TEXT NOT NULL,
+    amount REAL NOT NULL,                        -- грн
+    note TEXT,
+    username TEXT,
+    created_at TEXT DEFAULT (datetime('now', 'localtime'))
+);
+CREATE INDEX IF NOT EXISTS company_expenses_period ON company_expenses(period);
 
 -- журнал дій
 CREATE TABLE IF NOT EXISTS audit (

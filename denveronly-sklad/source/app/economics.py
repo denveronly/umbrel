@@ -107,31 +107,34 @@ def month_totals(period, today_period, detail=False):
     items = []
     seen = set()
     future = period >= today_period
-    active = {t["id"]: t for t in db.execute("SELECT id, name, payment_type FROM tenants WHERE active=1").fetchall()}
-    for a in db.execute("SELECT a.id, a.number, a.status, a.tenant_id, a.payment_type, a.data FROM acts a "
+    active = {t["id"]: t for t in db.execute("SELECT id, name, payment_type, company_id FROM tenants WHERE active=1").fetchall()}
+    for a in db.execute("SELECT a.id, a.number, a.status, a.tenant_id, a.payment_type, a.company_id, a.data FROM acts a "
                         "WHERE a.period=?", (period,)).fetchall():
         d = json.loads(a["data"])
         pt, lines, totals, src = a["payment_type"], d["lines"], d["totals"], "final"
+        cid, cname = a["company_id"], (d.get("company") or {}).get("company_short") or (d.get("company") or {}).get("company_name")
         if a["status"] != "final":
             src = "draft"
             if future and a["tenant_id"] in active:
                 lines, totals, _w = calc.build_act(a["tenant_id"], period)
                 pt, src = active[a["tenant_id"]]["payment_type"], "draft_recalc"
+                cid, cname = active[a["tenant_id"]]["company_id"], None
         it = _add(res, pt, lines, totals)
         it.update(tenant_id=a["tenant_id"], name=(d.get("tenant") or {}).get("display_name") or (d.get("tenant") or {}).get("name") or "?", src=src,
-                  act_id=a["id"], number=a["number"])
+                  act_id=a["id"], number=a["number"], company_id=cid, company_name=cname)
         items.append(it)
         res["acts"] += 1
         seen.add(a["tenant_id"])
     if future:
-        everyone = {t["id"]: t for t in db.execute("SELECT id, name, payment_type FROM tenants").fetchall()}
+        everyone = {t["id"]: t for t in db.execute("SELECT id, name, payment_type, company_id FROM tenants").fetchall()}
         for t in everyone.values():                 # і колишні — у місяці після виїзду ще можуть бути комунальні
             if t["id"] in seen:
                 continue
             lines, totals, _w = calc.build_act(t["id"], period)
             if totals["total"]:
                 it = _add(res, t["payment_type"], lines, totals)
-                it.update(tenant_id=t["id"], name=t["name"], src="estimate", act_id=None, number=None)
+                it.update(tenant_id=t["id"], name=t["name"], src="estimate", act_id=None, number=None,
+                          company_id=t["company_id"], company_name=None)
                 items.append(it)
                 res["estimated"] += 1
     for k in list(res):
@@ -164,7 +167,8 @@ def _add(res, pt, lines, totals):
                 sv["qty"] += l.get("qty") or 0
     res["rent"] += rent
     res["util"] += util
-    return {"pt": pt, "rent": calc.r2(rent), "util": calc.r2(util), "total": totals["total"]}
+    return {"pt": pt, "rent": calc.r2(rent), "util": calc.r2(util), "total": totals["total"], "vat": totals.get("vat") or 0,
+            "rent_vat": calc.r2(rent - rent / k)}
 
 
 def price_forecast(cur, n=12):

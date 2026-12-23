@@ -25,7 +25,7 @@ KINDS = {"manual": "вручную", "auto": "авто", "pre-restore": "пер�
 TABLES = [("warehouses", "Склады"), ("tenants", "Контакты"), ("tenant_contacts", "Контактные лица"),
           ("companies", "Компании"), ("warehouse_categories", "Подкатегории"), ("services", "Услуги"), ("meters", "Счётчики"),
           ("readings", "Показания"), ("service_prices", "Цены по месяцам"), ("service_usage", "Количества услуг"),
-          ("acts", "Акты"), ("warehouse_photos", "Фото объектов"), ("users", "Пользователи"), ("audit", "Записи журнала")]
+          ("acts", "Акты"), ("company_expenses", "Затраты компаний"), ("warehouse_photos", "Фото объектов"), ("users", "Пользователи"), ("audit", "Записи журнала")]
 
 
 # ---------------- резервные копии ----------------
