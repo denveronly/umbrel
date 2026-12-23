@@ -434,6 +434,16 @@ CREATE TABLE IF NOT EXISTS company_expenses (
     created_at TEXT DEFAULT (datetime('now', 'localtime'))
 );
 CREATE INDEX IF NOT EXISTS company_expenses_period ON company_expenses(period);
+-- податок компанії у «Загальній економіці»: % від доходу, діє з місяця і далі (до першого запису — перша ставка)
+CREATE TABLE IF NOT EXISTS company_tax (
+    site TEXT NOT NULL,
+    company_id INTEGER NOT NULL,
+    company_name TEXT NOT NULL,
+    from_period TEXT NOT NULL,                   -- YYYY-MM
+    rate REAL NOT NULL,                          -- %
+    base TEXT NOT NULL DEFAULT 'all',            -- all — оренда + комунальні | rent — лише оренда; завжди без ПДВ
+    PRIMARY KEY (site, company_id, from_period)
+);
 
 -- журнал дій
 CREATE TABLE IF NOT EXISTS audit (

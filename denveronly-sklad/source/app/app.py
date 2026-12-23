@@ -1040,8 +1040,8 @@ def companies_page():
             used = db.execute("SELECT COUNT(*) FROM tenants WHERE company_id=?", (cid,)).fetchone()[0]
             if used:
                 flash(_("Компания используется в {n} договорах — сначала переназначьте их или отключите компанию").format(n=used))
-            elif overall.has_expenses(cid):
-                flash(_("По компании есть затраты в «Общей экономике» — вместо удаления отключите её (снимите галочку «активна»)"))
+            elif overall.in_use(cid):
+                flash(_("По компании есть данные в «Общей экономике» (затраты, налог или счёт YASNO) — вместо удаления отключите её (снимите галочку «активна»)"))
             else:
                 db.execute("DELETE FROM companies WHERE id=?", (cid,))
                 flash(_("Компания удалена"))

@@ -20,11 +20,12 @@
 .sec .line.res { font-size: 18px; }
 .sec .sub { padding: 1px 0 1px 12px; }
 .exp > summary { list-style: none; cursor: pointer; display: flex; gap: 8px; padding: 4px 6px 4px 12px; border-radius: 6px; font-variant-numeric: tabular-nums; }
+.exp > summary > span:nth-child(n+3) { white-space: nowrap; }
 .exp > summary::-webkit-details-marker { display: none; }
 .exp > summary:hover, .exp[open] > summary { background: var(--accent-soft); }
 .expform { display: grid; grid-template-columns: 1.2fr 1fr; gap: 6px; padding: 8px 0 4px 12px; }
-.expform input { padding: 6px 8px; min-width: 0; }
-.expform .full { display: flex; gap: 6px; } .expform .full input { flex: 1; }
+.expform input, .expform select { padding: 6px 8px; min-width: 0; }
+.expform .full { display: flex; gap: 6px; align-items: center; } .expform .full input { flex: 1; }
 .chart { position: relative; width: 100%; }
 .chart svg { display: block; width: 100%; height: auto; overflow: visible; }
 .chart text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
@@ -57,7 +58,7 @@ tr.selrow td { background: var(--accent-soft); }
     </select>
   </form>
 </div>
-<p class="muted">{{ _("Все объекты вместе") }}: {{ site_names.values()|join(' + ') }}. {{ _("Доход — начислено по актам и расчётам (с ПДВ, если он есть), а не поступления на счёт. Заработок = доход − затраты, которые вы внесли.") }}</p>
+<p class="muted">{{ _("Все объекты вместе") }}: {{ site_names.values()|join(' + ') }}. {{ _("Доход — начислено по актам и расчётам (с ПДВ, если он есть), а не поступления на счёт. Заработок = доход − затраты.") }}</p>
 
 <h2 class="row" style="gap:8px;align-items:center" id="month">
   <a class="btn sm ghost" href="{{ url_for('economics_all.page', months=months, m=sel_prev) }}" title="{{ _("Предыдущий месяц") }}">‹</a>
@@ -69,7 +70,8 @@ tr.selrow td { background: var(--accent-soft); }
 <div class="kpis">
   <div class="kpi"><small class="muted">{{ _("Доход") }}</small><b>{{ money(sel.income) }}</b>
     <small class="muted">{{ _("аренда") }} {{ money(sel.rent) }}{% if with_util %} · {{ _("коммунальные") }} {{ money(sel.util) }}{% endif %}</small></div>
-  <div class="kpi"><small class="muted">{{ _("Затраты") }}</small><b>{{ money(sel.expense) }}</b></div>
+  <div class="kpi"><small class="muted">{{ _("Затраты") }}</small><b>{{ money(sel.expense) }}</b>
+    {% if sel.yasno or sel.tax %}<small class="muted">{% if sel.yasno %}YASNO {{ money(sel.yasno) }}{% endif %}{% if sel.tax %}{{ ' · ' if sel.yasno }}{{ _("налог") }} {{ money(sel.tax) }}{% endif %}</small>{% endif %}</div>
   <div class="kpi total"><small class="muted">{{ _("Заработок, грн") }}</small><b>{{ signed(sel.profit) }}</b>
     <small>{{ delta(sel.diff, sel.pct, sel.has_prev) }} <span class="muted">{{ _("к прошлому месяцу") }}</span></small>
     {% if rate %}<small class="muted">≈ {{ '−' if sel.profit < 0 }}${{ money((sel.profit / rate)|abs) }} {{ _("по курсу") }} {{ '%.2f'|format(rate) }}</small>{% endif %}</div>
@@ -96,6 +98,27 @@ tr.selrow td { background: var(--accent-soft); }
     {% if c.sites|length > 1 %}<div class="line sub muted"><span>{% for k, v in c.sites.items() %}{{ ' · ' if not loop.first }}{{ site_names[k] }} {{ money(v) }}{% endfor %}</span></div>{% endif %}
 
     <div class="line main"><span>{{ _("Затраты") }}</span><span>{{ '−' if c.expense }}{{ money(c.expense) }}</span></div>
+    {% for b in c.bills %}
+    <details class="exp"><summary title="{{ _("Изменить") }}"><span>⚡ YASNO · {{ site_names[b.site] }} <span class="muted">{% if not b.found %}· {{ _("счёта за этот месяц нет") }}{% elif b.kwh %}· {{ num(b.kwh) }} {{ _("кВт·год") }}{% endif %}</span> <span class="badge off">{{ _("авто") }}</span></span><span class="spacer"></span><span>{{ money(b.amount) if b.found else '—' }}</span><span class="muted">✎</span></summary>
+      <form method="post" action="{{ url_for('economics_all.yasno_payer') }}" class="expform">
+        <input type="hidden" name="site" value="{{ b.site }}"><input type="hidden" name="period" value="{{ sel.period }}"><input type="hidden" name="months" value="{{ months }}">
+        <div class="full"><select name="ref" required aria-label="{{ _("Кто платит по этим счетам") }}">
+          {% if s.none %}<option value="">{{ _("Кто платит по этим счетам") }}…</option>{% endif %}
+          {% for x in sections if x.refs %}<option value="{{ x.refs[0] }}" {{ 'selected' if x is sameas s }}>{{ x.name }}</option>{% endfor %}</select>
+          <button class="sm">{{ _("Сохранить") }}</button></div>
+        <span class="full muted">{{ _("Счета кабинета YASNO этого объекта будут в затратах выбранной компании — за все месяцы.") }}</span>
+      </form></details>
+    {% endfor %}
+    {% if s.refs %}{% set r = c.rule %}{% set on = r and r.rate %}
+    <details class="exp"><summary {% if not on %}style="color:var(--accent)"{% else %}title="{{ _("Изменить") }}"{% endif %}>{% if on %}<span>{{ _("Налог") }} {{ r.rate|plain|replace('.', ',') }}% <span class="muted">· {{ _(tax_bases[r.base]) }}</span> <span class="badge off">{{ _("авто") }}</span></span><span class="spacer"></span><span>{{ money(c.tax) }}</span><span class="muted">✎</span>{% else %}+ {{ _("Налог, %") }}{% endif %}</summary>
+      <form method="post" action="{{ url_for('economics_all.tax_save') }}" class="expform">
+        <input type="hidden" name="ref" value="{{ s.refs[0] }}"><input type="hidden" name="period" value="{{ sel.period }}"><input type="hidden" name="months" value="{{ months }}">
+        <input name="rate" inputmode="decimal" value="{{ r.rate|plain|replace('.', ',') if on }}" placeholder="6,5" aria-label="{{ _("Налог, %") }}" required>
+        <select name="base" aria-label="{{ _("С чего считать") }}">{% for k, v in tax_bases.items() %}<option value="{{ k }}" {{ 'selected' if r and r.base == k }}>{{ _(v) }}</option>{% endfor %}</select>
+        <div class="full"><span class="muted" style="flex:1">{{ _("Действует с месяца") }} {{ sel.label }} {{ _("и дальше; самая первая ставка — и на прошлые месяцы. 0 — без налога.") }}</span>
+          <button class="sm">{{ _("Сохранить") }}</button></div>
+      </form></details>
+    {% endif %}
     {% for e in c.expenses %}
     <details class="exp"><summary title="{{ _("Изменить") }}"><span>{{ e.category }}{% if e.note %} <span class="muted">· {{ e.note }}</span>{% endif %}</span><span class="spacer"></span><span>{{ money(e.amount) }}</span><span class="muted">✎</span></summary>
       <form method="post" action="{{ url_for('economics_all.expense_edit', eid=e.id) }}" class="expform">
