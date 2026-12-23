@@ -1,0 +1,4 @@
+<div class="tabs">
+  <a href="{{ url_for('acts', period=act_period if act_period is defined else period) }}" class="{{ 'on' if tab != 'boroda' }}">{{ _("Акты по арендаторам") }}</a>
+  <a href="{{ url_for('acts_boroda.page', period=util_period if util_period is defined else period) }}" class="{{ 'on' if tab == 'boroda' }}">🧔 {{ _("АКТ Борода") }}</a>
+</div>

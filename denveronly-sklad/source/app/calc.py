@@ -256,6 +256,22 @@ def warehouses_of(tenant_id, period, db=None):
     return out
 
 
+def month_tenants(period, db=None):
+    """Орендарі для актів місяця: активні + колишні (неактивні або без складу зараз), якщо мали склад
+    у цьому місяці чи місяці споживання."""
+    db = db or get_db()
+    tenants = db.execute("SELECT t.*, c.name AS company_name FROM tenants t LEFT JOIN companies c "
+                         "ON c.id=t.company_id ORDER BY t.name").fetchall()
+    had = set()
+    for _w, tens in _tenancy_index(db):
+        for p in {period, util_period_for(period)}:
+            t_ = tenancy_for(tens, p)
+            if t_ and t_["tid"]:
+                had.add(t_["tid"])
+        had.update(x["tid"] for x in tens if x["tid"] and ended_in(x, period))
+    return [t for t in tenants if t["active"] or t["id"] in had]
+
+
 # ---------- послуги «частка від загальної суми» ----------
 
 def tenant_share(tenant_id, service_id, period, db=None):
