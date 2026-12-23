@@ -110,23 +110,19 @@ def _yasno_payer(groups, site, conf):
     return next((x for x in groups.items if word and any(word in k for k in x["keys"])), None) or groups.find(site, None)
 
 
-def _bill_period(b, shift):
-    """Місяць витрат рахунку YASNO.
+def _bill_period(b):
+    """Місяць рахунку YASNO — за його номером: «52791018/11/1» — рахунок за листопад, хоч його й сформовано 03.12.
 
-    «52792018/10/1» — рахунок за 10-й місяць. Дата формування («Жовтень 2026») для цього не годиться: рахунок формують
-    то в середині місяця, то на початку наступного, тож в одному місяці їх буває два, а в іншому — жодного.
-    shift — комунальні в актах за попередній місяць: тоді й рахунок за жовтень іде у витрати листопада, поруч із доходом
-    за ту саму електрику. Номер іншого вигляду — місяць формування, як у вкладці YASNO.
+    Дата формування не годиться: рахунок формують то в середині місяця, то на початку наступного, тож в одному місяці
+    їх буває два, а в іншому — жодного. Номер іншого вигляду — місяць формування, як у вкладці YASNO.
     """
     formed = b["period"] or (b["received"] or "")[:7]
     m = re.match(r"\d{5,}/(0?[1-9]|1[0-2])/", b["number"] or "")
     if not m or not formed:
         return formed or None
     y, fm = map(int, formed.split("-"))
-    diff = (fm - int(m.group(1)) + 5) % 12 - 5       # рік — найближчий до дати формування (грудневий приходить у січні)
-    n = y * 12 + fm - 1 - diff
-    p = f"{n // 12}-{n % 12 + 1:02d}"
-    return calc.next_period(p) if shift else p
+    n = y * 12 + fm - 1 - ((fm - int(m.group(1)) + 5) % 12 - 5)   # рік — найближчий до дати формування: грудневий приходить у січні
+    return f"{n // 12}-{n % 12 + 1:02d}"
 
 
 def _yasno_bills(picks):
@@ -135,13 +131,12 @@ def _yasno_bills(picks):
     picks — {місяць: номер}, вибрані вручну: у такому місяці рахується лише вибраний рахунок, а сам він — більше ніде.
     Планові (авансові) самі не підставляються, але вибрати їх можна.
     """
-    shift = settings().get("util_shift", "1") == "1"
     chosen = {n: p for p, n in picks.items() if n}
     out = []
     for r in get_db().execute("SELECT number, planned, period, received, kwh, amount FROM yasno_bills "
                               "ORDER BY COALESCE(received, period, '') DESC, number DESC").fetchall():
         b = dict(r)
-        b["auto"] = None if b["planned"] else _bill_period(b, shift)
+        b["auto"] = None if b["planned"] else _bill_period(b)
         b["month"] = chosen.get(b["number"]) or (b["auto"] if b["auto"] not in picks else None)
         out.append(b)
     return out
