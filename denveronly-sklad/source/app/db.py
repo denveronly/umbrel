@@ -434,6 +434,16 @@ CREATE TABLE IF NOT EXISTS company_expenses (
     created_at TEXT DEFAULT (datetime('now', 'localtime'))
 );
 CREATE INDEX IF NOT EXISTS company_expenses_period ON company_expenses(period);
+
+-- свої витрати в «АКТ Борода» (прибиральниця…): діють з from_period по to_period (NULL — щомісяця й далі);
+-- amount > 0 додається до загальної суми, < 0 — віднімається
+CREATE TABLE IF NOT EXISTS boroda_extras (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    amount REAL NOT NULL,
+    from_period TEXT NOT NULL,
+    to_period TEXT
+);
 -- податок компанії у «Загальній економіці»: % від доходу, діє з місяця і далі (до першого запису — перша ставка)
 CREATE TABLE IF NOT EXISTS company_tax (
     site TEXT NOT NULL,

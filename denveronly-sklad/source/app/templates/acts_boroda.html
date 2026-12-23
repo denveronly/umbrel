@@ -13,6 +13,7 @@
 .brow summary .sum { white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
 .brow.on summary { background: var(--accent-soft); }
 .brow .tablewrap { margin: 6px 0; } .brow table { font-size: 13px; } .brow th, .brow td { padding: 5px 8px; }
+.bextra { margin-top: 10px; gap: 8px; } .bextra input[name=name] { flex: 1 1 200px; width: auto; } .bextra .sign { width: auto; } .bextra .amt { width: 120px; text-align: right; }
 .bbar { position: sticky; bottom: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: 0;
   box-shadow: 0 -4px 16px rgb(0 0 0 / .08); }
 .bbar b.tot { font-size: 20px; font-variant-numeric: tabular-nums; }
@@ -28,12 +29,36 @@
   <form method="get"><input type="month" name="period" value="{{ period }}" onchange="this.form.submit()" style="width:auto"></form>
   <a class="btn ghost sm" href="?period={{ next_p }}">→</a>
 </div>
-<p class="muted">{{ _("Отметьте арендаторов: их коммунальные за месяц войдут в один длинный акт, в конце — общая сумма. Галочки запоминаются до следующего раза.") }}</p>
+<p class="muted">{{ _("Отметьте арендаторов: их коммунальные за месяц войдут в один длинный акт, в конце — общая сумма. Галочки сохраняются сразу и переходят на следующие месяцы.") }}</p>
 
-{% if blocks %}
+<div class="card">
+  <div class="row"><b>{{ _("Свои расходы") }}</b><span class="muted">{{ _("например, уборщица — попадут в акт, а сумма прибавится к итогу или вычтется") }}</span></div>
+  {% for x in extras %}
+  <form method="post" action="{{ url_for('acts_boroda.extra_edit', xid=x.id) }}" class="row bextra">
+    <input type="hidden" name="period" value="{{ period }}">
+    <input name="name" value="{{ x.name }}" maxlength="120" required aria-label="{{ _("Название") }}">
+    <select name="sign" class="sign" aria-label="{{ _("Прибавить или вычесть") }}"><option value="+">+ {{ _("прибавить") }}</option><option value="-"{{ ' selected' if x.amount < 0 }}>− {{ _("вычесть") }}</option></select>
+    <input name="amount" value="{{ money(x.amount|abs) }}" inputmode="decimal" required class="amt" aria-label="{{ _("Сумма") }}"><span class="muted">{{ _("грн") }}</span>
+    {% if not x.to_period %}<span class="badge">{{ _("ежемесячно") }}</span>{% endif %}
+    <button class="sm">{{ _("Сохранить") }}</button>
+    <button class="sm danger" name="action" value="delete" formnovalidate title="{{ _("Удалить") }}"
+      onclick="return confirm({{ (_("Убрать расход с этого месяца? Прошлые месяцы не изменятся.") ~ ' ' ~ x.name)|tojson|forceescape }})">✕</button>
+  </form>
+  {% endfor %}
+  <form method="post" action="{{ url_for('acts_boroda.extra_add') }}" class="row bextra">
+    <input type="hidden" name="period" value="{{ period }}">
+    <input name="name" maxlength="120" required placeholder="{{ _("Название расхода") }}" aria-label="{{ _("Название расхода") }}">
+    <select name="sign" class="sign" aria-label="{{ _("Прибавить или вычесть") }}"><option value="+">+ {{ _("прибавить") }}</option><option value="-">− {{ _("вычесть") }}</option></select>
+    <input name="amount" inputmode="decimal" required class="amt" placeholder="0,00" aria-label="{{ _("Сумма") }}"><span class="muted">{{ _("грн") }}</span>
+    <label class="check"><input type="checkbox" name="monthly" value="1" checked> {{ _("ежемесячно") }}</label>
+    <button class="sm">+ {{ _("Добавить") }}</button>
+  </form>
+</div>
+
+{% if blocks or extras %}
 <form method="post" action="{{ url_for('acts_boroda.make') }}" id="bform">
   <input type="hidden" name="period" value="{{ period }}">
-  <div class="row" style="margin-bottom:10px">
+  {% if blocks %}<div class="row" style="margin-bottom:10px">
     <button type="button" class="sm ghost" onclick="pickAll(true)">{{ _("Отметить всех") }}</button>
     <button type="button" class="sm ghost" onclick="pickAll(false)">{{ _("Снять все") }}</button>
   </div>
@@ -55,16 +80,18 @@
       </details>
     </div>
     {% endfor %}
-  </div>
+  </div>{% endif %}
   <div class="card bbar">
     <span>{{ _("Отмечено") }}: <b id="bcnt">0</b> / {{ blocks|length }}</span>
+    <span class="warn" id="bsave" hidden></span>
     <span class="spacer"></span>
     <span>{{ _("Итого") }}: <b class="tot" id="btot"></b> {{ _("грн") }}</span>
     <button class="ghost icob" name="fmt" value="pdf" title="PDF">{{ ico_pdf() }} PDF</button>
     <button class="ghost icob" name="fmt" value="docx" title="Word">{{ ico_doc() }} Word</button>
   </div>
 </form>
-{% else %}
+{% endif %}
+{% if not blocks %}
 <div class="card">{{ _("За этот месяц коммунальных ни у кого нет. Внесите показания и цены или выберите другой месяц.") }}</div>
 {% endif %}
 {% if empty %}
@@ -72,19 +99,30 @@
   <ul class="muted">{% for b in empty %}<li>{{ b.t.name }}{% for w in b.warnings %}<br>⚠ {{ w }}{% endfor %}</li>{% endfor %}</ul></details>
 {% endif %}
 {% endblock %}
-{% block scripts %}{% if blocks %}
+{% block scripts %}{% if blocks or extras %}
 <script>
 const boxes = [...document.querySelectorAll('#bform input[name=tid]')];
+const EXTRA = Math.round({{ extras|sum(attribute='amount') }} * 100);    // свої витрати
 function recount() {
-  let kop = 0, n = 0;
+  let kop = EXTRA, n = 0;
   boxes.forEach(b => { b.closest('.brow').classList.toggle('on', b.checked); if (b.checked) { n++; kop += Math.round(b.dataset.sum * 100); } });
   document.getElementById('bcnt').textContent = n;
   const [i, f] = (Math.abs(kop) / 100).toFixed(2).split('.');
   document.getElementById('btot').textContent = (kop < 0 ? '-' : '') + i.replace(/\B(?=(\d{3})+$)/g, '\u00a0') + ',' + f;
-  document.querySelectorAll('#bform button[name=fmt]').forEach(b => b.disabled = !n);
+  document.querySelectorAll('#bform button[name=fmt]').forEach(b => b.disabled = !n && !EXTRA);
 }
-function pickAll(on) { boxes.forEach(b => b.checked = on); recount(); }
-boxes.forEach(b => b.addEventListener('change', recount));
+// галочки зберігаються одразу й діють на наступні місяці; запити йдуть по черзі
+let queue = Promise.resolve();
+function save(changed) {
+  if (!changed.length) return;
+  const body = JSON.stringify({on: changed.filter(b => b.checked).map(b => +b.value), off: changed.filter(b => !b.checked).map(b => +b.value)});
+  const warn = document.getElementById('bsave');
+  queue = queue.then(() => fetch({{ url_for('acts_boroda.pick')|tojson }}, {method: 'POST', keepalive: true, headers: {'Content-Type': 'application/json'}, body}))
+    .then(r => { if (!r.ok || r.redirected) throw new Error(r.status); warn.hidden = true; })
+    .catch(() => { warn.textContent = t('Галочки не сохранились, обновите страницу'); warn.hidden = false; });
+}
+function pickAll(on) { const ch = boxes.filter(b => b.checked !== on); ch.forEach(b => b.checked = on); recount(); save(ch); }
+boxes.forEach(b => b.addEventListener('change', () => { recount(); save([b]); }));
 window.addEventListener('pageshow', recount);
 recount();
 </script>

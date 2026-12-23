@@ -4,7 +4,7 @@ name: Склады
 tagline: Аренда складов, показания счётчиков и ежемесячные акты
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/icon.png
 category: finance
-version: "1.80.0"
+version: "1.82.0"
 port: 60085
 description: >-
   Учёт складской базы: план территории со складами, арендаторы и договоры,
@@ -31,8 +31,9 @@ gallery:
   - https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/2.jpg
   - https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/3.jpg
 releaseNotes: >-
-  Акти: нова вкладка «АКТ Борода». Позначте орендарів галочками, і їхні комунальні за місяць увійдуть в один довгий акт
-  (PDF або Word) з підсумком по кожному й загальною сумою в кінці. Галочки запам'ятовуються до наступного разу.
+  АКТ Борода: можна додати свої витрати (наприклад, прибиральницю), сума додається до підсумку або віднімається,
+  щомісяця чи лише за один місяць. Галочки орендарів зберігаються одразу й переходять на наступні місяці.
+  «Усе одним архівом» в «Актах» тепер містить і АКТ Борода, поруч із папками компаній.
 dependencies: []
 path: ""
 defaultUsername: ""
