@@ -38,9 +38,11 @@ CREATE TABLE IF NOT EXISTS home_pay (
 
 TARIFF_COLS = {"limit_kwh": "REAL", "day2": "REAL", "night2": "REAL", "heating_only": "INTEGER DEFAULT 0"}
 HEATING_MONTHS = (10, 11, 12, 1, 2, 3, 4)
-# тариф «Для електроопалення» з 01.10.2026 — записується в «Дім» один раз
+# тариф «Для електроопалення» з 01.10.2026 — це тариф «Страхолісся», записується туди один раз.
+# Версія 1.73.0 помилково записала його в «Дім»; _fix_heating() повертає «Дому» його звичайний тариф.
 HEATING_2026 = {"from_period": "2026-10", "day": 2.64, "night": 1.32, "limit_kwh": 2000, "day2": 4.32, "night2": 2.16,
                 "heating_only": 1}
+HOME_2026 = {"day": 4.90, "night": 2.45}
 
 
 def ensure_schema():
@@ -51,15 +53,43 @@ def ensure_schema():
     for col, typ in TARIFF_COLS.items():
         if col not in have:
             db.execute(f"ALTER TABLE home_tariff ADD COLUMN {col} {typ}")
-    if current_site() == "home" and not db.execute("SELECT 1 FROM settings WHERE key='el_heating_2026'").fetchone():
-        t = HEATING_2026
+    _fix_heating(db, current_site())
+    db.commit()
+
+
+def _fix_heating(db, site):
+    """Один раз на об'єкт: прибрати пільговий тариф з «Дому» і записати його в «Страхолісся».
+    Те, що вже виправлено вручну, не змінюється."""
+    if site not in ("home", "strakh"):
+        return
+    # INSERT OR IGNORE — щоб два одночасні запити не виконали перенесення двічі
+    if not db.execute("INSERT OR IGNORE INTO settings(key, value) VALUES ('el_heating_moved', '1')").rowcount:
+        return
+    t = HEATING_2026
+    start = t["from_period"]
+    rows = db.execute("SELECT * FROM home_tariff WHERE from_period>=? ORDER BY from_period", (start,)).fetchall()
+    if site == "home":
+        for r in rows:
+            wrong_price = (r["day"], r["night"]) == (t["day"], t["night"])
+            if not r["limit_kwh"] and not wrong_price:
+                continue
+            # жовтень — ціни «Дому»; у пізніших місяцях власні ціни лишаються, прибирається тільки ліміт
+            use_home = wrong_price or r["from_period"] == start
+            d, n = (HOME_2026["day"], HOME_2026["night"]) if use_home else (r["day"], r["night"])
+            db.execute("UPDATE home_tariff SET day=?, night=?, limit_kwh=NULL, day2=NULL, night2=NULL, heating_only=0 "
+                       "WHERE from_period=?", (d, n, r["from_period"]))
+            log("Тариф дома изменён", f"с {calc.period_label(r['from_period'])}: день {d}, ночь {n}, без лимита "
+                f"(было: день {r['day']}, ночь {r['night']}, лимит {r['limit_kwh']})", commit=False)
+    elif not any(r["limit_kwh"] for r in rows):
+        old = next((r for r in rows if r["from_period"] == start), None)
         db.execute("INSERT INTO home_tariff(from_period, day, night, limit_kwh, day2, night2, heating_only) "
                    "VALUES (:from_period, :day, :night, :limit_kwh, :day2, :night2, :heating_only) "
                    "ON CONFLICT(from_period) DO UPDATE SET day=excluded.day, night=excluded.night, "
                    "limit_kwh=excluded.limit_kwh, day2=excluded.day2, night2=excluded.night2, "
                    "heating_only=excluded.heating_only", t)
-        db.execute("INSERT INTO settings(key, value) VALUES ('el_heating_2026', '1')")
-    db.commit()
+        log("Тариф дома изменён", f"с {calc.period_label(start)}: день {t['day']}, ночь {t['night']}; "
+            f"до {t['limit_kwh']} кВт·ч, сверх — день {t['day2']}, ночь {t['night2']}"
+            + (f" (было: день {old['day']}, ночь {old['night']})" if old else ""), commit=False)
 
 
 def tariff_row(period, db=None):
