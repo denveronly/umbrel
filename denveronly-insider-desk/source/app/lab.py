@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from . import db, copytrade as ct, paper, predict, wallets, net, lab_model
 from .bots import whales
-from . import predict_ai, quant
+from . import predict_ai, quant, trials
 
 api = APIRouter()
 RULES = dict(
@@ -71,7 +71,7 @@ top = {}
 books = {}
 pages = {}
 diagnostics = {}
-HOLD = frozenset("JKPSTUVWXYZ")
+HOLD = frozenset("JKPSTUVWXYZ").union(trials.MODES)
 health = dict(ws="—", feeds=0, errors=0, last=0, message="")
 
 
@@ -88,6 +88,7 @@ def init():
  CREATE INDEX IF NOT EXISTS lab_condition_time ON lab_s(cond,ts);
  CREATE INDEX IF NOT EXISTS lab_time ON lab_s(ts);
  CREATE INDEX IF NOT EXISTS lab_source ON lab_s(w,tok,ts);
+ CREATE INDEX IF NOT EXISTS lab_specialist ON lab_s(w,category,event,id);
  CREATE INDEX IF NOT EXISTS lab_token ON lab_s(tok,ts);
  CREATE TABLE IF NOT EXISTS lab_p(sid INTEGER,r TEXT,cost REAL,qty REAL,opened INTEGER,closed INTEGER,net REAL,why TEXT,PRIMARY KEY(sid,r));
  CREATE INDEX IF NOT EXISTS lab_active ON lab_p(closed,r);
@@ -338,6 +339,10 @@ def signal(t, b, c):
         predict_ai.observe(s, b, c, source)
     except Exception as exc:
         fail("PredictBOT AI: " + type(exc).__name__)
+    try:
+        trials.observe(s, b, c, ct.phase(now, tm["start_ts"], tm["start_kind"]))
+    except Exception as exc:
+        fail("Paper trials: " + type(exc).__name__)
     bound = s["px"] + c["slip"] / 100
     rules = choices(s, x)
     if ask - bid <= 0.01000001:
@@ -822,8 +827,8 @@ def valuation(rows, now):
 def stats(days):
     now = db.now()
     data = db.all(
-        """SELECT p.*,s.tok,s.w,s.category,s.ask,s.px,s.src,s.ts,s.event FROM lab_p p JOIN lab_s s ON p.sid=s.id WHERE ts>=? ORDER BY closed,sid""",
-        (now - days * 86400 if days else 0,),
+        """SELECT p.*,s.tok,s.w,s.category,s.ask,s.px,s.src,s.ts,s.event FROM lab_p p JOIN lab_s s ON p.sid=s.id WHERE ts>=? AND r NOT IN (?,?,?) ORDER BY closed,sid""",
+        (now - days * 86400 if days else 0, *trials.MODES),
     )
 
     def group(key, all_rules=False):

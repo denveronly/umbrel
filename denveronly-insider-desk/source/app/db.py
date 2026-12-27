@@ -354,4 +354,4 @@ def prune(days: int = 120) -> None:
     run("DELETE FROM hl_moves WHERE ts < ?", (now() - 14 * 86400,))
     run("DELETE FROM predict_equity WHERE ts < ? AND id NOT IN (SELECT MIN(id) FROM predict_equity GROUP BY ts / 3600)",
         (now() - 7 * 86400,))
-    run("DELETE FROM predict_picks WHERE decision <> 'bet' AND updated_ts < ?", (now() - 14 * 86400,))
+    run("DELETE FROM predict_picks WHERE decision NOT IN ('bet','pending') AND updated_ts < ?", (now() - 14 * 86400,))

@@ -571,6 +571,13 @@ nav.tabs{overflow-x:auto;min-width:0}nav.tabs button{flex:none;white-space:nowra
       <div id="pr-eq"></div>
     </div>
     <section class="panel" style="margin-top:14px" id="pr-forward"></section>
+    <details class="panel ai-scroll" style="margin-top:14px" id="pr-trials">
+      <summary><b>Три стратегии · только виртуальные ставки</b></summary>
+      <p class="muted" id="trial-status"></p>
+      <div id="trial-table"></div>
+      <p>Conservative ждёт покупки двух разных кошельков за 120 секунд. Specialist выбирает кошелёк с положительной средней доходностью в категории по первым входам правила J минимум в 20 событиях за 30 дней. Smart Hybrid дополнительно требует перевеса CatBoost от 5 п.п. с учётом комиссии.</p>
+      <p class="muted">Новые сигналы Strategy Lab. Отклонение цены до 2¢, полная сумма по стакану. Спорт и прочие неклассифицированные события только до подтверждённого старта. Одна открытая позиция на событие и отдельно на каждый из BTC, ETH и SOL в каждой стратегии. Доходность только по закрытым позициям. У стратегий разные выборки.</p>
+    </details>
     <details class="panel" style="margin-top:14px" id="pr-bt-box">
       <summary><h2 style="display:inline">Classic · сравнение за 10, 30 и 60 дней <small id="pr-bt-sub"></small></h2></summary>
       <div id="pr-bt" style="margin-top:10px"></div>
@@ -2081,8 +2088,8 @@ function renderPredict(d) {
   $("predictdot").className = "dot " + (d.enabled ? (d.desk.state === "error" || live ? "bad" : "warn") : "");
   $("predictdot").title = d.enabled ? (live ? "On, real money" : "On, dry run") : "Off";
   $("pr-head").replaceChildren(
-    h("span", { class: "big" }, d.enabled ? (live ? h("span", { class: "live" }, "● LIVE: betting real money from " + acct + "'s Polymarket account")
-      : "● Dry run: betting pretend money, nothing goes to Polymarket") : "PredictBOT is off" + (live ? " (set to real money)" : "")),
+    h("span", { class: "big" }, d.enabled ? (live ? h("span", { class: "live" }, "● LIVE: счёт для реальных ставок · " + acct + "'s Polymarket account")
+      : "● Dry run: новые ставки виртуальные") : "PredictBOT is off" + (live ? " (set to real money)" : "")),
     h("span", { class: "muted", style: "font-size:12px" }, `${r.min_wallets}+ proven wallets agree · score ${r.min_score}+ · ${r.bet_pct}% of the balance a bet (up to ${r.bet_pct * 2}% at 100), at most ${money(r.max_bet_usd)} · daily loss stop ${r.daily_loss_pct}%`),
     h("span", { class: "grow" }),
     h("button", { type: "button", onclick: () => openSettings("PredictBOT") }, "PredictBOT settings"),
@@ -2092,6 +2099,23 @@ function renderPredict(d) {
       e.currentTarget.disabled = true;
       try { renderPredict(await api("/api/predict/enable", { method: "POST", body: { enabled: false } })); } catch (err) { loadPredict(); }
     } }, "⛔ Stop PredictBOT") : "",
+    d.enabled ? h("button", {type:"button", onclick:async()=>{
+      if(d.paused && live && d.enabled && !confirm("Возобновить входы LIVE на реальные деньги?")) return;
+      try {
+        await api("/api/settings",{method:"PUT",body:{predict_pause_entries:!d.paused}});
+        await loadPredict();
+      } catch(e){alert(e.message)}
+    }},d.paused?"Снять паузу входов":"Пауза входов") : "",
+    h("div",{class:"muted",style:"flex-basis:100%;font-size:13px"},
+      (d.paused?"Входы на паузе. ":"") + (!d.enabled?"Автоматические входы и выходы выключены. ":
+        d.live_exits?"Открытые LIVE-позиции могут продаваться автоматически, в том числе в Dry run. ":"") +
+      "Для автовхода нужны покупки каждого кошелька в пределах окна. Отклонение цены в обе стороны снижает балл. Спорт только до старта. По одной открытой позиции на BTC, ETH и SOL."),
+    ...d.reviews.map(job=>h("div",{class:"down",style:"flex-basis:100%;overflow-wrap:anywhere"},
+      "Входы LIVE заблокированы до сверки · CopyBot "+job.account+" · "+job.side+" "+job.title+" · "+job.outcome+" · "+date(job.ts)+" · "+(job.order_id||"нет ID заявки")+" ",
+      h("button",{type:"button",onclick:async()=>{
+        try {renderPredict(await api("/api/predict/refresh",{method:"POST",body:{}}))} catch(e){alert(e.message)}
+      }},"Сверить"),
+      h("button",{type:"button",onclick:()=>reviewPredict(job)},"Внести результат вручную"))),
     d.stopped ? h("div", { style: "flex-basis:100%;font-size:13px", class: "down" }, `⛔ Switched itself off ${ago(d.stopped.ts)}: ${d.stopped.why}`) : "",
     d.desk.error ? h("div", { style: "flex-basis:100%;font-size:13px", class: "down" }, d.desk.error)
       : d.enabled && d.desk.note ? h("div", { style: "flex-basis:100%;font-size:12px", class: "muted" }, "Last look " + ago(d.desk.last_run_ts) + ": " + d.desk.note) : "");
@@ -2140,7 +2164,7 @@ function renderPredict(d) {
   renderBacktest(d);
 
   const mx = d.max, heldConds = new Set(d.held.map((x) => (x.condition_id || "").toLowerCase()));
-  const canBet = (x) => x.decision !== "bet" && !heldConds.has((x.condition_id || "").toLowerCase());
+  const canBet = (x) => !d.paused && (!live || (d.enabled && !d.reviews.length)) && x.decision !== "pending" && x.decision !== "bet" && !heldConds.has((x.condition_id || "").toLowerCase());
   const suggest = Math.max(1, Math.min(r.max_bet_usd, Math.floor((p.equity || 0) * r.bet_pct / 100) || 1));
   const betForm = (x) => {   // your own bet on this outcome: followed out with its wallets like PredictBOT's own
     const inp = h("input", { type: "number", min: "1", step: "1", value: String(suggest), style: "width:70px", "aria-label": "Bet in dollars" });
@@ -2167,19 +2191,19 @@ function renderPredict(d) {
         h("td", {}, h("b", { class: x.score >= r.min_score ? "up" : "" }, String(x.score))),
         h("td", {}, x.price === null ? "–" : (x.price * 100).toFixed(1) + "¢"),
         h("td", { style: "text-align:left", class: x.decision === "bet" ? "up" : "muted", title: x.why || "" },
-          x.decision === "bet" ? (x.why === "your own bet" ? "bet (yours)" : "bet") : x.decision === "failed" ? "failed" : "skip",
+          x.decision === "bet" ? (x.why === "your own bet" ? "bet (yours)" : "bet") : x.decision === "pending" ? "Сверка" : x.decision === "failed" ? "failed" : "skip",
           canBet(x) ? h("button", { type: "button", class: "ghost", style: "font-size:11px;margin-left:8px", title: "Bet on this outcome yourself",
             onclick: (e) => { e.stopPropagation(); prOpen.add(x.id); renderPredict(predictState); } }, "Bet…") : ""));
       if (!open) return [tr];
       return [tr, h("tr", {}, h("td", { colspan: "6", style: "text-align:left" },
-        x.decision !== "bet" && x.why ? h("div", { class: "muted", style: "margin-bottom:6px" }, (x.decision === "failed" ? "Failed: " : "Skipped: ") + x.why) : "",
+        x.decision !== "bet" && x.why ? h("div", { class: "muted", style: "margin-bottom:6px" }, (x.decision === "pending" ? "Сверка · " : x.decision === "failed" ? "Failed: " : "Skipped: ") + x.why) : "",
         canBet(x) ? betForm(x) : "",
         scoreParts(x.parts, mx),
         h("ul", { style: "margin:4px 0 6px 18px;padding:0" }, x.reasons.map((t) => h("li", {}, t))),
         h("div", { class: "muted" }, "Wallets: " + x.wallets.map((w) => `${w.name} ${money(w.usd)}${w.holds ? " (already held)" : ""}`).join(", ")
           + (x.whale_price ? ` · they paid ${(x.whale_price * 100).toFixed(1)}¢ on average` : ""))))];
     }))) : h("p", { class: "muted", style: "margin:0" }, d.enabled
-      ? `Nothing yet: no outcome has ${r.min_wallets}+ proven wallets (one buying in the last ${r.window_h} hours, the others buying or still holding it).`
+      ? `Nothing yet: no outcome has ${r.min_wallets}+ proven wallets (each must buy within the last ${r.window_h} hours).`
       : "Start the dry run to see outcomes scored here."));
 
   $("pr-held").replaceChildren(d.held.length ? h("table", { class: "plain" },
@@ -2313,12 +2337,44 @@ function renderBacktest(d) {
         h("td", {}, String(b.score)), h("td", { style: "text-align:left" }, b.wallets.join(", ")),
         h("td", {}, (b.entry * 100).toFixed(1) + "¢"), h("td", { title: b.how }, (b.result * 100).toFixed(0) + "¢" + (b.how === "they sold" ? " (sold)" : "")),
         h("td", {}, usd2(b.usd)), h("td", { class: tone(b.pnl) || "" }, signed2(b.pnl))))))) : "",
-    h("p", { class: "hint", style: "margin-top:10px" }, "A rough guide, not a promise. The wallets are today's top list, so they look better in the past than a random wallet would. "
-      + "Polymarket does not say when a wallet bought, only when the bet ended, so each bet counts in at the wallets' average price plus 2¢ and is settled when it ended; "
-      + "a wallet's record only uses bets that ended at least a day before. \"Any 1 proven wallet\" is plain copying, for comparison."));
+    h("p", { class: "hint", style: "margin-top:10px" }, "Бэктест приблизительный. В нём нет точного окна покупок, фильтра начала матча и лимита связанных позиций. Сегодняшний топ кошельков отобран по результатам. "
+      + "Цена входа равна средней цене кошельков плюс 2¢. Расчёт проводится на дату закрытия. "
+      + "Учитываются результаты, известные минимум за сутки до этого. \"Any 1 proven wallet\" is plain copying, for comparison."));
   if ((c.curve || []).length >= 2) drawBalance($("pr-bt-eq"), c.curve, bt.start);
 }
-async function loadPredict() { try { renderPredict(await api("/api/predict")); } catch (e) { $("pr-head").textContent = "Could not load PredictBOT: " + e.message; } }
+async function reviewPredict(job){
+  const result=prompt("Проверьте исполнение в Polymarket. Введите ДА, если сделка прошла, или НЕТ, если точно не прошла. При сомнении нажмите Отмена.");
+  if(!["ДА","НЕТ"].includes(result)) return;
+  const filled=result==="ДА";
+  const shares=filled?Number(prompt("Сколько акций исполнено?")):0;
+  if(filled && !(shares>0)) return;
+  const usd=filled?Number(prompt("Фактическая сумма в USD?")):0;
+  if(filled && !(usd>0)) return;
+  if(!confirm(job.side+" "+job.title+" · "+job.outcome+"\n"+(filled?shares+" акций, $"+usd:"Не исполнено")+"\nЗаписать в журнал? Блокировка входов по этой заявке будет снята.")) return;
+  try{renderPredict(await api("/api/predict/review",{method:"POST",body:{token:job.token,ref:job.ref,verified:true,filled,shares,usd}}))}
+  catch(e){alert(e.message)}
+}
+async function loadTrials(){
+  if (!$("pr-trials").open) return;
+  try {
+    const d = await api("/api/predict/trials");
+    $("trial-status").textContent = (d.enabled ? "Сбор включён" : "Сбор выключен") + " · " + usd2(d.stake) + " на вход · до расчёта события";
+    const rows = [];
+    for (const mode of d.modes) {
+      const data = d.rows.filter(r=>r.r===mode);
+      const total = k=>data.reduce((a,r)=>a+(r[k]||0),0);
+      const line = (name,a,n,w,p,c)=>[name,a,n,n?w+" / "+(n-w):"—",c?signed2(p):"—",c?(100*p/c).toFixed(1)+"%":"—"];
+      rows.push(line(h("b",{},mode),...["active","done","wins","profit","cost"].map(total)));
+      for (const r of data) rows.push(line(aiLabels[r.category]||r.category,r.active,r.done,r.wins,r.profit,r.cost));
+    }
+    aiTable("trial-table",["Стратегия и категория","Открыто","Закрыто","Победы / поражения","Прибыль","ROI"],rows);
+  } catch(e) {
+    $("trial-table").replaceChildren();
+    $("trial-status").textContent="Не удалось загрузить симуляции";
+  }
+}
+$("pr-trials").addEventListener("toggle",loadTrials);
+async function loadPredict() { loadTrials(); try { renderPredict(await api("/api/predict")); } catch (e) { $("pr-head").textContent = "Could not load PredictBOT: " + e.message; } }
 
 // --- Polymarket tab: every known wallet ranked by ROI and by what copying it would have made ---------
 let poly = null, polySort = { key: "copy", dir: -1 };

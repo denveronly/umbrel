@@ -216,9 +216,10 @@ FIELDS: list[Field] = [
     Field("polymarket_relayer_address", "", "str", "Relayer key address (optional)", "CopyBot",
           "The Address shown next to that Relayer API key."),
     # --- PredictBOT --------------------------------------------------------
-    Field("predict_enabled", False, "bool", "PredictBOT on (dry run)", "PredictBOT",
-          "Bets pretend money only where several proven Polymarket wallets bought the same outcome, scored out of 100. "
-          "Dry run only: nothing is sent to Polymarket. Needs the Whale Tracker and the Wallet Ranker switched on."),
+    Field("predict_pause_entries", False, "bool", "Пауза новых входов", "PredictBOT",
+          "Блокирует новые ставки PredictBOT. Если бот включён, сопровождение и выходы продолжаются."),
+    Field("predict_enabled", False, "bool", "PredictBOT on", "PredictBOT",
+          "LIVE sends real orders. Turning off the bot stops automatic entries and exits. Use the separate pause to keep exits running."),
     Field("predict_mode", "dry_run", "choice", "Mode", "PredictBOT",
           "dry_run: pretend money only. live: real orders from the Polymarket account of the CopyBot chosen below, "
           "inside the bet size, per-bet maximum and daily loss stop. Best switched on the PredictBOT tab: it reads the "
@@ -235,7 +236,7 @@ FIELDS: list[Field] = [
           "How many proven wallets must have bought the same outcome inside the window below.", lo=2, hi=10),
     Field("predict_min_score", 60, "int", "Only bet at a score of at least", "PredictBOT",
           "Out of 100: agreement 35, the wallets' record 25, how big they bet 15, before or in-play 10, a fresh "
-          "wallet on the same side 5, price not run away 10.", lo=0, hi=100),
+          "wallet on the same side 5, price close to the wallets' average in either direction 10.", lo=0, hi=100),
     Field("predict_bet_pct", 2, "float", "Bet size (percent of the balance)", "PredictBOT",
           "2 = 2% of the balance at the threshold score, up to twice that at a score of 100.", lo=0.1, hi=25),
     Field("predict_max_bet_usd", 50, "float", "Most for one bet (USD)", "PredictBOT", lo=1, hi=1000000),

@@ -171,17 +171,21 @@ def test_api(monkeypatch, gamma):
         assert "PredictBOT" in c.get("/").text
 
 
-def test_a_wallet_that_still_holds_the_outcome_counts(gamma):
+def test_old_holds_never_count_as_new_buyers(gamma):
     config.set_many({"predict_enabled": True, "predict_min_score": 0})
     rank(**{A: ("alpha", good()), B: ("beta", good()), C: ("gamma", good())})
     buy(A)                                    # only one proven wallet bought lately...
     predict.remember(B, [{**_hist(B, COND, "Yes", db.now()), "state": "open", "cost": 5000.0, "avg_price": 0.35}])
     predict.remember(C, [{**_hist(C, COND, "No", db.now()), "state": "open", "cost": 800.0, "avg_price": 0.6}])
     run(predict.run_once())                   # ...but another holds the same side, a third the other side
+    assert not db.one("SELECT 1 FROM predict_picks")
+    assert not db.one("SELECT 1 FROM predict_trades")
+    buy(B)
+    run(predict.run_once())
     pick = db.one("SELECT * FROM predict_picks")
     ws = json.loads(pick["wallets"])
-    assert sorted((w["name"], w["holds"]) for w in ws) == [("alpha", False), ("beta", True)]
-    assert pick["against"] == 1 and "1 more still holds it" in pick["reasons"]
+    assert sorted((w["name"], w["holds"]) for w in ws) == [("alpha", False), ("beta", False)]
+    assert pick["against"] == 1 and "2 proven wallets bought it" in pick["reasons"]
     assert pick["whale_price"] == pytest.approx(0.40)   # the price they paid comes from the fresh buys only
     # holding alone, with nobody buying lately, is not a reason to bet
     db.run("DELETE FROM whale_trades"), db.run("DELETE FROM predict_picks"), db.run("DELETE FROM predict_trades")
@@ -587,3 +591,146 @@ def test_forward_rule_changes_isolate_old_positions_even_in_same_second(monkeypa
     db.kv_set("predict_paper_strategy", "Classic")
     assert predict.rule_run()["id"] != second["id"]
     assert predict.portfolio()["pnl"] == 1
+
+
+def signal_setup():
+    rank(**{w: (w, good()) for w in (A, B, C)})
+    config.set_many({"predict_enabled": True, "predict_min_score": 0})
+    for w in (A, B, C):
+        buy(w)
+
+
+def test_declining_price_and_correlated_exposure(gamma):
+    assert predict.score([], [], move=-.069)[1]["price"] == 0
+    assert predict.score([], [], move=-.02)[1]["price"] == 6
+    signal_setup()
+    db.run("UPDATE whale_trades SET title='Will Bitcoin fall?'")
+    run(predict.run_once())
+    for w in (A, B, C):
+        buy(w, cond="other")
+    db.run("UPDATE whale_trades SET title='BTC below 30000?', event_slug='different' WHERE condition_id='other'")
+    run(predict.run_once())
+    assert db.one("SELECT count(*) n FROM predict_trades")["n"] == 1
+    assert "asset" in db.one("SELECT why FROM predict_picks WHERE condition_id='other'")["why"]
+    assert not predict._asset_conflict(dict(title="Ethereum"))
+
+
+def test_game_started_after_buys(gamma, monkeypatch):
+    signal_setup()
+    db.run("UPDATE whale_trades SET title='NBA game'")
+    run(predict.run_once())
+    assert "sport" in db.one("SELECT why FROM predict_picks")["why"]
+    monkeypatch.setattr(predict, "market_times", lambda m: dict(start_kind="game", start_ts=db.now()-1))
+    run(predict.run_once())
+    assert not db.one("SELECT 1 FROM predict_trades")
+    monkeypatch.setattr(predict, "market_times", lambda m: dict(start_kind="game", start_ts=db.now()+60))
+    run(predict.run_once())
+    assert db.one("SELECT 1 FROM predict_trades")
+
+
+def test_pause_preserves_run_and_settlement(gamma):
+    signal_setup()
+    run(predict.run_once())
+    series = predict.rule_run()
+    config.set_many({"predict_pause_entries": True})
+    gamma.update(closed=True, price=1)
+    assert "paused" in run(predict.run_once())
+    assert db.one("SELECT 1 FROM predict_trades WHERE side='REDEEM'")
+    assert predict.rule_run() == series
+    with pytest.raises(ValueError, match="stopped"):
+        run(predict.manual_bet(1, 2))
+
+
+def test_delayed_single_fill(gamma, poly, monkeypatch):
+    from app import copytrade, predict_review
+    from test_review_auto import OID, Poly, order, fill
+    signal_setup()
+    run(predict.go_live())
+
+    async def delayed(self, *args):
+        FakeTrader.orders.append(args)
+        return dict(ok=False, uncertain=True, order_id=OID)
+
+    monkeypatch.setattr(FakeTrader, "buy", delayed)
+    run(predict.run_once())
+    job = predict_review.pending()["111"]
+    assert not db.one("SELECT 1 FROM predict_trades")
+    run(predict.run_once())
+    assert len(FakeTrader.orders) == 1
+    with pytest.raises(ValueError):
+        predict_review.resolve("111", job["ref"], True, 100, 50, manual=True)
+    exchange = Poly(order("MATCHED", 1), [fill(size=1)])
+
+    async def client():
+        return exchange
+
+    monkeypatch.setattr(copytrade, "live_client", client)
+    run(predict_review.check())
+    run(predict_review.check())
+    assert not predict_review.pending()
+    t = db.one("SELECT * FROM predict_trades")
+    assert t["order_id"] == OID and t["shares"] == 1 and t["rule_run"] == predict.rule_run()["id"]
+    assert db.one("SELECT count(*) n FROM predict_trades")["n"] == 1
+    assert db.one("SELECT decision FROM predict_picks")["decision"] == "bet"
+    with pytest.raises(ValueError):
+        predict_review.resolve("111", job["ref"], False)
+
+
+def test_timeout_no_repost_and_manual_review(gamma, poly, monkeypatch):
+    from app import predict_review
+    signal_setup()
+    run(predict.go_live())
+
+    async def timeout(self, *args):
+        FakeTrader.orders.append(args)
+        raise TimeoutError()
+
+    monkeypatch.setattr(FakeTrader, "buy", timeout)
+    run(predict.run_once())
+    run(predict.run_once())
+    job = predict_review.pending()["111"]
+    assert len(FakeTrader.orders) == 1 and not job["order_id"]
+    predict_review.resolve("111", job["ref"], False, manual=True)
+    assert not predict_review.pending() and not db.one("SELECT 1 FROM predict_trades")
+
+
+def test_dry_run_with_entries_paused_can_finish_live_sale(gamma, poly, monkeypatch):
+    from app import predict_review
+    signal_setup()
+    run(predict.go_live())
+    run(predict.run_once())
+    b = predict._open_bets()[0]
+    predict.go_dry()
+    config.set_many({"predict_pause_entries": True})
+
+    async def lost(self, *args):
+        FakeTrader.orders.append(args)
+        raise TimeoutError()
+
+    monkeypatch.setattr(FakeTrader, "sell", lost)
+    assert run(predict._exit_sale(b, .45, "sold")) is None
+    job = predict_review.pending()["111"]
+    assert job["side"] == "SELL"
+    assert run(predict._exit_sale(b, .45, "sold")) is None
+    assert len(FakeTrader.orders) == 2
+    db.run("UPDATE predict_prices SET closed=1, price=1")
+    assert not predict.settle()
+    predict_review.resolve("111", job["ref"], True, b["left_sh"], b["left_sh"]*.45, manual=True)
+    assert not predict.settle()
+    assert not predict._open_bets()
+    assert db.one("SELECT count(*) n FROM predict_trades WHERE side='SELL' AND mode='live'")["n"] == 1
+
+
+def test_stop_while_signing(gamma, poly, monkeypatch):
+    signal_setup()
+    run(predict.go_live())
+
+    async def interrupted(self, *args):
+        config.set_many({"predict_pause_entries": True})
+        self.before_post()
+        pytest.fail("Placed after pause")
+
+    monkeypatch.setattr(FakeTrader, "buy", interrupted)
+    run(predict.run_once())
+    assert not predict.predict_review.pending()
+    assert not db.one("SELECT 1 FROM predict_trades")

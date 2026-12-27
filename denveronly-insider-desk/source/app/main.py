@@ -131,6 +131,9 @@ async def lifespan(app: FastAPI):
         tasks = [asyncio.create_task(_loop(d, 2 + i * 3)) for i, d in enumerate(DESKS)]
         tasks.extend(asyncio.create_task(worker()) for worker in (lab.scan,lab.track,lab.stream,lab.delayed,lab.settlements,lab.refresh_books))
         db.log("desk", f"Insider Desk {__version__} started")
+        db.log("predict", f"mode={predict.kind()} enabled={predict.cfg('enabled')} "
+               f"pause_entries={predict.cfg('pause_entries')} follow_exit={predict.cfg('follow_exit')} "
+               f"lab={lab.cfg()['enabled']}")
     yield
     for t in tasks:
         t.cancel()
@@ -671,6 +674,12 @@ async def quant_view():
     return quant.report()
 
 
+@app.get("/api/predict/trials")
+async def paper_trials():
+    from . import trials
+    return trials.summary(lab.cfg()["enabled"])
+
+
 @app.get("/api/predict/ai")
 async def ai_view(paired: bool = True):
     return predict_ai.summary(paired)
@@ -746,6 +755,20 @@ async def predict_enable(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         db.kv_set("predict_fails", 0)
     db.log("predict", "PredictBOT turned " + ("on" if body.get("enabled") else "off") + " from the dashboard")
     BY_NAME["predict"].kick.set()
+    return await predict_view()
+
+
+@app.post("/api/predict/review")
+async def predict_review_order(body: dict = Body(...)):
+    """Record an operator-verified outcome only. No call to the trading client."""
+    from . import predict_review
+    if body.get("verified") is not True:
+        raise HTTPException(400, "Verify the execution with Polymarket first")
+    try:
+        predict_review.resolve(str(body.get("token")), body.get("ref"), body.get("filled"),
+                               float(body.get("shares", 0)), float(body.get("usd", 0)), manual=True)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(409, str(exc)) from None
     return await predict_view()
 
 

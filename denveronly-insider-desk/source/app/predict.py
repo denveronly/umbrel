@@ -1,4 +1,4 @@
-"""PREDICTBOT: bets only where several proven Polymarket wallets agree. Dry run only.
+"""PREDICTBOT: bets only where several proven Polymarket wallets agree. Separate simulated and live ledgers.
 
 Copying one wallet copies its swings. PredictBOT instead waits until several wallets with a long, green track record
 buy the same outcome within a few hours, gives that outcome a score out of 100 and bets a small, fixed share of its
@@ -42,7 +42,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-from . import config, db, net, predict_ai
+from . import config, db, net, predict_ai, predict_review, trials, wallets
 from .bots import brief
 from .bots import whales
 from .bots.whales import market_times, norm_leader, norm_trade, unwrap
@@ -161,10 +161,11 @@ def score(agree: list[dict[str, Any]], against: list[dict[str, Any]], *, fresh: 
     tim = {"pre": 10, "live": 4}.get(timing or "", 6)
     fr = 5 if fresh else 0
     lim = float(cfg("max_move"))
-    pr = 6 if move is None else 10 if move <= 0 else round(10 * _clip(1 - move / lim)) if lim > 0 else 0
+    if move is not None and move < 0 and cfg("max_drop"):
+        lim = min(lim, float(cfg("max_drop")))
+    pr = 6 if move is None else 10 if not move else round(10 * _clip(1 - abs(move) / lim)) if lim > 0 else 0
     parts = {"agree": a, "quality": qual, "conviction": conv, "timing": tim, "fresh": fr, "price": pr}
-    held = sum(1 for w in agree if w.get("holds"))
-    why = [f"{n - held} proven wallet{'s' if n - held != 1 else ''} bought it" + (f", {held} more still hold{'s' if held == 1 else ''} it" if held else "")
+    why = [f"{n} proven wallet{'s' if n != 1 else ''} bought it"
            + (f", {len(against)} on the other side" if against else "")
            + (": " + ", ".join(w.get("name") or "?" for w in agree[:6]) if agree else ""),
            f"their record: quality {round(100 * sum(w['q'] for w in agree) / n) if n else 0}/100",
@@ -396,7 +397,9 @@ def rule_run() -> dict[str, Any]:
     values = _OPTS.get() or opts()
     ignored = {"telegram", "enabled", "interval_s", "mode",
                "account" if mode == "dry" else "dry_balance"}
+    ignored.add("pause_entries")
     signature = {k: v for k, v in values.items() if k not in ignored}
+    signature["rules_version"] = 2
     key = "predict_series_" + mode
     run = db.kv_get(key, {})
     if run.get("config") != signature or run.get("strategy") != strategy:
@@ -517,6 +520,8 @@ def settle() -> list[dict[str, Any]]:
                     "SUM(CASE WHEN t.side='BUY' THEN t.shares ELSE 0 END) AS bought, p.price "
                     "FROM predict_trades t JOIN predict_prices p ON p.token_id=t.token_id AND p.closed=1 "
                     "GROUP BY t.token_id, t.mode HAVING net > 0.01"):
+        if r["mode"] == "live" and r["token_id"] in predict_review.pending():
+            continue
         px = _clip(float(r["price"] or 0))
         paid = round(r["net"] * px, 2)
         cost = r["net"] * (r["cost"] / r["bought"] if r["bought"] else 0)
@@ -536,6 +541,7 @@ CASH_EVERY = 60
 
 
 async def upkeep() -> None:
+    await predict_review.check()
     if kind() == "live" and db.now() - ((db.kv_get("predict_live_cash") or {}).get("ts") or 0) >= CASH_EVERY:
         await read_live_cash()
     try:
@@ -596,6 +602,8 @@ async def follow_exits() -> list[dict[str, Any]]:
     prices = {r["token_id"]: r for r in db.all("SELECT * FROM predict_prices")}
     sold = []
     for b in bets:
+        if b["mode"] == "live" and b["token_id"] in predict_review.pending():
+            continue
         k = f"{b['mode']}:{b['token_id']}"
         s = st.setdefault(k, {"peak": {}, "checked": 0, "out_since": None, "tries": 0})
         due = now - s["checked"] >= EXIT_EVERY or (s["out_since"] and now - s["out_since"] >= EXIT_CONFIRM_S)
@@ -640,8 +648,8 @@ async def _exit_sale(b: dict[str, Any], px: float, why: str) -> dict[str, Any] |
         try:
             with copytrade.use(account()):
                 async with copytrade._busy():
-                    res = await copytrade.LiveTrader(await copytrade.live_client()).sell(
-                        b["token_id"], shares, max(0.01, px - float(cfg("max_move"))), px)
+                    res = await predict_review.place(account(), "SELL", b["token_id"], shares,
+                                                     max(0.01, px - float(cfg("max_move"))), px, dict(b, reason=why))
         except Exception as e:
             res = {"ok": False, "error": f"{type(e).__name__}: {e}"[:300]}
         if not res.get("ok") or not float(res.get("shares") or 0):
@@ -653,7 +661,8 @@ async def _exit_sale(b: dict[str, Any], px: float, why: str) -> dict[str, Any] |
            "condition_id": b["condition_id"], "outcome": b["outcome"], "title": b["title"], "slug": b["slug"],
            "event_slug": b["event_slug"], "usd": round(usd, 4), "shares": round(shares, 4), "price": round(price, 4),
            "score": b["score"], "reason": why, "order_id": order_id}
-    db.run(f"INSERT INTO predict_trades({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
+    if b["mode"] != "live":
+        db.run(f"INSERT INTO predict_trades({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
     _log(f"{'LIVE ' if b['mode'] == 'live' else ''}sold {b['title']} · {b['outcome']} at {price * 100:.1f}¢ for ${usd:,.2f}: {why}")
     if cfg("telegram") and brief.configured():
         try:
@@ -679,8 +688,7 @@ def proven_wallets() -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any
 
 
 def candidates(proven: dict[str, dict[str, Any]], ranked: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    """Market outcomes that proven wallets bought inside the window (Whale Tracker's feed plus PredictBOT's own),
-    with the proven wallets that still hold the same outcome counted too. At least one must have bought lately."""
+    """Only purchases in the configured window count as votes. Old opposing positions can veto."""
     floor = db.now() - int(cfg("window_h")) * 3600
     names = {r["wallet"]: r["name"] for r in db.all("SELECT wallet, name FROM whale_wallets")}
     per: dict[str, dict[str, dict[str, dict[str, Any]]]] = defaultdict(lambda: defaultdict(dict))
@@ -691,9 +699,10 @@ def candidates(proven: dict[str, dict[str, Any]], ranked: dict[str, dict[str, An
     # its time as the title, so the wider pool's buys never counted).
     cols = "uid, wallet, condition_id, outcome, outcome_index, size, price, usd, ts, title, slug, event_slug"
     busy = bots()
+    now = db.now()
     for t in db.all(f"SELECT {cols} FROM whale_trades WHERE ts >= ? UNION ALL SELECT {cols} FROM predict_buys WHERE ts >= ? "
                     "ORDER BY ts", (floor, floor)):
-        if t["wallet"].lower() in busy:
+        if t["ts"] > now or t["wallet"].lower() in busy:
             continue
         if t["uid"] in seen:
             continue
@@ -720,10 +729,6 @@ def candidates(proven: dict[str, dict[str, Any]], ranked: dict[str, dict[str, An
                      for w, b in buyers.items() if w in proven and b["usd"] >= min_usd]
             if not agree:
                 continue   # nobody proven acted lately: nothing new to follow
-            for w, hld in holds[cond][outcome].items():
-                if all(a["wallet"] != w for a in agree):
-                    agree.append({"wallet": w, **proven[w], "usd": hld["usd"], "size": hld["usd"] / hld["avg_price"] if hld["avg_price"] else 0,
-                                  "first": None, "last": None, "holds": True})
             if len(agree) < need:
                 continue
             ids = {a["wallet"] for a in agree}
@@ -743,6 +748,16 @@ def candidates(proven: dict[str, dict[str, Any]], ranked: dict[str, dict[str, An
                         "fresh": fresh, "usd": usd, "whale_price": usd / size if size else None,
                         "first": min(a["first"] for a in bought), "last": max(a["last"] for a in bought)})
     return out
+
+
+def _asset_conflict(c):
+    group = trials.assets(c)
+    if not group:
+        return False
+    return any(group & trials.assets(row) for row in db.all("""
+        SELECT max(title) title, max(event_slug) event FROM predict_trades
+        WHERE mode=? GROUP BY token_id HAVING sum(CASE WHEN side='BUY' THEN shares ELSE -shares END) > 0.01
+    """, (kind(),)))
 
 
 def _open_in_event(slug: str) -> int:
@@ -811,11 +826,12 @@ async def _live_buy(token_id: str, usd: float, price: float, c: dict[str, Any], 
     """A real market order (fill-and-kill) through the chosen CopyBot's account, never above price + the run-up limit.
     Takes that CopyBot's lock, so its own orders and this one never cross."""
     from . import copytrade
-    worst = min(0.99, price + float(cfg("max_move")), (c.get("whale_price") or 1) + float(cfg("max_move")))
+    worst = min(0.99 if manual else float(cfg("max_price")), price + float(cfg("max_move")),
+                (c.get("whale_price") or 1) + float(cfg("max_move")))
     try:
         with copytrade.use(account()):
             async with copytrade._busy():
-                res = await copytrade.LiveTrader(await copytrade.live_client()).buy(token_id, usd, worst, price)
+                res = await predict_review.place(account(), "BUY", token_id, usd, worst, price, c, manual=manual)
     except Exception as e:
         res = {"ok": False, "error": f"{type(e).__name__}: {e}"[:300]}
     if res.get("ok") and float(res.get("shares") or 0) > 0:
@@ -826,7 +842,7 @@ async def _live_buy(token_id: str, usd: float, price: float, c: dict[str, Any], 
         return res
     if res.get("ok"):
         res = {"ok": False, "error": "nothing filled at or under " + f"{worst * 100:.1f}¢"}
-    if manual:
+    if manual or res.get("uncertain") or res.get("blocked") or predict_review.pending():
         return res   # you see it at once; it does not count toward switching PredictBOT off
     fails = int(db.kv_get("predict_fails") or 0) + 1
     db.kv_set("predict_fails", fails)
@@ -898,6 +914,8 @@ async def _run_once() -> str | None:
         raise
     except Exception as e:
         _log(f"could not check whether the wallets sold: {type(e).__name__}: {e}"[:300], "warn")
+    if config.get("predict_pause_entries") or (kind() == "live" and predict_review.pending()):
+        return "entries paused, monitoring exits"
     try:
         await refresh_pool()
     except net.Blocked:
@@ -923,14 +941,18 @@ async def _run_once() -> str | None:
     max_days, need = int(cfg("max_days")), int(cfg("min_score"))
     max_drop, per_event = float(cfg("max_drop")), int(cfg("max_per_event"))
     for c in sorted(fresh_cands, key=lambda c: -len(c["agree"])):
+        if config.get("predict_pause_entries") or (live and (not config.get("predict_enabled") or predict_review.pending())):
+            break
         m = info.get(c["condition_id"])
         side = side_of(m, c["outcome"], c.get("outcome_index")) if m else None
         times = market_times(m) if m else {"start_ts": None, "end_ts": None}
         price = side["price"] if side else None
         move = None if price is None or not c["whale_price"] else price - c["whale_price"]
         timing = None
-        if times.get("start_ts"):
-            timing = "pre" if c["last"] < times["start_ts"] else "live"
+        if times.get("start_ts") and times.get("start_kind") in ("event", "game"):
+            timing = "pre" if db.now() < times["start_ts"] else "live"
+        sport = (times.get("start_kind") == "game" or (m or {}).get("sportsMarketType")
+                 or wallets.category(c.get("title"), c.get("event_slug")) in ("sports", "esports"))
         sc, parts, why = score(c["agree"], c["against"], fresh=c["fresh"], move=move, timing=timing)
         skip = ""
         probability, source, cost = None, None, 0.0
@@ -944,6 +966,10 @@ async def _run_once() -> str | None:
             skip = "Polymarket did not list this market"
         elif m.get("closed") or m.get("active") is False:
             skip = "market closed"
+        elif sport and timing != "pre":
+            skip = "sport: game started or no confirmed start time"
+        elif _asset_conflict(c):
+            skip = "already exposed to this asset (BTC, ETH or SOL)"
         elif strategy != "AI" and sc < need:
             skip = f"score {sc} is under {need}"
         elif not live and not predict_ai.decide(strategy, sc >= need, probability, cost):
@@ -973,7 +999,13 @@ async def _run_once() -> str | None:
                 skip = "not enough " + ("cash in the Polymarket account" if live else "dry-run cash") + " left"
         fill_res: dict[str, Any] = {}
         if not skip and live:
-            fill_res = await _live_buy(side["token_id"], usd, price, c)
+            pid = _pick(c, score=sc, parts=json.dumps(parts), reasons=json.dumps(why), price=price,
+                        token_id=side["token_id"], decision="pending", why="Sending order")
+            data = dict(c, pick_id=pid, rule_run=series["id"], score=sc, game_start=times.get("start_ts") if sport else None,
+                        reason=f"score {sc}: " + "; ".join(why[:2]))
+            fill_res = await _live_buy(side["token_id"], usd, price, data)
+            if side["token_id"] in predict_review.pending():
+                break
             if not fill_res.get("ok"):
                 skip = "order failed: " + str(fill_res.get("error") or "no answer")
         pid = _pick(c, score=sc, parts=json.dumps(parts), reasons=json.dumps(why), price=price,
@@ -991,7 +1023,8 @@ async def _run_once() -> str | None:
                "outcome": c["outcome"], "title": c.get("title") or "", "slug": c.get("slug") or "", "event_slug": c.get("event_slug") or "",
                "usd": usd, "shares": shares, "price": fill, "score": sc,
                "reason": f"score {sc}: " + "; ".join(why[:2]), "order_id": fill_res.get("order_id") or ""}
-        db.run(f"INSERT INTO predict_trades({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
+        if not live:
+            db.run(f"INSERT INTO predict_trades({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
         db.run("INSERT INTO predict_prices(token_id,condition_id,price,closed,ts) VALUES(?,?,?,0,?) ON CONFLICT(token_id) "
                "DO UPDATE SET price=excluded.price, ts=excluded.ts", (side["token_id"], c["condition_id"], price, db.now()))
         cash -= usd
@@ -1019,6 +1052,8 @@ async def manual_bet(pick_id: int, usd: float) -> dict[str, Any]:
 
 
 async def _manual_bet(pick_id: int, usd: float) -> dict[str, Any]:
+    if config.get("predict_pause_entries") or (kind() == "live" and (not config.get("predict_enabled") or predict_review.pending())):
+        raise ValueError("Entries stopped or pending review")
     pick = db.one("SELECT * FROM predict_picks WHERE id=?", (pick_id,))
     if not pick:
         raise LookupError("no such scored outcome")
@@ -1045,8 +1080,11 @@ async def _manual_bet(pick_id: int, usd: float) -> dict[str, Any]:
         raise ValueError(f"only ${p['cash']:,.2f} left in " + ("the Polymarket account" if live else "the dry run"))
     c = {"whale_price": pick["whale_price"], "agree": json.loads(pick["wallets"] or "[]")}
     if live:
-        res = await _live_buy(side["token_id"], usd, price, {"whale_price": None}, manual=True)
+        data = dict(pick, pick_id=pick_id, whale_price=None, reason="your own bet")
+        res = await _live_buy(side["token_id"], usd, price, data, manual=True)
         if not res.get("ok"):
+            if predict_review.pending():
+                raise RuntimeError("Order unconfirmed. Check Polymarket before retrying.")
             raise RuntimeError("Polymarket did not fill the order: " + str(res.get("error") or "no answer"))
         usd, fill, shares, order_id = float(res["usd"]), float(res["price"] or price), float(res["shares"]), res.get("order_id") or ""
     else:
@@ -1056,7 +1094,8 @@ async def _manual_bet(pick_id: int, usd: float) -> dict[str, Any]:
            "outcome": pick["outcome"], "title": pick["title"] or "", "slug": pick["slug"] or "", "event_slug": pick["event_slug"] or "",
            "usd": usd, "shares": shares, "price": fill, "score": pick["score"],
            "reason": f"your own bet (score {pick['score']})", "order_id": order_id}
-    db.run(f"INSERT INTO predict_trades({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
+    if not live:
+        db.run(f"INSERT INTO predict_trades({','.join(row)}) VALUES({','.join('?' * len(row))})", tuple(row.values()))
     db.run("INSERT INTO predict_prices(token_id,condition_id,price,closed,ts) VALUES(?,?,?,0,?) ON CONFLICT(token_id) "
            "DO UPDATE SET price=excluded.price, ts=excluded.ts", (side["token_id"], pick["condition_id"], price, db.now()))
     db.run("UPDATE predict_picks SET decision='bet', why='your own bet', updated_ts=? WHERE id=?", (db.now(), pick_id))
@@ -1333,7 +1372,9 @@ def _view() -> dict[str, Any]:
     proven, ranked = proven_wallets()
     bt = db.kv_get("predict_backtest")
     hist = db.one("SELECT COUNT(*) AS n, COUNT(DISTINCT wallet) AS w, MIN(ts) AS t FROM predict_history")
-    return {"forward": forward_results(), "strategy": predict_ai.selected(), "enabled": bool(cfg("enabled")), "mode": p["mode"], "account": _acct_label(),
+    return {"live_exits": bool(cfg("follow_exit") and any(b["mode"] == "live" for b in _open_bets())),
+            "paused": cfg("pause_entries"), "reviews": list(predict_review.pending().values()),
+            "forward": forward_results(), "strategy": predict_ai.selected(), "enabled": bool(cfg("enabled")), "mode": p["mode"], "account": _acct_label(),
             "live_cash_ts": (db.kv_get("predict_live_cash") or {}).get("ts"), "portfolio": p, "held": held, "history": history(),
             "picks": picks, "trades": trades, "max": MAX,
             "proven": sorted(({"wallet": w, **v} for w, v in proven.items()), key=lambda x: -x["q"]), "ranked": len(ranked),

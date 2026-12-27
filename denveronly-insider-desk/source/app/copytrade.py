@@ -1855,7 +1855,7 @@ async def _check_soon() -> None:
         await check_reviews(force=True)
 
 
-async def _order_outcome(client: Any, job: dict[str, Any], tok: str) -> tuple[bool | None, float, float, str]:
+async def _order_outcome(client: Any, job: dict[str, Any], tok: str, *, require_order=False) -> tuple[bool | None, float, float, str]:
     """What became of one order, read from Polymarket: (filled, shares, usd, note). filled None = not certain yet.
 
     Only certainty changes the ledger: a fill needs trades of this very order, all of them settled and adding up
@@ -1870,6 +1870,8 @@ async def _order_outcome(client: Any, job: dict[str, Any], tok: str) -> tuple[bo
     except sdk.RequestRejectedError as exc:
         if getattr(exc, "status", None) != 404:
             raise
+    if require_order and order is None:
+        return None, 0.0, 0.0, "order unavailable"
     fills: dict[str, tuple[str, float, float]] = {}
     pages = client.list_account_trades(token_id=tok, after=str(int(job["ts"]) - 120))
     async for page in pages:
