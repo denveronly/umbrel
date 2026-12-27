@@ -4,7 +4,7 @@ name: Insider Desk
 tagline: Desks that read insider, Congress, whale and crypto moves and ping Telegram
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-insider-desk/assets/icon.png
 category: finance
-version: "1.20.2"
+version: "1.21.0"
 port: 60088
 description: >-
   Insider Desk watches public record feeds around the clock and pings Telegram
@@ -44,6 +44,8 @@ repo: https://github.com/denveronly/umbrel/tree/main/denveronly-insider-desk/sou
 support: https://github.com/denveronly/umbrel/issues
 gallery: []
 releaseNotes: >-
+  1.21.0 — PredictBOT counts purchases within the chosen window, reduces scores for price changes in either direction, skips sports without a confirmed future start and limits automatic entries to one open position per BTC, ETH and SOL. Pause new entries while keeping exits active. Unconfirmed orders block new live entries pending review. Compare Conservative, Specialist and Smart Hybrid in Strategy Lab simulations on the PredictBOT tab. Existing positions and mode are preserved.
+
   1.20.2: CopyBot now asks Polymarket by itself what became of a real order that was not confirmed at once (common in sports markets), and writes the result to its ledger. The warning is clearer, no longer red in dry run, and has a Check Polymarket button.
 
 
