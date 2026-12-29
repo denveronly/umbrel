@@ -80,7 +80,7 @@
 <div class="card" id="settings">
   <h2 style="margin-top:0">🤖 {{ _("Telegram-бот") }}{% if c.username %} <a href="https://t.me/{{ c.username }}" target="_blank" rel="noopener" style="font-weight:400">@{{ c.username }}</a>{% endif %}</h2>
   {% if key_lost %}<p class="flash">{{ _("Токен не читается (сменился ключ) — введите его заново.") }}</p>{% endif %}
-  {% if not ai_ok %}<p class="flash">{{ _("ИИ не настроен: оплаты бот возьмёт только в виде «свет 1250 грн», а фото и видео прочитать не сможет. Включите в Настройки → ИИ.") }}</p>{% endif %}
+  {% if not ai_via %}<p class="flash">{{ _("ИИ не настроен: оплаты бот возьмёт только в виде «свет 1250 грн», а фото и видео прочитать не сможет. Включите в Настройки → ИИ.") }}</p>{% else %}<p class="muted">🧠 {{ _("Фото и видео читает") }}: <b>{{ _("Claude Code по подписке") if ai_via == 'cc' else _("Claude по API-ключу") }}</b></p>{% endif %}
   <ol class="muted">
     <li>{{ _("В Telegram откройте @BotFather → /newbot и вставьте токен сюда. Для каждого объекта нужен отдельный бот.") }}</li>
     <li>{{ _("Добавьте бота в группу и сделайте его администратором, иначе Telegram не покажет ему обычные сообщения.") }}</li>
