@@ -31,6 +31,7 @@ import ha
 import whatsapp
 import homeel
 import homegas
+import hbot
 import naftogaz
 import isp
 import notes
@@ -59,6 +60,7 @@ ha.init_app(app)
 whatsapp.init_app(app)
 homeel.init_app(app)
 homegas.init_app(app)
+hbot.init_app(app)
 naftogaz.init_app(app)
 isp.init_app(app)
 notes.init_app(app)
@@ -115,7 +117,7 @@ def plain(x):
 
 
 # розділи, на які можна повернутись після перемикання об'єкта (картки конкретних записів — ні: в іншого об'єкта свої id)
-SITE_SECTIONS = ("/isp", "/banks", "/notes", "/", "/home", "/gas", "/naftogaz", "/ha", "/tenants", "/readings", "/services", "/lines", "/acts", "/economics", "/warehouses", "/ai",
+SITE_SECTIONS = ("/isp", "/banks", "/notes", "/", "/home", "/gas", "/journal", "/naftogaz", "/ha", "/tenants", "/readings", "/services", "/lines", "/acts", "/economics", "/warehouses", "/ai",
                  "/logs", "/settings", "/companies", "/users")
 
 
@@ -130,8 +132,8 @@ def switch_site(sid):
     sec = "/" + nxt.split("?")[0].strip("/").split("/")[0]
     sec = sec if sec in SITE_SECTIONS else "/"
     if SITES[sid].get("kind") == "home":             # «Дім» — лише електрика, HA і налаштування
-        sec = sec if sec in ("/home", "/gas", "/naftogaz", "/ha", "/notes", "/settings", "/logs", "/users") else "/home"
-    elif sec in ("/home", "/gas", "/naftogaz"):
+        sec = sec if sec in ("/home", "/gas", "/journal", "/naftogaz", "/ha", "/notes", "/settings", "/logs", "/users") else "/home"
+    elif sec in ("/home", "/gas", "/journal", "/naftogaz"):
         sec = "/"
     resp = redirect(sec + ("?view=" + request.args["view"] if sec == "/tenants" and request.args.get("view") else ""))
     resp.set_cookie(SITE_COOKIE, sid, max_age=31536000, samesite="Lax")

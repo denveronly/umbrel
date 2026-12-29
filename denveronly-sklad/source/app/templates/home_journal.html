@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}{{ _("Журнал") }}{% endblock %}
+{% block head %}
+<style>
+.jrow { border-bottom: 1px solid var(--line); }
+.jrow > summary { display: grid; grid-template-columns: 92px 1.4fr 1fr 1fr auto; gap: 10px; align-items: center; padding: 9px 12px; cursor: pointer; list-style: none; }
+.jrow > summary::-webkit-details-marker { display: none; }
+.jrow > summary:hover { background: var(--accent-soft); }
+.jrow .v { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.jrow small { color: var(--muted); display: block; }
+.jrow form, .jadd { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; padding: 10px 12px; }
+.jrow form input, .jrow form select, .jadd input, .jadd select { width: 130px; }
+.jph { display: flex; gap: 6px; padding: 0 12px 10px; flex-wrap: wrap; } .jph img { height: 150px; border-radius: 8px; border: 1px solid var(--line); }
+@media (max-width: 700px) { .jrow > summary { grid-template-columns: 1fr auto; } }
+</style>
+{% endblock %}
+{% macro fields(r) %}
+  <label>{{ _("Дата") }}<input type="date" name="entry_date" value="{{ r.entry_date if r else today }}" required></label>
+  {% if not r or r.kind == 'payment' %}
+  <label>{{ _("Вид") }}<select name="category">{% for k, v in cats.items() %}<option value="{{ k }}" {{ 'selected' if (r and r.category == k) or (not r and tab_cat == k) }}>{{ v[0] }} {{ _(v[1]) }}</option>{% endfor %}</select></label>
+  <label>{{ _("Кому") if kind == 'salary' else _("За что") }}<input name="title" value="{{ r.title or '' if r else '' }}"></label>
+  <label>{{ _("Сумма, грн") }}<input name="amount" inputmode="decimal" value="{{ r.amount|plain if r else '' }}" required></label>
+  {% elif r.category == 'electricity' %}
+  <label>☀ {{ _("День") }}<input name="day" inputmode="decimal" value="{{ (r.day if r.day is not none else r.value)|plain }}"></label>
+  <label>🌙 {{ _("Ночь") }}<input name="night" inputmode="decimal" value="{{ r.night|plain }}"></label>
+  {% else %}
+  <label>{{ _("Показание") }}<input name="value" inputmode="decimal" value="{{ r.value|plain }}"></label>
+  {% endif %}
+  {% if meters and (not r or r.kind == 'payment' or r.category == 'gas') %}<label>{{ _("Счётчик газа") }}<select name="meter_id"><option value="">—</option>{% for m in meters %}<option value="{{ m.id }}" {{ 'selected' if r and r.meter_id == m.id }}>{{ m.name }}</option>{% endfor %}</select></label>{% endif %}
+  {% if tab_cat %}<input type="hidden" name="tab" value="{{ kind }}">{% endif %}
+  <label>{{ _("За месяц") }}<input type="month" name="period" value="{{ r.period or '' if r else '' }}"></label>
+{% endmacro %}
+{% block content %}
+<div class="row"><h1 style="margin:0">{% if kind == 'salary' %}👷 {{ _("Зарплата") }}{% elif kind == 'expense' %}💸 {{ _("Расходы") }}{% else %}📒 {{ _("Журнал") }}{% endif %} <span class="muted" style="font-weight:400">· {{ site_name }}</span></h1><span class="spacer"></span>
+  {% if years|length > 1 %}<form method="get" class="row"><input type="hidden" name="kind" value="{{ kind }}">
+    <select name="year" onchange="this.form.submit()" style="width:auto">{% for y in years %}<option {{ 'selected' if y == year }}>{{ y }}</option>{% endfor %}</select></form>{% endif %}</div>
+<p class="muted">{{ _("Оплаты и показания, которые бот взял из группы Telegram. Оплаты света и газа и показания сразу попадают в таблицы «Электроэнергия» и «Газ».") }}</p>
+
+{% if not c.enabled or not c.chat %}<div class="card">🤖 {{ _("Бот ещё не подключён.") }} {% if is_admin %}<a href="{{ url_for('hbot.page') }}#settings">{{ _("Подключить") }} ↓</a>{% endif %}</div>
+{% elif st.error %}<div class="card"><span class="badge warnb">Telegram</span> {{ st.error }}</div>{% endif %}
+
+<div class="tabs"><a href="{{ url_for('hbot.page') }}" class="{{ 'on' if kind == 'payment' }}">💳 {{ _("Все оплаты") if tabs_on else _("Оплаты") }}</a>
+  {% if tabs_on %}<a href="{{ url_for('hbot.page', kind='salary') }}" class="{{ 'on' if kind == 'salary' }}">👷 {{ _("Зарплата") }}</a>
+  <a href="{{ url_for('hbot.page', kind='expense') }}" class="{{ 'on' if kind == 'expense' }}">💸 {{ _("Расходы") }}</a>{% endif %}
+  <a href="{{ url_for('hbot.page', kind='reading') }}" class="{{ 'on' if kind == 'reading' }}">📷 {{ _("Показания") }}</a>
+  {% if pend %}<span class="badge warnb" style="align-self:center">{{ _("ждут подтверждения") }}: {{ pend }}</span>{% endif %}</div>
+
+{% if kind != 'reading' %}
+<div class="kpis">
+  <div class="kpi"><small class="muted">{{ period_label(cur) }}</small><b>{{ money(month_sum) }}</b><small class="muted">{{ _("грн") }}</small></div>
+  <div class="kpi"><small class="muted">{{ _("Всего") }} {{ year }}</small><b>{{ money(total) }}</b><small class="muted">{{ _("грн") }}</small></div>
+  {% if kind == 'payment' %}{% for k, v in cats.items() %}<div class="kpi"><small class="muted">{{ v[0] }} {{ _(v[1]) }} {{ year }}</small><b>{{ money(totals[k]) }}</b><small class="muted">{{ _("грн") }}</small></div>{% endfor %}{% endif %}
+</div>
+{% if months %}<div class="card" style="padding:0;overflow:auto"><table>
+  <thead><tr><th>{{ _("Месяц") }}</th>{% for p in people %}<th class="n">{{ p }}</th>{% endfor %}<th class="n">{{ _("Всего") }}</th></tr></thead>
+  <tbody>{% for p, cells, sum in months %}<tr><td><b>{{ period_label(p) }}</b></td>{% for n in people %}<td class="n">{{ money(cells[n]) if n in cells else '' }}</td>{% endfor %}<td class="n"><b>{{ money(sum) }}</b></td></tr>{% endfor %}</tbody></table></div>{% endif %}
+<details class="card"><summary>＋ {{ _("Добавить оплату") }}</summary>
+  <form method="post" action="{{ url_for('hbot.save') }}" class="jadd">{{ fields(none) }}<button>{{ _("Добавить") }}</button></form></details>
+{% endif %}
+
+<div class="card" style="padding:0">
+{% for r in rows %}
+  <details class="jrow"><summary>
+    <span>{{ r.entry_date|dmy }}</span>
+    <span>{{ cats[r.category][0] }} {{ ((_("Зарплата") ~ " · " ~ r.title if r.title != "Зарплата" else _("Зарплата")) if r.category == "salary" and r.title else (r.title or _(cats[r.category][1]))) if r.kind == 'payment' else _(cats[r.category][1]) }}{% if r.meter_id %} · {{ meter_name(r.meter_id) }}{% endif %}
+      {% if r.note %}<small>{{ r.note }}</small>{% endif %}</span>
+    <span>{{ period_label(r.period) if r.period else '' }}<small>{{ r.author or '' }}</small></span>
+    <span class="v">{{ values(r) }}</span>
+    <span>{% if r.status == 'pending' %}<span class="badge warnb">{{ _("проверьте") }}</span>{% elif r.applied %}<span class="badge">{{ _("в таблице") }}</span>{% else %}<span class="badge off">{{ _("в журнале") }}</span>{% endif %}</span></summary>
+    {% if r.raw %}<p class="muted" style="margin:6px 12px">💬 {{ r.raw }}</p>{% endif %}
+    {% if r.photos %}<div class="jph">{% for p in r.photos|fromjson %}<a href="{{ url_for('hbot.photo', name=p) }}" target="_blank"><img loading="lazy" src="{{ url_for('hbot.photo', name=p) }}" alt="{{ _('Фото') }}"></a>{% endfor %}</div>{% endif %}
+    <form method="post" action="{{ url_for('hbot.save') }}"><input type="hidden" name="id" value="{{ r.id }}">{{ fields(r) }}
+      <button>{{ _("Подтвердить") if r.status == 'pending' else _("Сохранить") }}</button>
+      <button class="danger" name="delete" value="1" formnovalidate onclick="return confirm({{ _('Удалить запись? Из таблицы она тоже уйдёт.')|tojson }})">{{ _("Удалить") }}</button></form>
+  </details>
+{% else %}<p class="muted" style="padding:12px">{{ _("Записей ещё нет.") }}</p>{% endfor %}
+</div>
+
+{% if is_admin and not tab_cat %}
+<div class="card" id="settings">
+  <h2 style="margin-top:0">🤖 {{ _("Telegram-бот") }}{% if c.username %} <a href="https://t.me/{{ c.username }}" target="_blank" rel="noopener" style="font-weight:400">@{{ c.username }}</a>{% endif %}</h2>
+  {% if key_lost %}<p class="flash">{{ _("Токен не читается (сменился ключ) — введите его заново.") }}</p>{% endif %}
+  {% if not ai_ok %}<p class="flash">{{ _("ИИ не настроен: оплаты бот возьмёт только в виде «свет 1250 грн», а фото и видео прочитать не сможет. Включите в Настройки → ИИ.") }}</p>{% endif %}
+  <ol class="muted">
+    <li>{{ _("В Telegram откройте @BotFather → /newbot и вставьте токен сюда. Для каждого объекта нужен отдельный бот.") }}</li>
+    <li>{{ _("Добавьте бота в группу и сделайте его администратором, иначе Telegram не покажет ему обычные сообщения.") }}</li>
+    <li>{% if c.chat %}✓ {{ _("Группа") }}: <b>{{ c.chat_title }}</b>{% elif c.code and c.enabled %}{{ _("Напишите в группе") }}: <code style="font-size:16px;user-select:all">/link {{ c.code }}</code>{% else %}{{ _("Сохраните токен — здесь появится код для группы.") }}{% endif %}</li>
+  </ol>
+  <form method="post" action="{{ url_for('hbot.save_settings') }}" class="grid" autocomplete="off">
+    <label class="check full"><input type="checkbox" name="enabled" value="1" {{ 'checked' if c.enabled or not c.has_token }}> {{ _("бот включён") }}</label>
+    <label>{{ _("Токен бота") }}<input type="password" name="token" autocomplete="new-password" placeholder="{{ '•••••••• ' ~ _('сохранён — оставьте пустым') if c.has_token else '123456:ABC…' }}"></label>
+    <label>{{ _("Показания до этого числа — за прошлый месяц") }}<input type="number" name="day" min="0" max="28" value="{{ c.day }}"></label>
+    <div class="full row" style="gap:8px;flex-wrap:wrap">
+      <button class="sm" name="action" value="save">{{ _("Сохранить") }}</button>
+      {% if c.chat %}<button class="sm ghost" name="action" value="test">{{ _("Проверить связь") }}</button>
+      <button class="sm ghost" name="action" value="unlink">{{ _("Отвязать группу") }}</button>{% endif %}
+      {% if st.time %}<span class="muted">{{ _("на связи") }}: {{ st.time|replace('T', ' ') }}</span>{% endif %}</div>
+  </form>
+</div>
+{% endif %}
+{% endblock %}
