@@ -11,6 +11,8 @@
 .jrow small { color: var(--muted); display: block; }
 .jrow form, .jadd { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; padding: 10px 12px; }
 .jrow form input, .jrow form select, .jadd input, .jadd select { width: 130px; }
+.srow { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; padding: 9px 0; border-top: 1px solid var(--line); }
+.srow small { display: block; } .sbtn { display: flex; flex-wrap: wrap; gap: 6px; }
 .jph { display: flex; gap: 6px; padding: 0 12px 10px; flex-wrap: wrap; } .jph img { height: 150px; border-radius: 8px; border: 1px solid var(--line); }
 @media (max-width: 700px) { .jrow > summary { grid-template-columns: 1fr auto; } }
 </style>
@@ -44,7 +46,22 @@
   {% if tabs_on %}<a href="{{ url_for('hbot.page', kind='salary') }}" class="{{ 'on' if kind == 'salary' }}">👷 {{ _("Зарплата") }}</a>
   <a href="{{ url_for('hbot.page', kind='expense') }}" class="{{ 'on' if kind == 'expense' }}">💸 {{ _("Расходы") }}</a>{% endif %}
   <a href="{{ url_for('hbot.page', kind='reading') }}" class="{{ 'on' if kind == 'reading' }}">📷 {{ _("Показания") }}</a>
-  {% if pend %}<span class="badge warnb" style="align-self:center">{{ _("ждут подтверждения") }}: {{ pend }}</span>{% endif %}</div>
+  {% if pend %}<a href="#sort" class="badge warnb" style="align-self:center">{{ _("ждут подтверждения") }}: {{ pend }}</a>{% endif %}</div>
+
+{% if sort %}<div class="card" id="sort">
+  <h2 style="margin-top:0">❓ {{ _("Куда записать?") }}</h2>
+  <p class="muted">{{ _("Бот не уверен в этих записях. Одинаковые сообщения собраны вместе и записываются одним нажатием.") }}</p>
+  {% for x in sort %}{% set r = x.r %}<form method="post" action="{{ url_for('hbot.sort') }}" class="srow"><input type="hidden" name="ids" value="{{ x.ids }}">
+    <span><b>{{ values(r) }}</b>{% if x.n > 1 %} ×{{ x.n }}{% endif %}{% if r.raw %} · 💬 {{ r.raw }}{% endif %}
+      <small class="muted">{{ r.entry_date|dmy }}{% if x.last != r.entry_date %} – {{ x.last|dmy }}{% endif %} · {{ r.author or '' }}{% if r.note %} · {{ r.note }}{% endif %}</small></span>
+    <span class="sbtn">{% if r.ask == 'cat' %}
+      <button class="sm" name="to" value="salary">👷 {{ _("Зарплата") }}</button><button class="sm" name="to" value="other">💸 {{ _("Расходы") }}</button>
+      <button class="sm ghost" name="to" value="electricity">⚡ {{ _("Оплата света") }}</button><button class="sm ghost" name="to" value="gas">🔥 {{ _("Оплата газа") }}</button>
+      {% if x.bare %}<button class="sm ghost" name="to" value="meter">📷 {{ _("Показание света") }}</button>{% endif %}
+      {% elif r.ask == 'confirm' %}<button class="sm" name="to" value="ok">{{ _("Подтвердить") }}</button>{% endif %}
+      {% if r.ask != 'cat' %}<a class="btn sm ghost" href="{{ url_for('hbot.page', kind='reading' if r.kind == 'reading' else 'payment', year=r.entry_date[:4]) }}#r{{ r.id }}">{{ _("Открыть") }}</a>{% endif %}
+      <button class="sm danger" name="to" value="no">{{ _("Не записывать") }}</button></span></form>{% endfor %}
+</div>{% endif %}
 
 {% if kind != 'reading' %}
 <div class="kpis">
@@ -61,7 +78,7 @@
 
 <div class="card" style="padding:0">
 {% for r in rows %}
-  <details class="jrow"><summary>
+  <details class="jrow" id="r{{ r.id }}"><summary>
     <span>{{ r.entry_date|dmy }}</span>
     <span>{{ cats[r.category][0] }} {{ ((_("Зарплата") ~ " · " ~ r.title if r.title != "Зарплата" else _("Зарплата")) if r.category == "salary" and r.title else (r.title or _(cats[r.category][1]))) if r.kind == 'payment' else _(cats[r.category][1]) }}{% if r.meter_id %} · {{ meter_name(r.meter_id) }}{% endif %}
       {% if r.note %}<small>{{ r.note }}</small>{% endif %}</span>
@@ -100,7 +117,7 @@
 </div>
 <div class="card" id="import">
   <h2 style="margin-top:0">📥 {{ _("Старые сообщения группы") }}</h2>
-  <p class="muted">{{ _("Бот не видит то, что было до его добавления. В Telegram Desktop откройте группу → ⋮ → «Экспорт истории чата», отметьте фото и видео, увеличьте лимит размера, формат — JSON. Затем выберите здесь папку экспорта.") }}</p>
+  <p class="muted">{{ _("Бот не видит то, что было до его добавления. В Telegram Desktop откройте группу → ⋮ → «Экспорт истории чата», отметьте фото и видео, увеличьте лимит размера; формат подойдёт любой, JSON или HTML. Затем выберите здесь папку экспорта.") }}</p>
   <p class="muted">{{ _("Месяцы, которые уже заполнены в таблицах, не меняются: такие записи останутся только в журнале. Повторная загрузка дублей не создаёт.") }}</p>
   <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
     <label>{{ _("Начиная с даты (необязательно)") }}<input type="date" id="imsince" style="width:160px"></label>
@@ -113,11 +130,11 @@
 <script>
 (() => {
   const $ = id => document.getElementById(id), T = {{ {
-    'nojson': _("В папке нет result.json. Экспортируйте чат в формате JSON, а не HTML."), 'send': _("Загружаю файлы"), 'found': _("найдено записей"),
+    'nojson': _("В папке нет result.json или messages.html. Выберите папку экспорта целиком."), 'send': _("Загружаю файлы"), 'found': _("найдено записей"),
     'proc': _("Обработано сообщений"), 'done': _("Готово"), 'bad': _("не прочитано"), 'lost': _("фото и видео нет в экспорте"), 'wait': _("ИИ недоступен, повторю через 15 минут"),
     'undo': _("Удалить всё, что загружено из экспорта? Таблицы вернутся к прежним значениям."), 'fail': _("Не удалось загрузить")}|tojson }};
   let busy = false, seen = false;
-  const post = async (url, data) => { const f = new FormData(); for (const k in data) f.append(k, data[k]); const r = await fetch(url, {method: 'POST', body: f}); return r.json(); };
+  const post = async (url, data) => { const f = new FormData(); for (const k in data) for (const v of [].concat(data[k])) f.append(k, v); const r = await fetch(url, {method: 'POST', body: f}); return r.json(); };
   function show(p) {
     if (!p.total) return;
     let t = p.running || p.left ? `${T.proc}: ${p.done} / ${p.total - p.upload}` : T.done;
@@ -134,13 +151,16 @@
   }
   $('imdir').onchange = async () => {
     const files = [...$('imdir').files]; $('imdir').value = '';
-    const main = files.filter(f => f.name === 'result.json').sort((a, b) => a.webkitRelativePath.length - b.webkitRelativePath.length)[0];
+    const top = n => files.filter(f => f.name === n).sort((a, b) => a.webkitRelativePath.length - b.webkitRelativePath.length)[0];
+    const main = top('result.json') || top('messages.html');
     if (!main) { $('imst').textContent = T.nojson; return; }
-    const root = main.webkitRelativePath.slice(0, -'result.json'.length), map = new Map(files.map(f => [f.webkitRelativePath.slice(root.length), f]));
+    const root = main.webkitRelativePath.slice(0, -main.name.length), map = new Map(files.map(f => [f.webkitRelativePath.slice(root.length), f]));
+    const num = p => +(p.match(/\d+/) || [1])[0];
+    const pages = main.name === 'result.json' ? [main] : [...map.keys()].filter(p => /^messages\d*\.html$/.test(p)).sort((a, b) => num(a) - num(b)).map(p => map.get(p));
     busy = true;
     const beforeunload = e => e.preventDefault(); window.addEventListener('beforeunload', beforeunload);
     try {
-      const args = {file: main, since: $('imsince').value};
+      const args = {file: pages, since: $('imsince').value};
       let r = await post({{ url_for('hbot_import.start_upload')|tojson }}, args);
       if (r.confirm) { if (!confirm(r.confirm)) return; r = await post({{ url_for('hbot_import.start_upload')|tojson }}, {...args, force: 1}); }
       if (r.error) { $('imst').textContent = r.error; return; }

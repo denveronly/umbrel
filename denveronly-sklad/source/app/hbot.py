@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS home_journal (
     value REAL,                      -- показник газу або електрики, поки зона невідома (ask='zone')
     meter_id INTEGER,                -- лічильник газу
     status TEXT NOT NULL,            -- ok | pending | cancelled
-    ask TEXT,                        -- що питаємо: confirm | meter | zone | order
+    ask TEXT,                        -- що питаємо: confirm | cat | meter | zone | order
     applied INTEGER NOT NULL DEFAULT 0,  -- 1 — внесено в таблицю об'єкта
     prev TEXT,                       -- JSON: що було в таблиці до внесення (для скасування)
     note TEXT, raw TEXT, author TEXT, photos TEXT,
@@ -356,7 +356,7 @@ def settle(eid, who):
     elif e["category"] == "gas" and not e["meter_id"]:
         ask, note = "meter", ""
     else:
-        ask, note = (e["ask"] if e["ask"] == "confirm" else None), e["note"] or ""
+        ask, note = (e["ask"] if e["ask"] in ("confirm", "cat") else None), e["note"] or ""
     db.execute("UPDATE home_journal SET status='pending', ask=?, note=? WHERE id=?", (ask, note or None, eid))
     db.commit()
     if ask is None:
@@ -440,10 +440,12 @@ TEXT_PROMPT = """Повідомлення з групи, де власник д�
 Випиши лише ЗДІЙСНЕНІ оплати та показники лічильників. Плани («треба оплатити 500»), питання, ціни, рахунки, час, телефони — не оплати.
 Кожна оплата — окремий елемент. Зарплата, аванс, премія працівнику (охоронцю, прибиральниці…) -> salary.
 Короткий запис «сума + за що» («6000 бензин», «продукти 850») — це здійснена витрата: other, title «Бензин», «Продукти». Не вигадуй того, чого немає в тексті.
+Сума з ім'ям людини («9000 женя») або «наличка», «готівка» — це виплачена зарплата: salary, title — ім'я (без імені — «Зарплата»). Уже відомі працівники: {people}; пиши ім'я так само.
+Якщо це оплата, але неясно, куди її віднести, постав "sure": false — власника перепитають.
 Відповідай ЛИШЕ JSON:
 {{"items": [
  {{"type": "payment", "category": "electricity|gas|salary|other", "title": "<за що, коротко, українською; для salary — лише кому: ім'я або посада в називному відмінку>", "amount": 1250.50,
-   "date": "YYYY-MM-DD або null", "period": "YYYY-MM або null — за який місяць, лише якщо названо", "gas_meter_id": null}},
+   "date": "YYYY-MM-DD або null", "period": "YYYY-MM або null — за який місяць, лише якщо названо", "gas_meter_id": null, "sure": true}},
  {{"type": "reading", "utility": "electricity|gas", "zone": "day|night|t1|t2 або null", "value": 12345.6,
    "period": "YYYY-MM або null", "gas_meter_id": null}}]}}
 Якщо нічого з цього немає — {{"items": []}}."""
@@ -504,6 +506,28 @@ def parse_simple(text):
     return items
 
 
+CASH = r"(?:налич\w*|нал|готівк\w*|кеш)"
+SUM_RE = re.compile(rf"\s*(?:{CASH}[\s,.:—-]*)?({NUM})\s*(?:грн|гривень|гривні|гривен|₴)?[\s,.]*(?:{CASH})?[\s.!]*", re.I)
+
+
+def parse_bare(text):
+    """«9000», «9000 наличка» -> зарплата: так її пише власник. Некругле число без слів — питаємо, що це. None — тут не лише сума."""
+    m = SUM_RE.fullmatch(text)
+    if not m:
+        return None
+    v = _f(m.group(1)) or 0
+    if m.group(1).startswith("0") or not 100 <= v < 1e6:
+        return []                                          # «15», номер телефону
+    sure = bool(re.search(CASH, text, re.I)) or (v % 1000 == 0 and v <= 100000)
+    return [{"type": "payment", "category": "salary", "title": CATS_UK["salary"], "amount": m.group(1), "sure": sure}]
+
+
+def _people_hint():
+    rows = get_db().execute("SELECT title FROM home_journal WHERE category='salary' AND status='ok' AND title IS NOT NULL AND title<>? "
+                            "GROUP BY title ORDER BY COUNT(*) DESC LIMIT 20", (CATS_UK["salary"],))
+    return ", ".join(x[0] for x in rows) or "ще немає"
+
+
 def _digits_in(value, text):
     """Чи є ціла частина числа в тексті — захист від вигаданих сум."""
     flat = re.sub(r"(?<=\d)[ \u00a0](?=\d{3})", "", text)
@@ -541,14 +565,15 @@ def make_entries(items, text, d, base):
                 continue
             cat = it.get("category") if it.get("category") in CATS else "other"
             pd = to_iso(it.get("date")) if it.get("date") else None
-            sure = _digits_in(amount, text) and not it.get("loose")
+            seen = _digits_in(amount, text)
+            clear = it.get("sure") is not False and not it.get("loose")      # чи ясно, у який розділ
             title = str(it.get("title") or CATS_UK[cat]).strip()[:80]
             out.append(add_entry(
                 kind="payment", category=cat, title=title[:1].upper() + title[1:], amount=calc.r2(amount),
                 entry_date=pd or d.isoformat(),
-                period=per or (calc.prev_period(d.isoformat()[:7]) if cat in ("electricity", "gas") else None),
+                period=per or (calc.prev_period(d.isoformat()[:7]) if clear and cat in ("electricity", "gas") else None),
                 meter_id=_gas_meter(it.get("gas_meter_id")) if cat == "gas" else None,
-                ask=None if sure else "confirm", note=None if sure else "перевірте суму", **base))
+                ask="cat" if not clear else None if seen else "confirm", note=None if seen else "перевірте суму", **base))
         elif it.get("type") == "reading":
             v = _f(it.get("value"))
             if v is None or not _digits_in(v, text):
@@ -725,6 +750,13 @@ def render(eid):
             if e["kind"] == "payment":
                 rows.append([b("Лише в журнал", f"gm:{eid}:0")])
             return f"❓ {head}{per}{note}\nЯкий це лічильник?", rows + [no]
+        if ask == "cat":
+            rows = [[b("👷 Зарплата", f"c:{eid}:salary"), b("💸 Витрати", f"c:{eid}:other")],
+                    [b("⚡ Оплата світла", f"c:{eid}:electricity"), b("🔥 Оплата газу", f"c:{eid}:gas")]]
+            if is_bare(e):
+                rows.append([b("📷 Показник світла", f"c:{eid}:meter")])
+            return f"❓ <b>{_esc(_values(e))}</b>" + (f" · {_esc(e['title'])}" if e["title"] not in CATS_UK.values() else "") \
+                + f"{note}\nКуди записати?", rows + [no]
         if ask == "zone":
             return f"❓ {head}{per}\nЦе день чи ніч?", [[b("☀ День", f"z:{eid}:day"), b("🌙 Ніч", f"z:{eid}:night")], no]
         if ask == "order":
@@ -740,7 +772,12 @@ def render(eid):
             r = get_db().execute("SELECT day, night FROM home_el WHERE period=?", (e["period"],)).fetchone()
             miss = [w for z, w in (("day", "дня"), ("night", "ночі")) if not r or r[z] is None]
             extra += f"\nЩе потрібен показник {miss[0]}" if miss else ""
-    return f"✅ {what}\n{head}{per}{note}{extra}", _shift(e, b) + [[b("↩ Скасувати", f"no:{eid}")]]
+    return f"✅ {what}\n{head}{per}{note}{extra}", _shift(e, b) + [[b("↩ Скасувати", f"no:{eid}")] + ([b("📂 Інший розділ", f"mv:{eid}")] if e["kind"] == "payment" else [])]
+
+
+def is_bare(e):
+    """Повідомлення — саме число: це може бути й показник."""
+    return bool(re.fullmatch(rf"\s*(?:{NUM})\s*", e["raw"] or ""))
 
 
 def _shift(e, b):
@@ -851,12 +888,19 @@ def _reply_entries(c, m, ids, who):
 
 
 def on_text(c, m, text, d):
+    if re.fullmatch(rf"\s*{CASH}[\s.!]*", text, re.I):       # «наличка» без суми: або пояснення до щойно написаної, або забута сума
+        if not get_db().execute("SELECT 1 FROM home_journal WHERE chat_id=? AND kind='payment' AND msg_ts>=?",
+                                (c["chat"], (m.get("date") or 0) - 900)).fetchone():
+            send(c, "❓ Яку суму записати в зарплату? Напишіть так: <i>9000 наличка</i>", m)
+        return
     if not re.search(r"\d", text) or text.startswith("/") or len(text) > 3000:
         return
     who = _author(m.get("from") or {})
     try:
-        items = ask_ai([{"type": "text", "text": TEXT_PROMPT.format(today=d.isoformat(), meters=_meters_hint(), text=text)}]
-                       ).get("items")
+        items = parse_bare(text)
+        if items is None:
+            items = ask_ai([{"type": "text", "text": TEXT_PROMPT.format(
+                today=d.isoformat(), meters=_meters_hint(), people=_people_hint(), text=text)}]).get("items")
     except NoAI:
         items = parse_simple(text)
     except Exception:  # noqa
@@ -956,7 +1000,7 @@ def on_callback(c, q):
         pass
     if str((m.get("chat") or {}).get("id")) != c["chat"]:
         return
-    mt = re.fullmatch(r"(ok|no|mm|mp|gm|z):(\d+)(?::(\w+))?", q.get("data") or "")
+    mt = re.fullmatch(r"(ok|no|mm|mp|gm|z|c|mv):(\d+)(?::(\w+))?", q.get("data") or "")
     e = _entry(int(mt.group(2))) if mt else None
     if not e or e["chat_id"] != c["chat"]:
         return
@@ -979,6 +1023,24 @@ def act_on(e, act, arg, who):
         cancel(eid, who)
     elif act == "ok" and e["ask"] == "confirm":
         accept(eid, who)
+    elif act == "mv" and e["kind"] == "payment" and e["status"] == "ok":
+        unapply(eid)                                       # місяць світла й газу зарплаті не потрібен
+        db.execute("UPDATE home_journal SET status='pending', ask='cat', note=NULL, meter_id=NULL, "
+                   "period=CASE WHEN category IN ('electricity', 'gas') THEN NULL ELSE period END WHERE id=?", (eid,))
+        db.commit()
+    elif act == "c" and e["ask"] == "cat" and arg == "meter" and is_bare(e):
+        d = date.fromisoformat(e["entry_date"])
+        per = reading_period(d, config()["day"])
+        day, night, value, ask = place_zones([("", e["amount"])], per)
+        db.execute("UPDATE home_journal SET kind='reading', category='electricity', title=NULL, amount=NULL, period=?, day=?, night=?, "
+                   "value=?, ask=?, note=NULL WHERE id=?", (per, day, night, value, ask, eid))
+        settle(eid, who)
+    elif act == "c" and e["ask"] == "cat" and arg in CATS:
+        per = e["period"] or (calc.prev_period(e["entry_date"][:7]) if arg in ("electricity", "gas") else None)
+        db.execute("UPDATE home_journal SET category=?, title=?, period=?, meter_id=?, ask=NULL, note=NULL WHERE id=?",
+                   (arg, CATS_UK[arg] if e["title"] in CATS_UK.values() else e["title"], per,
+                    _gas_meter(None) if arg == "gas" else None, eid))
+        settle(eid, who)
     elif act in ("mm", "mp") and e["period"]:
         unapply(eid)
         p = (calc.prev_period if act == "mm" else calc.next_period)(e["period"])
@@ -1179,7 +1241,7 @@ def page():
     c = config()
     pend = db.execute("SELECT COUNT(*) FROM home_journal WHERE status='pending'").fetchone()[0]
     import hbot_import
-    return render_template("home_journal.html", imp=hbot_import.progress(), rows=rows, kind=kind, years=years, year=year, tab_cat=TABS.get(kind), tabs_on=current_site() in TAB_SITES, totals=totals, cats=CATS, c=c,
+    return render_template("home_journal.html", imp=hbot_import.progress(), sort=_to_sort(), rows=rows, kind=kind, years=years, year=year, tab_cat=TABS.get(kind), tabs_on=current_site() in TAB_SITES, totals=totals, cats=CATS, c=c,
                            total=calc.r2(sum(r["amount"] or 0 for r in ok)), people=people, months=months, pend=pend, meters=homegas.meters(), st=read_status(),
                            month_sum=calc.r2(sum(r["amount"] or 0 for r in ok if (r["entry_date"] or "")[:7] == month)),
                            today=date.today().isoformat(), cur=month, is_admin=g.user["role"] == "admin",
@@ -1196,6 +1258,29 @@ def photo(name):
     if not os.path.isfile(p):
         abort(404)
     return send_file(p, mimetype="image/jpeg", max_age=86400)
+
+
+def _to_sort():
+    """Усі записи, що чекають рішення, з усіх років; однакові повідомлення — однією групою."""
+    groups = {}
+    for r in get_db().execute("SELECT * FROM home_journal WHERE status='pending' ORDER BY entry_date, id"):
+        key = (r["raw"].strip().casefold(), r["amount"], r["title"], r["category"]) if r["ask"] == "cat" and r["raw"] else r["id"]
+        groups.setdefault(key, []).append(r)
+    return [{"r": g_[0], "ids": ",".join(str(x["id"]) for x in g_), "n": len(g_), "last": g_[-1]["entry_date"], "bare": is_bare(g_[0])}
+            for g_ in groups.values()]
+
+
+@bp.route("/journal/sort", methods=["POST"])
+def sort():
+    """Вибір розділу для сумнівних записів (одразу для всіх однакових повідомлень)."""
+    _require_home()
+    ensure_schema()
+    to, who = request.form.get("to") or "", g.user["username"]
+    for i in re.findall(r"\d+", request.form.get("ids") or "")[:1000]:
+        e = _entry(int(i))
+        if e and e["status"] == "pending":
+            act_on(e, *((to, None) if to in ("ok", "no") else ("c", to)), who)
+    return redirect(url_for("hbot.page") + "#sort")
 
 
 def _back(kind="payment", anchor=""):
