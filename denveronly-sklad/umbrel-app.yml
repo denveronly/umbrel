@@ -4,7 +4,7 @@ name: Склады
 tagline: Аренда складов, показания счётчиков и ежемесячные акты
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/icon.png
 category: finance
-version: "1.87.1"
+version: "1.88.0"
 port: 60085
 description: >-
   Учёт складской базы: план территории со складами, арендаторы и договоры,
@@ -31,12 +31,8 @@ gallery:
   - https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/2.jpg
   - https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/3.jpg
 releaseNotes: >-
-  Фото й відео з групи Telegram завжди читає Claude Code за підпискою, якщо її підключено; у «Журналі» видно, чим саме.
-
-
-  У 1.87.0: «Страхолісся»: Telegram-бот для групи. Оплати з повідомлень ідуть у новий «Журнал» і розділи «Зарплата» та «Витрати» («6000 бензин»),
-  світло й газ — одразу в таблиці. Показники з фото й відео лічильника бот читає через ШІ, а сумнівні перепитує кнопками.
-  Підключення: «Страхолісся» → «Журнал» → «Telegram-бот».
+  «Страхолісся»: старі повідомлення групи Telegram можна завантажити в «Журнал» — виберіть папку експорту Telegram Desktop (JSON з фото й відео).
+  Дати зберігаються, дублів немає, заповнені місяці не змінюються. Бот сам пише в групі, якщо йому бракує коду або прав адміністратора.
 dependencies: []
 path: ""
 defaultUsername: ""
