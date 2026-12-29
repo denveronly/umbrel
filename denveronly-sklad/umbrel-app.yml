@@ -4,7 +4,7 @@ name: Склады
 tagline: Аренда складов, показания счётчиков и ежемесячные акты
 icon: https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/icon.png
 category: finance
-version: "1.86.2"
+version: "1.87.0"
 port: 60085
 description: >-
   Учёт складской базы: план территории со складами, арендаторы и договоры,
@@ -31,8 +31,9 @@ gallery:
   - https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/2.jpg
   - https://raw.githubusercontent.com/denveronly/umbrel/main/denveronly-sklad/assets/3.jpg
 releaseNotes: >-
-  Нафтогаз: вхід у кабінет my.gas.ua тепер подовжується сам. Потрібен один вхід із паролем і галочкою «Запам'ятати мене» —
-  інструкція на сторінці «Нафтогаз» → «Вхід у кабінет». Тимчасовий збій сайту більше не показується як закінчена сесія.
+  «Страхолісся»: Telegram-бот для групи. Оплати з повідомлень ідуть у новий «Журнал» і розділи «Зарплата» та «Витрати» («6000 бензин»),
+  світло й газ — одразу в таблиці. Показники з фото й відео лічильника бот читає через ШІ, а сумнівні перепитує кнопками.
+  Підключення: «Страхолісся» → «Журнал» → «Telegram-бот».
 dependencies: []
 path: ""
 defaultUsername: ""
