@@ -65,7 +65,9 @@ CREATE TABLE IF NOT EXISTS home_journal (
     note TEXT, raw TEXT, author TEXT, photos TEXT,
     source TEXT NOT NULL DEFAULT 'bot',
     chat_id TEXT, msg_id INTEGER,
-    created_at TEXT DEFAULT (datetime('now', 'localtime'))
+    created_at TEXT DEFAULT (datetime('now', 'localtime')),
+    msg_ts INTEGER,                  -- час повідомлення (unix) — щоб імпорт не дублював записане ботом
+    ext TEXT                         -- ключ повідомлення з експорту Telegram
 );
 CREATE INDEX IF NOT EXISTS home_journal_msg ON home_journal(chat_id, msg_id);
 """
@@ -76,6 +78,10 @@ def ensure_schema():
     homegas.ensure_schema()
     db = get_db()
     db.executescript(SCHEMA)
+    have = {x[1] for x in db.execute("PRAGMA table_info(home_journal)")}
+    for col, typ in (("msg_ts", "INTEGER"), ("ext", "TEXT")):      # таблиця з 1.87.x
+        if col not in have:
+            db.execute(f"ALTER TABLE home_journal ADD COLUMN {col} {typ}")
     db.commit()
 
 
@@ -338,6 +344,13 @@ def check_reading(eid):
 def settle(eid, who):
     """Новий або змінений запис: внести одразу або поставити питання."""
     db, e = get_db(), _entry(eid)
+    if e["source"] == "import" and not e["ask"] and (e["category"] != "gas" or e["meter_id"]):
+        import hbot_import
+        note = hbot_import.keep_out(e)
+        if note:                                           # лише журнал: таблиця за цей місяць уже ведеться без бота
+            db.execute("UPDATE home_journal SET status='ok', note=? WHERE id=?", (note, eid))
+            db.commit()
+            return
     if e["kind"] == "reading":
         ask, note = check_reading(eid)
     elif e["category"] == "gas" and not e["meter_id"]:
@@ -363,6 +376,10 @@ def add_entry(**kw):
 
 class NoAI(RuntimeError):
     pass
+
+
+class BadReply(RuntimeError):
+    """Модель відповіла не JSON — повтор може допомогти, але чекати нема чого."""
 
 
 OWNER = {"role": "admin", "username": "Telegram"}      # бота вмикає адміністратор, тож ШІ працює від його імені
@@ -398,11 +415,12 @@ def ask_ai(content):
                              [{"role": "user", "content": content}], tools=None, user=OWNER)
     out = "".join(c.get("text", "") for c in resp.get("content", []) if c.get("type") == "text")
     m = re.search(r"\{.*\}", out, re.S)
-    if not m:
-        raise RuntimeError("ШІ не повернув дані")
-    res = json.loads(m.group(0))
+    try:
+        res = json.loads(m.group(0)) if m else None
+    except ValueError:
+        res = None
     if not isinstance(res, dict):
-        raise RuntimeError("ШІ не повернув дані")
+        raise BadReply("ШІ не повернув дані")
     return res
 
 
@@ -753,17 +771,76 @@ def _author(u):
 
 def _link(c, m, code):
     """/link КОД — прив'язати групу. Код видно лише на сторінці програми."""
-    if not c["code"] or not secrets.compare_digest(code, c["code"]):
-        return
     ch = m["chat"]
+    if not c["code"] or not secrets.compare_digest(code, c["code"]):
+        n = int(settings().get("hbot_bad") or 0) + 1
+        if n >= 10:                                        # підбір коду: після 10 помилок — новий код
+            new_code()
+            n = 0
+        set_setting("hbot_bad", str(n))
+        get_db().commit()
+        return send(c, "⚠️ Код не підійшов. Скопіюйте актуальний рядок зі сторінки «Журнал» → «Telegram-бот».", m)
     set_setting("hbot_chat", str(ch["id"]))
     set_setting("hbot_chat_title", ch.get("title") or _author(ch))
     set_setting("hbot_code", "")
     log("Telegram-бот дома: группа привязана", ch.get("title") or str(ch["id"]), username="Telegram", commit=False)
     get_db().commit()
+    try:
+        ok = sees_all(config())
+    except Exception:  # noqa — перевірка прав не повинна з'їсти відповідь про прив'язку
+        ok = True
     send(c, f"✅ Групу прив'язано до «{_esc(_(SITES[current_site()]['name']))}».\n\n"
             "💳 Пишіть оплати текстом: <i>світло 1250 грн за листопад</i>, <i>6000 бензин</i>, <i>зарплата Івану 15000</i>\n"
-            "📷 Надсилайте фото або відео лічильника (до 20 МБ) — показники внесу в таблицю.", m)
+            "📷 Надсилайте фото або відео лічильника (до 20 МБ) — показники внесу в таблицю."
+            + ("" if ok else "\n\n" + NEED_ADMIN), m)
+
+
+NEED_ADMIN = "⚠️ Зробіть мене адміністратором групи: зараз Telegram не показує мені звичайні повідомлення."
+
+
+def sees_all(c):
+    """Чи бачить бот звичайні повідомлення прив'язаної групи (адміністратор або вимкнено privacy mode)."""
+    import yasno
+    if not c["chat"].startswith("-"):
+        return True                                        # особистий чат
+    me = yasno.tg_call(c["token"], "getMe")
+    if me.get("can_read_all_group_messages"):
+        return True
+    mb = yasno.tg_call(c["token"], "getChatMember", {"chat_id": c["chat"], "user_id": me["id"]})
+    return mb.get("status") == "administrator"
+
+
+def _hint(c, m):
+    """Сказати в чаті, чого бракує. У неприв'язаному чаті — не частіше разу на 10 хвилин."""
+    cid = str(m["chat"]["id"])
+    if c["chat"] == cid:
+        ok = sees_all(c)
+        return send(c, "✅ Бот працює: пишіть оплати, надсилайте фото лічильника." if ok else NEED_ADMIN, m)
+    if c["chat"]:
+        return                                             # уже працює в іншій групі — сторонні чати не чіпаємо
+    try:
+        last = json.loads(settings().get("hbot_hint") or "{}")
+    except ValueError:
+        last = {}
+    now = time.time()
+    if now - last.get(cid, 0) < 600:
+        return
+    set_setting("hbot_hint", json.dumps({**{k: v for k, v in last.items() if now - v < 600}, cid: now}))
+    get_db().commit()
+    where = "сюди" if m["chat"].get("type") != "private" else "в групу (спершу додайте мене туди адміністратором)"
+    send({**c, "chat": cid}, f"👋 Я ще не прив'язаний до групи. Відкрийте в програмі «{_esc(_(SITES[current_site()]['name']))}» → "
+         f"«Журнал» → «Telegram-бот» і надішліть {where} рядок <code>/link …</code> з кодом.")
+
+
+def on_member(c, ev):
+    """Бота додали в групу або змінили його права."""
+    st, cid = (ev.get("new_chat_member") or {}).get("status"), str((ev.get("chat") or {}).get("id"))
+    if st not in ("member", "administrator") or (ev.get("chat") or {}).get("type") not in ("group", "supergroup"):
+        return
+    if cid == c["chat"]:
+        send(c, "✅ Тепер бачу всі повідомлення групи." if sees_all(c) else NEED_ADMIN)
+    else:
+        _hint(c, {"chat": ev["chat"]})
 
 
 def _reply_entries(c, m, ids, who):
@@ -789,7 +866,7 @@ def on_text(c, m, text, d):
             return
         if not items:
             send(c, "⚠️ Не вдалося розібрати повідомлення. Напишіть, будь ласка, так: <i>світло 1250 грн</i>", m)
-    base = {"raw": text[:1000], "author": who, "chat_id": str(m["chat"]["id"]), "msg_id": m["message_id"]}
+    base = {"raw": text[:1000], "author": who, "chat_id": str(m["chat"]["id"]), "msg_id": m["message_id"], "msg_ts": m.get("date")}
     _reply_entries(c, m, make_entries(items, text, d, base), "Telegram: " + who)
 
 
@@ -812,25 +889,36 @@ def on_media(c, group, d):
             data = download(c["token"], fid)
             video = video or kind == "video"
             imgs += (load_video if kind == "video" else load_photo)(data)
-        imgs = imgs[:MAX_IMAGES]
         if not imgs:
             return
-        content = []
-        for i, b in enumerate(imgs, 1):
-            content.append({"type": "text", "text": f"Кадр {i}:"})
-            content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
-                                                         "data": base64.b64encode(b).decode("ascii")}})
-        content.append({"type": "text", "text": PHOTO_PROMPT.format(
-            what="Кадри відео" if video else "Фото", caption=caption or "немає", today=d.isoformat(), meters=_meters_hint())})
-        res = ask_ai(content)
+        base = {"author": who, "chat_id": str(m["chat"]["id"]), "msg_id": m["message_id"], "msg_ts": m.get("date")}
+        ids, problem = read_media(imgs, video, caption, d, base)
     except Exception as e:  # noqa
         traceback.print_exc()
         send(c, f"⚠️ Не вдалося прочитати: {_esc(str(e)[:200])}\nНадішліть ще раз або напишіть показник текстом.", m)
         return
-    if not res.get("meter"):
+    if ids is None:
         if caption:
             on_text(c, m, caption, d)              # чек з підписом «світло 1250 грн»
         return
+    _reply_entries(c, m, ids, "Telegram: " + who)
+    if problem:
+        send(c, "⚠️ " + problem, m)
+
+
+def read_media(imgs, video, caption, d, base):
+    """Кадри -> (записи журналу, зауваження). Записи None — на фото немає лічильника."""
+    imgs = imgs[:MAX_IMAGES]
+    content = []
+    for i, b in enumerate(imgs, 1):
+        content.append({"type": "text", "text": f"Кадр {i}:"})
+        content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                     "data": base64.b64encode(b).decode("ascii")}})
+    content.append({"type": "text", "text": PHOTO_PROMPT.format(
+        what="Кадри відео" if video else "Фото", caption=caption or "немає", today=d.isoformat(), meters=_meters_hint())})
+    res = ask_ai(content)
+    if not res.get("meter"):
+        return None, None
     regs, frames, unclear = [], [], False
     for r in res.get("registers") or []:
         if not isinstance(r, dict) or r.get("label") in ("t3", "total"):
@@ -844,24 +932,19 @@ def on_media(c, group, d):
             regs.append((lb, v))
         if isinstance(r.get("frame"), int) and 1 <= r["frame"] <= len(imgs) and r["frame"] not in frames:
             frames.append(r["frame"])
-    util, per = res.get("utility"), _period(res.get("period")) or reading_period(d, c["day"])
+    util, per = res.get("utility"), _period(res.get("period")) or reading_period(d, config()["day"])
     if util not in ("electricity", "gas"):
-        send(c, "⚠️ Бачу лічильник, але це не світло і не газ — не записую.", m)
-        return
+        return [], "Бачу лічильник, але це не світло і не газ — не записую."
     if not regs:
         tip = "зняв лише суму зон — потрібні екрани «день» і «ніч»" if not unclear and res.get("registers") else "цифри нечіткі"
-        send(c, f"⚠️ Не вдалося прочитати показник: {tip}. Зніміть ще раз ближче й без відблиску.", m)
-        return
-    base = {"raw": caption or None, "author": who, "chat_id": str(m["chat"]["id"]), "msg_id": m["message_id"],
-            "photos": _save_photos([imgs[i - 1] for i in (frames or [1])[:3]])}
+        return [], f"Не вдалося прочитати показник: {tip}. Зніміть ще раз ближче й без відблиску."
+    base = {**base, "raw": caption or None, "photos": _save_photos([imgs[i - 1] for i in (frames or [1])[:3]])}
     if util == "gas":
         ids = [add_entry(kind="reading", category="gas", period=per, entry_date=d.isoformat(), value=regs[0][1],
                          meter_id=_gas_meter(res.get("gas_meter_id")), **base)]
     else:
         ids = el_entry(regs, per, d, base)
-    _reply_entries(c, m, ids, "Telegram: " + who)
-    if unclear:
-        send(c, "⚠️ Частину цифр не видно. Якщо чогось бракує — зніміть ще раз ближче.", m)
+    return ids, "Частину цифр не видно. Якщо чогось бракує — зніміть ще раз ближче." if unclear else None
 
 
 def on_callback(c, q):
@@ -923,16 +1006,28 @@ def handle(c, group):
     u = group[0]
     if u.get("callback_query"):
         return on_callback(c, u["callback_query"])
+    if u.get("my_chat_member"):
+        return on_member(c, u["my_chat_member"])
     edited = "edited_message" in u
     m = u.get("message") or u.get("edited_message")
-    if not m or not m.get("chat") or (m.get("from") or {}).get("is_bot"):
+    if not m or not m.get("chat"):
         return
+    # анонімний адміністратор пише від імені групи: from — службовий бот GroupAnonymousBot, sender_chat — сама група
+    anon = (m.get("sender_chat") or {}).get("id") == m["chat"]["id"]
+    if (m.get("from") or {}).get("is_bot") and not anon:
+        return
+    if anon:
+        m = {**m, "from": {"first_name": m.get("author_signature") or "Адміністратор групи"}}
     text = m.get("text") or ""
-    lk = re.match(r"/link(?:@\w+)?\s+(\d{6})\s*$", text)
-    if lk and not edited:
-        return _link(c, m, lk.group(1))
+    lk = re.match(r"\s*/link(?:@\w+)?\s*(\d{6})\s*$", text)
+    if not edited and (lk or (c["code"] and text.strip() == c["code"])):
+        return _link(c, m, lk.group(1) if lk else c["code"])
+    if not edited and re.match(r"/(start|help|link)\b", text):
+        return _hint(c, m)
     if not c["chat"] or str(m["chat"]["id"]) != c["chat"]:
-        return                                             # чужі чати ігноруємо
+        if not c["chat"] and not edited and (text or media_of(m)):
+            _hint(c, m)
+        return                                             # з чужих чатів нічого не записуємо
     if m.get("migrate_to_chat_id"):                        # група стала супергрупою — новий id
         new = str(m["migrate_to_chat_id"])
         set_setting("hbot_chat", new)
@@ -967,14 +1062,16 @@ def _groups(updates):
     return out
 
 
+UPDATES = ["message", "edited_message", "callback_query", "my_chat_member"]
+
+
 def poll_once(c, timeout=POLL):
     import yasno
     ups = yasno.tg_call(c["token"], "getUpdates", {"offset": c["offset"], "timeout": timeout,
-                                                   "allowed_updates": ["message", "edited_message", "callback_query"]}) or []
+                                                   "allowed_updates": UPDATES}) or []
     if ups and (ups[-1].get("message") or {}).get("media_group_id"):      # решта альбому може прийти за мить
         time.sleep(1.5)
-        ups = yasno.tg_call(c["token"], "getUpdates", {"offset": c["offset"], "timeout": 0, "allowed_updates": [
-            "message", "edited_message", "callback_query"]}) or ups
+        ups = yasno.tg_call(c["token"], "getUpdates", {"offset": c["offset"], "timeout": 0, "allowed_updates": UPDATES}) or ups
     for group in _groups(ups):
         last = group[-1]["update_id"]
         tried = settings().get("hbot_try") or ""
@@ -1017,6 +1114,7 @@ def _loop(app, site):
 
 def _scheduler(app):
     """Опитування — лише в одному воркері gunicorn; на кожен об'єкт свій потік, щоб один не чекав на інший."""
+    import hbot_import
     while True:
         f = open(LOCK_FILE, "a")
         try:
@@ -1027,6 +1125,7 @@ def _scheduler(app):
             time.sleep(30)
     for site in home_sites():
         threading.Thread(target=_loop, args=(app, site), daemon=True).start()
+        threading.Thread(target=hbot_import.loop, args=(app, site), daemon=True).start()
     while True:                                            # тримаємо блокування, поки живий процес
         time.sleep(3600)
         f.fileno()
@@ -1079,7 +1178,8 @@ def page():
     month = date.today().isoformat()[:7]
     c = config()
     pend = db.execute("SELECT COUNT(*) FROM home_journal WHERE status='pending'").fetchone()[0]
-    return render_template("home_journal.html", rows=rows, kind=kind, years=years, year=year, tab_cat=TABS.get(kind), tabs_on=current_site() in TAB_SITES, totals=totals, cats=CATS, c=c,
+    import hbot_import
+    return render_template("home_journal.html", imp=hbot_import.progress(), rows=rows, kind=kind, years=years, year=year, tab_cat=TABS.get(kind), tabs_on=current_site() in TAB_SITES, totals=totals, cats=CATS, c=c,
                            total=calc.r2(sum(r["amount"] or 0 for r in ok)), people=people, months=months, pend=pend, meters=homegas.meters(), st=read_status(),
                            month_sum=calc.r2(sum(r["amount"] or 0 for r in ok if (r["entry_date"] or "")[:7] == month)),
                            today=date.today().isoformat(), cur=month, is_admin=g.user["role"] == "admin",
@@ -1199,7 +1299,7 @@ def save_settings():
         if tok != config()["token"]:
             set_setting("hbot_token", vault.encrypt(tok))
             set_setting("hbot_username", me.get("username") or "")
-            for k in ("hbot_chat", "hbot_chat_title", "hbot_status", "hbot_try"):
+            for k in ("hbot_chat", "hbot_chat_title", "hbot_status", "hbot_try", "hbot_hint", "hbot_bad"):
                 set_setting(k, "")
             set_setting("hbot_offset", "0")
             new_code()
@@ -1211,9 +1311,7 @@ def save_settings():
     if act == "test" and c["token"] and c["chat"]:
         try:
             send(c, "✅ Бот на зв'язку: оплати й показники з цієї групи потраплять у програму.")
-            me = yasno.tg_call(c["token"], "getMe")
-            mb = yasno.tg_call(c["token"], "getChatMember", {"chat_id": c["chat"], "user_id": me["id"]})
-            if int(c["chat"]) < 0 and not me.get("can_read_all_group_messages") and mb.get("status") != "administrator":
+            if not sees_all(c):
                 flash(_("Сообщение отправлено, но бот не видит обычные сообщения группы: сделайте его администратором группы"))
             else:
                 flash(_("Сообщение отправлено в Telegram"))
@@ -1225,6 +1323,8 @@ def save_settings():
 
 
 def init_app(app):
+    import hbot_import
     app.register_blueprint(bp)
+    app.register_blueprint(hbot_import.bp)
     if os.environ.get("YASNO_SCHED", "1") != "0":
         threading.Thread(target=_scheduler, args=(app,), daemon=True).start()

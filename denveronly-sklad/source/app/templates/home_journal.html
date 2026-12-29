@@ -2,6 +2,7 @@
 {% block title %}{{ _("Журнал") }}{% endblock %}
 {% block head %}
 <style>
+#import [hidden] { display: none; }
 .jrow { border-bottom: 1px solid var(--line); }
 .jrow > summary { display: grid; grid-template-columns: 92px 1.4fr 1fr 1fr auto; gap: 10px; align-items: center; padding: 9px 12px; cursor: pointer; list-style: none; }
 .jrow > summary::-webkit-details-marker { display: none; }
@@ -97,5 +98,70 @@
       {% if st.time %}<span class="muted">{{ _("на связи") }}: {{ st.time|replace('T', ' ') }}</span>{% endif %}</div>
   </form>
 </div>
+<div class="card" id="import">
+  <h2 style="margin-top:0">📥 {{ _("Старые сообщения группы") }}</h2>
+  <p class="muted">{{ _("Бот не видит то, что было до его добавления. В Telegram Desktop откройте группу → ⋮ → «Экспорт истории чата», отметьте фото и видео, увеличьте лимит размера, формат — JSON. Затем выберите здесь папку экспорта.") }}</p>
+  <p class="muted">{{ _("Месяцы, которые уже заполнены в таблицах, не меняются: такие записи останутся только в журнале. Повторная загрузка дублей не создаёт.") }}</p>
+  <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
+    <label>{{ _("Начиная с даты (необязательно)") }}<input type="date" id="imsince" style="width:160px"></label>
+    <label class="btn sm" style="cursor:pointer">📁 {{ _("Выбрать папку экспорта") }}<input type="file" id="imdir" webkitdirectory multiple style="display:none"></label>
+    <button type="button" class="sm ghost" id="imstop" hidden>{{ _("Остановить") }}</button>
+    <button type="button" class="sm ghost" id="imgo" hidden>{{ _("Продолжить") }}</button>
+    {% if imp.total %}<button type="button" class="sm danger" id="imundo">{{ _("Удалить всё импортированное") }}</button>{% endif %}</div>
+  <p id="imst" style="margin-bottom:0"></p>
+</div>
+<script>
+(() => {
+  const $ = id => document.getElementById(id), T = {{ {
+    'nojson': _("В папке нет result.json. Экспортируйте чат в формате JSON, а не HTML."), 'send': _("Загружаю файлы"), 'found': _("найдено записей"),
+    'proc': _("Обработано сообщений"), 'done': _("Готово"), 'bad': _("не прочитано"), 'lost': _("фото и видео нет в экспорте"), 'wait': _("ИИ недоступен, повторю через 15 минут"),
+    'undo': _("Удалить всё, что загружено из экспорта? Таблицы вернутся к прежним значениям."), 'fail': _("Не удалось загрузить")}|tojson }};
+  let busy = false, seen = false;
+  const post = async (url, data) => { const f = new FormData(); for (const k in data) f.append(k, data[k]); const r = await fetch(url, {method: 'POST', body: f}); return r.json(); };
+  function show(p) {
+    if (!p.total) return;
+    let t = p.running || p.left ? `${T.proc}: ${p.done} / ${p.total - p.upload}` : T.done;
+    t += ` · ${T.found}: ${p.found}`;
+    if (p.bad) t += ` · ${T.bad}: ${p.bad}`;
+    if (p.upload) t += ` · ${T.lost}: ${p.upload}`;
+    if (p.error) t += ` · ${p.running ? T.wait + ': ' : ''}${p.error}`;
+    $('imst').textContent = t; $('imstop').hidden = !p.running; $('imgo').hidden = p.running || !(p.left || p.bad);
+  }
+  async function poll() {
+    if (busy) return;
+    try { const p = await (await fetch({{ url_for('hbot_import.status')|tojson }})).json(); show(p);
+      if (p.running) { seen = true; setTimeout(poll, 4000); } else if (seen) location.reload(); } catch (e) { setTimeout(poll, 10000); }
+  }
+  $('imdir').onchange = async () => {
+    const files = [...$('imdir').files]; $('imdir').value = '';
+    const main = files.filter(f => f.name === 'result.json').sort((a, b) => a.webkitRelativePath.length - b.webkitRelativePath.length)[0];
+    if (!main) { $('imst').textContent = T.nojson; return; }
+    const root = main.webkitRelativePath.slice(0, -'result.json'.length), map = new Map(files.map(f => [f.webkitRelativePath.slice(root.length), f]));
+    busy = true;
+    const beforeunload = e => e.preventDefault(); window.addEventListener('beforeunload', beforeunload);
+    try {
+      const args = {file: main, since: $('imsince').value};
+      let r = await post({{ url_for('hbot_import.start_upload')|tojson }}, args);
+      if (r.confirm) { if (!confirm(r.confirm)) return; r = await post({{ url_for('hbot_import.start_upload')|tojson }}, {...args, force: 1}); }
+      if (r.error) { $('imst').textContent = r.error; return; }
+      const need = r.need.filter(x => map.has(x.path)); let i = 0, bad = 0;
+      for (const x of need) {
+        $('imst').textContent = `${T.send}: ${++i} / ${need.length}`;
+        let ok = false;
+        for (let k = 0; k < 3 && !ok; k++) { try { ok = (await post({{ url_for('hbot_import.upload_file')|tojson }}, {ext: x.ext, path: x.path, file: map.get(x.path)})).ok; } catch (e) {} }
+        if (!ok) bad++;
+      }
+      await post({{ url_for('hbot_import.run')|tojson }}, {});
+      if (bad) alert(`${T.fail}: ${bad}`);
+    } catch (e) { $('imst').textContent = T.fail + ': ' + e; return; }
+    finally { busy = false; window.removeEventListener('beforeunload', beforeunload); }
+    seen = true; poll();
+  };
+  $('imstop').onclick = async () => { await post({{ url_for('hbot_import.run')|tojson }}, {stop: 1}); location.reload(); };
+  $('imgo').onclick = async () => { await post({{ url_for('hbot_import.run')|tojson }}, {retry: 1}); seen = true; poll(); };
+  if ($('imundo')) $('imundo').onclick = async () => { if (confirm(T.undo)) { await post({{ url_for('hbot_import.undo')|tojson }}, {}); location.reload(); } };
+  poll();
+})();
+</script>
 {% endif %}
 {% endblock %}
