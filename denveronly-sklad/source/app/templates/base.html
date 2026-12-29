@@ -51,6 +51,9 @@
     {% if SITES[cur_site].kind == 'home' %}
     <a href="{{ url_for('home.page') }}" class="{{ 'on' if ep.startswith('home.') }}">⚡ {{ _("Электроэнергия") }}</a>
     <a href="{{ url_for('gas.page') }}" class="{{ 'on' if ep.startswith('gas.') }}">🔥 {{ _("Газ") }}</a>
+    <a href="{{ url_for('hbot.page') }}" class="{{ 'on' if ep.startswith('hbot.') and request.args.get('kind') not in ('salary', 'expense') }}">📒 {{ _("Журнал") }}</a>
+    {% if cur_site == 'strakh' %}{% for k, t in (('salary', '👷 ' ~ _("Зарплата")), ('expense', '💸 ' ~ _("Расходы"))) %}<a href="{{ url_for('hbot.page', kind=k) }}" class="{{ 'on' if ep.startswith('hbot.') and request.args.get('kind') == k }}">{{ t }}</a>
+    {% endfor %}{% endif %}
     {% if S.naftogaz_enabled == '1' and can('naftogaz') %}<a href="{{ url_for('naftogaz.page') }}" class="{{ 'on' if ep.startswith('naftogaz.') }}">🧾 {{ _("Нафтогаз") }}</a>{% endif %}
     {% if can('settings') %}<a href="{{ url_for('ha.page') }}" class="{{ 'on' if ep.startswith('ha.') }}">🏠 HA</a>{% endif %}
     <a href="{{ url_for('notes.page') }}" class="{{ 'on' if ep.startswith('notes.') }}" title="{{ _("Блокнот") }}">📝</a>
