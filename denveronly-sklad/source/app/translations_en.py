@@ -1895,4 +1895,7 @@ EN = {
     'Кому': 'To whom',
     'Расходы': 'Expenses',
     'Все оплаты': 'All payments',
+    'Фото и видео читает': 'Photos and videos are read by',
+    'Claude Code по подписке': 'Claude Code on the subscription',
+    'Claude по API-ключу': 'Claude with the API key',
 }

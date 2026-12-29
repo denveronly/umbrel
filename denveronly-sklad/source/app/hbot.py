@@ -369,17 +369,25 @@ OWNER = {"role": "admin", "username": "Telegram"}      # бота вмикає �
 
 
 def _ai_site():
+    """-> (об'єкт, чиї налаштування ШІ беремо; "cc" | "api"). Підписка Claude Code — завжди першою, навіть якщо в цьому
+    об'єкті лишився старий API-ключ: інакше фото з групи читались би за окремі гроші."""
     import ai
-    for site in dict.fromkeys((current_site(), MAIN_SITE)):
+    order = list(dict.fromkeys((current_site(), MAIN_SITE, *SITES)))
+    if ai.cc_installed():
+        for site in order:
+            with using_site(site):
+                if ai.cc_config()[0]:
+                    return site, "cc"
+    for site in order[:2]:
         with using_site(site):
             if ai.ai_ready(OWNER):
-                return site
-    return None
+                return site, "api"
+    return None, None
 
 
 def ask_ai(content):
     import ai
-    site = _ai_site()
+    site, _via = _ai_site()
     if not site:
         raise NoAI("ШІ не налаштовано")
     get_db().commit()                                   # не тримаємо базу, поки відповідає модель
@@ -790,7 +798,7 @@ def on_media(c, group, d):
     m = group[0]
     who = _author(m.get("from") or {})
     caption = " ".join(x.get("caption") or "" for x in group).strip()[:1000]
-    if not _ai_site():
+    if not _ai_site()[0]:
         send(c, "⚠️ Щоб читати фото, увімкніть ШІ в програмі: Налаштування → ШІ.", m)
         return
     imgs, video = [], False
@@ -1075,7 +1083,7 @@ def page():
                            total=calc.r2(sum(r["amount"] or 0 for r in ok)), people=people, months=months, pend=pend, meters=homegas.meters(), st=read_status(),
                            month_sum=calc.r2(sum(r["amount"] or 0 for r in ok if (r["entry_date"] or "")[:7] == month)),
                            today=date.today().isoformat(), cur=month, is_admin=g.user["role"] == "admin",
-                           ai_ok=bool(_ai_site()), values=_values, meter_name=_meter_name,
+                           ai_via=_ai_site()[1], values=_values, meter_name=_meter_name,
                            key_lost=c["has_token"] and c["token"] is None)
 
 
