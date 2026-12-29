@@ -1,7 +1,7 @@
-"""Імпорт старих повідомлень групи з експорту Telegram Desktop (result.json + папки з фото й відео).
+"""Імпорт старих повідомлень групи з експорту Telegram Desktop (result.json або messages.html + папки з фото й відео).
 
-Бот не бачить історію до свого додавання, тож власник експортує чат у JSON і вибирає папку на сторінці «Журнал».
-Браузер спершу надсилає result.json, потім — лише потрібні фото й відео, по одному. Далі повідомлення обробляються
+Бот не бачить історію до свого додавання, тож власник експортує чат (JSON або HTML) і вибирає папку на сторінці «Журнал».
+Браузер спершу надсилає сам список повідомлень, потім — лише потрібні фото й відео, по одному. Далі повідомлення обробляються
 у фоні в порядку дат: тексти пачками, фото й відео — по одному. Стан кожного повідомлення — у home_import, тож
 перезапуск нічого не губить, а повторне завантаження тієї ж папки не створює дублів.
 
@@ -14,7 +14,8 @@ import shutil
 import time
 import traceback
 import uuid
-from datetime import date
+from datetime import date, datetime
+from html.parser import HTMLParser
 
 from flask import Blueprint, abort, jsonify, request
 
@@ -93,6 +94,87 @@ def _media(m):
     if path.startswith("(") or ".." in path.split("/") or path.startswith("/"):   # «(File not included…)»
         path = None
     return path, kind
+
+
+class _Html(HTMLParser):
+    """messages.html -> повідомлення у вигляді result.json (лише поля, які читає parse)."""
+    VOID = {"br", "img", "meta", "link", "input", "hr", "source"}
+
+    def __init__(self):
+        super().__init__()
+        self.title, self.messages, self.m, self.author = "", [], None, "?"
+        self.stack = []                                    # [(тег, що збираємо)]
+
+    def _into(self, what):
+        return any(w == what for _t, w in self.stack)
+
+    def handle_starttag(self, tag, attrs):
+        a = {k: v or "" for k, v in attrs}
+        cls, what, m = a.get("class", "").split(), None, self.m
+        if tag == "div" and "message" in cls:
+            self.m = m = None
+            if "service" not in cls:
+                num = re.search(r"\d+$", a.get("id", ""))
+                self.m = {"id": int(num[0]) if num else None, "type": "message", "text": "", "name": ""}
+                what = "message"
+        elif not m:
+            if "page_header" in cls:
+                what = "header"
+            elif self._into("header") and "text" in cls:
+                what = "title"
+        elif "forwarded" in cls:
+            what = "forwarded"                             # ім'я й дата всередині — чужі
+        elif "date" in cls and a.get("title") and "date_unixtime" not in m and not self._into("forwarded"):
+            t = re.match(r"(\d\d)\.(\d\d)\.(\d{4}) (\d\d):(\d\d):(\d\d)(?: UTC([+-]\d\d):?(\d\d))?", a["title"])
+            if t:
+                iso = f"{t[3]}-{t[2]}-{t[1]}T{t[4]}:{t[5]}:{t[6]}" + (f"{t[7]}:{t[8]}" if t[7] else "")
+                m["date_unixtime"] = int(datetime.fromisoformat(iso).timestamp())
+        elif "from_name" in cls and not self._into("forwarded"):
+            what = "name"
+        elif tag == "div" and "text" in cls:
+            what = "text"
+        elif tag == "a" and "photo_wrap" in cls:
+            m["photo"] = a.get("href")
+        elif tag == "a" and ("video_file_wrap" in cls or a.get("href", "").startswith(("video_files/", "round_video_messages/"))):
+            m.update(file=a.get("href"), media_type="video_file")
+        elif "media_photo" in cls or "media_video" in cls:  # файл не експортовано або картинка файлом
+            path = a.get("href") or "(File not included)"
+            m.update({"photo": path} if "media_photo" in cls else {"file": path, "media_type": "video_file"})
+        if tag == "br" and self._into("text"):
+            m["text"] += "\n"
+        if tag not in self.VOID:
+            self.stack.append((tag, what))
+
+    def handle_endtag(self, tag):
+        i = next((i for i in range(len(self.stack) - 1, -1, -1) if self.stack[i][0] == tag), None)
+        if i is None:
+            return
+        closed, self.stack = self.stack[i:], self.stack[:i]
+        m = self.m
+        if m and any(w == "message" for _t, w in closed):
+            self.author = " ".join(m.pop("name").split()) or self.author       # «joined»: автор — як у попереднього
+            m.update({"from": self.author, "text": "\n".join(x.strip() for x in m["text"].split("\n")).strip()})
+            self.messages.append(m)
+            self.m = None
+
+    def handle_data(self, data):
+        if self._into("title"):
+            if not self.messages:                          # назва повторюється на кожній сторінці
+                self.title += data
+        elif self.m and self._into("text"):
+            self.m["text"] += data.replace("\n", " ")
+        elif self.m and self._into("name"):
+            self.m["name"] += data
+
+
+def read_html(pages, c):
+    """Сторінки messages*.html -> чат у вигляді result.json. Номера чату в HTML немає: беремо прив'язаний."""
+    p = _Html()
+    for x in pages:
+        p.m, p.stack = None, []
+        p.feed(x)
+    name = " ".join(p.title.split())[:200]
+    return {"id": re.sub(r"^-(100)?", "", c["chat"]) or "html", "name": name, "messages": p.messages}
 
 
 def pick_chat(data, linked):
@@ -354,22 +436,36 @@ def start_upload():
     """result.json -> список повідомлень; відповідь — які файли ще треба надіслати."""
     _guard()
     c, db = H.config(), get_db()
+    ups, html = request.files.getlist("file"), False
     try:
-        data = json.load(request.files["file"].stream)
-    except (KeyError, ValueError):
-        return jsonify(error=_("Не удалось прочитать result.json")), 400
+        html = ups[0].filename.lower().endswith(".html")
+        data = read_html([u.read().decode("utf-8") for u in ups], c) if html else json.load(ups[0].stream)
+        if html and not data["messages"]:
+            raise ValueError
+    except (IndexError, ValueError):
+        return jsonify(error=_("Не удалось прочитать файл экспорта")), 400
+    if html and c["token"]:                                # у HTML немає id авторів: відповіді бота пізнаємо за іменем
+        import yasno
+        try:
+            me = yasno.tg_call(c["token"], "getMe")
+        except Exception as e:  # noqa
+            return jsonify(error=_("Ошибка Telegram") + f": {e}"), 502
+        data["messages"] = [m for m in data["messages"] if m["from"] != " ".join(str(me.get("first_name") or "").split())]
     chat = pick_chat(data, c["chat"])
     if not chat:
         return jsonify(error=_("В экспорте не нашлась группа бота. Экспортируйте историю именно этой группы.")), 400
-    if c["chat"] and not _same_chat(chat, c["chat"]) and not request.form.get("force"):
+    same = not c["chat_title"] or chat["name"] == " ".join(c["chat_title"].split()) if html else _same_chat(chat, c["chat"])
+    if c["chat"] and not same and not request.form.get("force"):
         return jsonify(confirm=_("Это экспорт другого чата") + f": «{chat.get('name') or '?'}». " + _("Всё равно загрузить?"))
     since = request.form.get("since") or ""
     rows, lost = parse(chat, since if re.fullmatch(r"\d{4}-\d{2}-\d{2}", since) else "", (c["token"] or ":").split(":")[0])
     new = 0
     for r in rows:
-        new += db.execute("INSERT OR IGNORE INTO home_import(ext, ts, author, text, files, status) VALUES (?,?,?,?,?,?)",
+        new += db.execute("INSERT OR IGNORE INTO home_import(ext, ts, author, text, files, status) SELECT ?,?,?,?,?,? WHERE NOT EXISTS "
+                          "(SELECT 1 FROM home_import WHERE ts=? AND author=? AND text=? AND substr(ext, 1, instr(ext, ':'))<>?)",
                           (r["ext"], r["ts"], r["author"], r["text"], json.dumps(r["files"]) if r["files"] else None,
-                           "upload" if r["files"] else "wait")).rowcount
+                           "upload" if r["files"] else "wait",
+                           r["ts"], r["author"], r["text"], f"{chat.get('id')}:")).rowcount   # той самий чат з іншого формату експорту
     db.commit()
     need = []
     for r in db.execute("SELECT ext, files FROM home_import WHERE status='upload' ORDER BY ts"):
