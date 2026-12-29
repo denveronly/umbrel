@@ -49,10 +49,12 @@ BATCH_PROMPT = """Старі повідомлення з групи, де вла
 
 Випиши лише ЗДІЙСНЕНІ оплати та показники лічильників. Плани («треба оплатити 500»), питання, ціни, рахунки, час, телефони — не оплати.
 Зарплата, аванс, премія працівнику -> salary. Короткий запис «сума + за що» («6000 бензин») — здійснена витрата: other, title «Бензин».
+Сума з ім'ям людини («9000 женя») або «наличка», «готівка» — це виплачена зарплата: salary, title — ім'я (без імені — «Зарплата»). Уже відомі працівники: {people}; пиши ім'я так само.
+Якщо це оплата, але неясно, куди її віднести, постав "sure": false — власника перепитають.
 Не вигадуй того, чого немає в тексті. Відповідай ЛИШЕ JSON, "n" — номер повідомлення:
 {{"items": [
  {{"n": 1, "type": "payment", "category": "electricity|gas|salary|other", "title": "<за що, коротко, українською; для salary — лише кому, у називному відмінку>",
-   "amount": 1250.50, "date": "YYYY-MM-DD або null", "period": "YYYY-MM або null — лише якщо названо", "gas_meter_id": null}},
+   "amount": 1250.50, "date": "YYYY-MM-DD або null", "period": "YYYY-MM або null — лише якщо названо", "gas_meter_id": null, "sure": true}},
  {{"n": 2, "type": "reading", "utility": "electricity|gas", "zone": "day|night|t1|t2 або null", "value": 12345.6,
    "period": "YYYY-MM або null", "gas_meter_id": null}}]}}
 Якщо нічого немає — {{"items": []}}."""
@@ -300,15 +302,21 @@ def _settle(ids):
 
 def _texts(rows):
     """Пачка текстів: одне звернення до ШІ, далі кожне повідомлення окремо."""
+    bare = {r["ext"]: H.parse_bare(r["text"]) for r in rows}                # саму суму розуміємо без ШІ
+    ask = [r for r in rows if bare[r["ext"]] is None]
     msgs = "\n".join(f'<message n="{i}" date="{date.fromtimestamp(r["ts"]).isoformat()}">\n{r["text"]}\n</message>'
-                     for i, r in enumerate(rows, 1))
+                     for i, r in enumerate(ask, 1))
     try:
-        items = H.ask_ai([{"type": "text", "text": BATCH_PROMPT.format(meters=H._meters_hint(), messages=msgs)}]).get("items")
+        items = H.ask_ai([{"type": "text", "text": BATCH_PROMPT.format(
+            meters=H._meters_hint(), people=H._people_hint(), messages=msgs)}]).get("items") if ask else []
         items = [x for x in items if isinstance(x, dict)] if isinstance(items, list) else []
     except H.NoAI:
-        items = [{**x, "n": i} for i, r in enumerate(rows, 1) for x in H.parse_simple(r["text"])]
-    for i, r in enumerate(rows, 1):
-        mine = [x for x in items if str(x.get("n")) == str(i)]
+        items = [{**x, "n": i} for i, r in enumerate(ask, 1) for x in H.parse_simple(r["text"])]
+    num = {r["ext"]: str(i) for i, r in enumerate(ask, 1)}
+    for r in rows:
+        mine = bare[r["ext"]]
+        if mine is None:
+            mine = [x for x in items if str(x.get("n")) == num[r["ext"]]]
         _settle(H.make_entries(mine, r["text"], date.fromtimestamp(r["ts"]), {**_base(r), "raw": r["text"][:1000]}))
         _finish(r["ext"], "done")
 

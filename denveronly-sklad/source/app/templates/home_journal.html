@@ -11,6 +11,8 @@
 .jrow small { color: var(--muted); display: block; }
 .jrow form, .jadd { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; padding: 10px 12px; }
 .jrow form input, .jrow form select, .jadd input, .jadd select { width: 130px; }
+.srow { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; padding: 9px 0; border-top: 1px solid var(--line); }
+.srow small { display: block; } .sbtn { display: flex; flex-wrap: wrap; gap: 6px; }
 .jph { display: flex; gap: 6px; padding: 0 12px 10px; flex-wrap: wrap; } .jph img { height: 150px; border-radius: 8px; border: 1px solid var(--line); }
 @media (max-width: 700px) { .jrow > summary { grid-template-columns: 1fr auto; } }
 </style>
@@ -44,7 +46,22 @@
   {% if tabs_on %}<a href="{{ url_for('hbot.page', kind='salary') }}" class="{{ 'on' if kind == 'salary' }}">👷 {{ _("Зарплата") }}</a>
   <a href="{{ url_for('hbot.page', kind='expense') }}" class="{{ 'on' if kind == 'expense' }}">💸 {{ _("Расходы") }}</a>{% endif %}
   <a href="{{ url_for('hbot.page', kind='reading') }}" class="{{ 'on' if kind == 'reading' }}">📷 {{ _("Показания") }}</a>
-  {% if pend %}<span class="badge warnb" style="align-self:center">{{ _("ждут подтверждения") }}: {{ pend }}</span>{% endif %}</div>
+  {% if pend %}<a href="#sort" class="badge warnb" style="align-self:center">{{ _("ждут подтверждения") }}: {{ pend }}</a>{% endif %}</div>
+
+{% if sort %}<div class="card" id="sort">
+  <h2 style="margin-top:0">❓ {{ _("Куда записать?") }}</h2>
+  <p class="muted">{{ _("Бот не уверен в этих записях. Одинаковые сообщения собраны вместе и записываются одним нажатием.") }}</p>
+  {% for x in sort %}{% set r = x.r %}<form method="post" action="{{ url_for('hbot.sort') }}" class="srow"><input type="hidden" name="ids" value="{{ x.ids }}">
+    <span><b>{{ values(r) }}</b>{% if x.n > 1 %} ×{{ x.n }}{% endif %}{% if r.raw %} · 💬 {{ r.raw }}{% endif %}
+      <small class="muted">{{ r.entry_date|dmy }}{% if x.last != r.entry_date %} – {{ x.last|dmy }}{% endif %} · {{ r.author or '' }}{% if r.note %} · {{ r.note }}{% endif %}</small></span>
+    <span class="sbtn">{% if r.ask == 'cat' %}
+      <button class="sm" name="to" value="salary">👷 {{ _("Зарплата") }}</button><button class="sm" name="to" value="other">💸 {{ _("Расходы") }}</button>
+      <button class="sm ghost" name="to" value="electricity">⚡ {{ _("Оплата света") }}</button><button class="sm ghost" name="to" value="gas">🔥 {{ _("Оплата газа") }}</button>
+      {% if x.bare %}<button class="sm ghost" name="to" value="meter">📷 {{ _("Показание света") }}</button>{% endif %}
+      {% elif r.ask == 'confirm' %}<button class="sm" name="to" value="ok">{{ _("Подтвердить") }}</button>{% endif %}
+      {% if r.ask != 'cat' %}<a class="btn sm ghost" href="{{ url_for('hbot.page', kind='reading' if r.kind == 'reading' else 'payment', year=r.entry_date[:4]) }}#r{{ r.id }}">{{ _("Открыть") }}</a>{% endif %}
+      <button class="sm danger" name="to" value="no">{{ _("Не записывать") }}</button></span></form>{% endfor %}
+</div>{% endif %}
 
 {% if kind != 'reading' %}
 <div class="kpis">
@@ -61,7 +78,7 @@
 
 <div class="card" style="padding:0">
 {% for r in rows %}
-  <details class="jrow"><summary>
+  <details class="jrow" id="r{{ r.id }}"><summary>
     <span>{{ r.entry_date|dmy }}</span>
     <span>{{ cats[r.category][0] }} {{ ((_("Зарплата") ~ " · " ~ r.title if r.title != "Зарплата" else _("Зарплата")) if r.category == "salary" and r.title else (r.title or _(cats[r.category][1]))) if r.kind == 'payment' else _(cats[r.category][1]) }}{% if r.meter_id %} · {{ meter_name(r.meter_id) }}{% endif %}
       {% if r.note %}<small>{{ r.note }}</small>{% endif %}</span>
