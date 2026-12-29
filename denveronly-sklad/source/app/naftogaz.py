@@ -13,7 +13,9 @@
 ВХІД — за cookie сесії. my.gas.ua дозволяє вхід телефон+пароль АБО через Google/Facebook; щоб не
 відтворювати Google OAuth із коду, користувач один раз копіює cookie своєї сесії з браузера (DevTools)
 у налаштування. Модуль ходить із цією cookie. Коли сесія протухне — кабінет віддає сторінку входу,
-модуль це помічає і просить оновити cookie. Cookie зберігається зашифрованою (vault.py), ключ — поза
+модуль це помічає і просить оновити cookie. Щоб не заходити знову й знову: вхід паролем із галочкою
+«Запам'ятати мене» дає ще й довгу cookie remember_web_…, за якою кабінет сам відкриває нову сесію (вхід
+через Google її не просить; форма входу закрита Turnstile, тож входити замість людини модуль не пробує). Cookie зберігається зашифрованою (vault.py), ключ — поза
 базою та бекапами.
 
 Стадія 1 (готово): клієнт кабінету + розбір сторінок + структуровані дані (fetch).
@@ -349,6 +351,11 @@ def _firefox_cookies(s):
     return "; ".join(f"{k}={v}" for k, v in jar.items())
 
 
+def remember_part(cookie):
+    """Лише довга cookie «Запам'ятати мене» (Laravel: remember_web_<хеш>) з рядка Cookie, або ""."""
+    return "; ".join(p for p in (cookie or "").split("; ") if re.match(r"remember_\w+=.", p))
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *a, **k):
         return None
@@ -359,7 +366,7 @@ class Cabinet:
 
     def __init__(self, cookie, base=DEFAULT_URL):
         self.base = base.rstrip("/")
-        self.cookie = clean_cookie(cookie)
+        self.cookie = self.loaded = clean_cookie(cookie)   # loaded — що було в базі на початку сеансу
         self.cookie_changed = False
         self.pages = {}
         self.status = None
@@ -415,6 +422,14 @@ class Cabinet:
             re.search(r'name="phone"[^>]*>\s*<[^>]*name="password"|Увійдіть в особистий кабінет'
                       r'|user-unauthenticated-form|class="[^"]*\bauth-view\b|Зареєстровані в особистому кабінеті', html, re.I))
 
+    def _closed(self, final, html):
+        """Чи закрита сесія. Збій сайту або захист Cloudflare (403, 429, 5xx) — це НЕ протухла сесія."""
+        if self._is_login(final, html) or self.status in (401, 419):
+            return True
+        if self.status and self.status >= 400:
+            raise LoginError(f"кабінет тимчасово не відповідає (HTTP {self.status}) — спробуємо пізніше")
+        return False
+
     def account_list(self, html=None):
         """Рахунки кабінету з меню перемикача: [{"pa_id", "number", "active"}]."""
         html = html if html is not None else self.pages.get("home", "")
@@ -443,7 +458,8 @@ class Cabinet:
     def switch(self, pa_id, number=None):
         """Зробити рахунок активним у сесії. -> профіль головної цього рахунку."""
         final, html, _c = self.get(f"change-active-account?personal_account_id={urllib.parse.quote(str(pa_id))}")
-        if self._is_login(final, html):
+        if self._closed(final, html):
+            self.cookie, self.cookie_changed = self.loaded, False
             raise CookieExpired("сесія закрилась при перемиканні рахунку — оновіть cookie")
         self.pages["home"] = html
         prof = parse_home(html)
@@ -452,12 +468,18 @@ class Cabinet:
         return prof
 
     def check(self):
-        """Чи дійсна cookie. -> дані профілю з головної (баланс, О/Р, власник) або CookieExpired."""
-        final, html, _c = self.get("home")
-        self.pages["home"] = html
+        """Чи дійсна cookie. -> дані профілю з головної (баланс, О/Р, власник) або CookieExpired.
+        Сесія закінчилась, але є cookie «Запам'ятати мене» — кабінет відкриває за нею нову сесію."""
         if not self.cookie:
             raise LoginError("не задано cookie сесії")
-        if self.status and self.status >= 400 or self._is_login(final, html):
+        remember = remember_part(self.cookie)
+        final, html, _c = self.get("home")
+        if self._closed(final, html) and remember:
+            self.cookie = remember                          # без залишків старої сесії
+            final, html, _c = self.get("home")
+        self.pages["home"] = html
+        if self._closed(final, html):
+            self.cookie, self.cookie_changed = self.loaded, False      # гостьову сесію не зберігаємо
             raise CookieExpired("cookie сесії недійсна або протухла — оновіть її в налаштуваннях")
         return parse_home(html)
 
@@ -465,7 +487,8 @@ class Cabinet:
         path = "accrual-and-payment" + (f"?filter%5Byear%5D={year}" if year else "")
         final, html, _c = self.get(path)
         self.pages[f"accrual_{year or 'cur'}"] = html
-        if self._is_login(final, html):
+        if self._closed(final, html):
+            self.cookie, self.cookie_changed = self.loaded, False
             raise CookieExpired("сесія закрилась на сторінці розрахунків — оновіть cookie")
         return parse_accruals(html, year)
 
@@ -544,10 +567,15 @@ def save_cookie(cab, acc_id=None, db=None):
     """Кабінет оновив cookie (сесія Laravel ковзна, значення змінюється) — зберегти нове значення."""
     if not cab or not cab.cookie_changed or not cab.cookie:
         return
+    # поки ми ходили в кабінет, людина могла вставити нову cookie — тоді свою стару не записуємо
+    db = db or get_db()
     if acc_id:
-        (db or get_db()).execute("UPDATE ng_accounts SET cookie=? WHERE id=?", (vault.encrypt(cab.cookie), acc_id))
-    else:
+        row = db.execute("SELECT cookie FROM ng_accounts WHERE id=?", (acc_id,)).fetchone()
+        if row and clean_cookie(vault.decrypt(row["cookie"] or "")) == cab.loaded:
+            db.execute("UPDATE ng_accounts SET cookie=? WHERE id=?", (vault.encrypt(cab.cookie), acc_id))
+    elif clean_cookie(shared_cookie()) == cab.loaded:
         set_setting("naftogaz_cookie", vault.encrypt(cab.cookie))
+    cab.loaded = cab.cookie
     cab.cookie_changed = False
 
 
@@ -895,6 +923,7 @@ def page():
         st = {}
     return render_template("naftogaz.html", c=config(), st=st, accs=accs, bills=bills, meters=homegas.meters(db),
                            has_shared=bool(settings().get("naftogaz_cookie")), shared_url=shared_url(),
+                           has_remember=bool(remember_part(clean_cookie(shared_cookie()))),
                            shared_expired=settings().get("naftogaz_cookie_expired") == "1",
                            total_debt=round(sum(a["debt"] or 0 for a in accs), 2),
                            is_admin=g.user["role"] == "admin" or auth.can("settings"))
@@ -933,6 +962,8 @@ def save_settings():
             try:
                 n_found, n_added = discover(db)
                 flash(_("Вход в кабинет успешен") + f": {_('лицевых счетов')} {n_found}, {_('добавлено')} {n_added}")
+                if not remember_part(clean_cookie(shared_cookie())):
+                    flash(_("Но это вход без «Запам'ятати мене» — такая сессия скоро снова закончится."))
             except Exception as e:  # noqa
                 flash(_("Не удалось войти") + f": {e}"[:300])
         else:
