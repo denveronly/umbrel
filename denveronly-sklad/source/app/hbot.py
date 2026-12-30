@@ -817,13 +817,19 @@ def _link(c, m, code):
         set_setting("hbot_bad", str(n))
         get_db().commit()
         return send(c, "⚠️ Код не підійшов. Скопіюйте актуальний рядок зі сторінки «Журнал» → «Telegram-бот».", m)
-    set_setting("hbot_chat", str(ch["id"]))
-    set_setting("hbot_chat_title", ch.get("title") or _author(ch))
+    bind(ch["id"], ch.get("title") or _author(ch), "Telegram", m)
+
+
+def bind(cid, title, who, m=None):
+    """Прив'язати групу й привітатися в ній."""
+    set_setting("hbot_chat", str(cid))
+    set_setting("hbot_chat_title", title)
     set_setting("hbot_code", "")
-    log("Telegram-бот дома: группа привязана", ch.get("title") or str(ch["id"]), username="Telegram", commit=False)
+    log("Telegram-бот дома: группа привязана", title or str(cid), username=who, commit=False)
     get_db().commit()
+    c = config()
     try:
-        ok = sees_all(config())
+        ok = sees_all(c)
     except Exception:  # noqa — перевірка прав не повинна з'їсти відповідь про прив'язку
         ok = True
     send(c, f"✅ Групу прив'язано до «{_esc(_(SITES[current_site()]['name']))}».\n\n"
@@ -847,36 +853,78 @@ def sees_all(c):
     return mb.get("status") == "administrator"
 
 
-def _hint(c, m):
-    """Сказати в чаті, чого бракує. У неприв'язаному чаті — не частіше разу на 10 хвилин."""
+def _json_setting(key):
+    try:
+        v = json.loads(settings().get(key) or "{}")
+    except ValueError:
+        v = {}
+    return v if isinstance(v, dict) else {}
+
+
+def groups_seen():
+    """Групи, де бот є, поки жодну не прив'язано: {id: назва}. Власник підключає одну кнопкою на сторінці."""
+    return _json_setting("hbot_seen")
+
+
+def _see(chat, gone=False):
+    if chat.get("type") not in ("group", "supergroup"):
+        return
+    cid, old = str(chat["id"]), groups_seen()
+    new = {k: v for k, v in old.items() if k != cid}
+    if not gone:
+        new[cid] = str(chat.get("title") or cid)[:100]
+    if new != old:
+        set_setting("hbot_seen", json.dumps(dict(list(new.items())[-10:])))
+        get_db().commit()
+
+
+def _recall_groups(c):
+    """Групи, яким уже писали підказку до 1.88.2: назви ще не збережено."""
+    import yasno
+    if c["chat"] or settings().get("hbot_seen") is not None:
+        return
+    set_setting("hbot_seen", "{}")
+    get_db().commit()
+    for cid in _json_setting("hbot_hint"):
+        try:
+            _see(yasno.tg_call(c["token"], "getChat", {"chat_id": cid}))
+        except Exception:  # noqa — бота вже прибрали з групи
+            traceback.print_exc()
+
+
+def _hint(c, m, asked=False):
+    """Сказати в чаті, чого бракує. Неприв'язаному чату — один раз; далі лише на прохання (/start), не частіше разу на 10 хвилин."""
     cid = str(m["chat"]["id"])
     if c["chat"] == cid:
         ok = sees_all(c)
         return send(c, "✅ Бот працює: пишіть оплати, надсилайте фото лічильника." if ok else NEED_ADMIN, m)
     if c["chat"]:
         return                                             # уже працює в іншій групі — сторонні чати не чіпаємо
-    try:
-        last = json.loads(settings().get("hbot_hint") or "{}")
-    except ValueError:
-        last = {}
-    now = time.time()
-    if now - last.get(cid, 0) < 600:
+    last, now = _json_setting("hbot_hint"), time.time()
+    if cid in last and (not asked or now - last[cid] < 600):
         return
-    set_setting("hbot_hint", json.dumps({**{k: v for k, v in last.items() if now - v < 600}, cid: now}))
+    last.pop(cid, None)
+    set_setting("hbot_hint", json.dumps(dict([*last.items(), (cid, now)][-50:])))
     get_db().commit()
-    where = "сюди" if m["chat"].get("type") != "private" else "в групу (спершу додайте мене туди адміністратором)"
-    send({**c, "chat": cid}, f"👋 Я ще не прив'язаний до групи. Відкрийте в програмі «{_esc(_(SITES[current_site()]['name']))}» → "
-         f"«Журнал» → «Telegram-бот» і надішліть {where} рядок <code>/link …</code> з кодом.")
+    name = _esc(_(SITES[current_site()]["name"]))
+    if m["chat"].get("type") == "private":
+        text = f"👋 Додайте мене в групу адміністратором, а потім відкрийте в програмі «{name}» → «Журнал» і натисніть «Підключити групу»."
+    else:
+        text = f"👋 Щоб я почав записувати, відкрийте в програмі «{name}» → «Журнал» і натисніть «Підключити групу». Більше не нагадуватиму."
+    send({**c, "chat": cid}, text)
 
 
 def on_member(c, ev):
     """Бота додали в групу або змінили його права."""
     st, cid = (ev.get("new_chat_member") or {}).get("status"), str((ev.get("chat") or {}).get("id"))
+    if st in ("left", "kicked"):
+        return _see(ev.get("chat") or {}, gone=True)
     if st not in ("member", "administrator") or (ev.get("chat") or {}).get("type") not in ("group", "supergroup"):
         return
     if cid == c["chat"]:
         send(c, "✅ Тепер бачу всі повідомлення групи." if sees_all(c) else NEED_ADMIN)
     else:
+        _see(ev["chat"])
         _hint(c, {"chat": ev["chat"]})
 
 
@@ -1080,12 +1128,16 @@ def handle(c, group):
         return
     if anon:
         m = {**m, "from": {"first_name": m.get("author_signature") or "Адміністратор групи"}}
+    if not c["chat"]:
+        _see({"id": m["migrate_to_chat_id"], "type": "supergroup", "title": m["chat"].get("title")} if m.get("migrate_to_chat_id") else m["chat"])
+        if m.get("migrate_to_chat_id"):
+            return _see(m["chat"], gone=True)              # старого id групи більше немає
     text = m.get("text") or ""
     lk = re.match(r"\s*/link(?:@\w+)?\s*(\d{6})\s*$", text)
     if not edited and (lk or (c["code"] and text.strip() == c["code"])):
         return _link(c, m, lk.group(1) if lk else c["code"])
     if not edited and re.match(r"/(start|help|link)\b", text):
-        return _hint(c, m)
+        return _hint(c, m, asked=True)
     if not c["chat"] or str(m["chat"]["id"]) != c["chat"]:
         if not c["chat"] and not edited and (text or media_of(m)):
             _hint(c, m)
@@ -1129,6 +1181,7 @@ UPDATES = ["message", "edited_message", "callback_query", "my_chat_member"]
 
 def poll_once(c, timeout=POLL):
     import yasno
+    _recall_groups(c)
     ups = yasno.tg_call(c["token"], "getUpdates", {"offset": c["offset"], "timeout": timeout,
                                                    "allowed_updates": UPDATES}) or []
     if ups and (ups[-1].get("message") or {}).get("media_group_id"):      # решта альбому може прийти за мить
@@ -1242,7 +1295,7 @@ def page():
     pend = db.execute("SELECT COUNT(*) FROM home_journal WHERE status='pending'").fetchone()[0]
     import hbot_import
     return render_template("home_journal.html", imp=hbot_import.progress(), sort=_to_sort(), rows=rows, kind=kind, years=years, year=year, tab_cat=TABS.get(kind), tabs_on=current_site() in TAB_SITES, totals=totals, cats=CATS, c=c,
-                           total=calc.r2(sum(r["amount"] or 0 for r in ok)), people=people, months=months, pend=pend, meters=homegas.meters(), st=read_status(),
+                           total=calc.r2(sum(r["amount"] or 0 for r in ok)), people=people, months=months, pend=pend, seen=groups_seen() if c["token"] and c["enabled"] and not c["chat"] else {}, meters=homegas.meters(), st=read_status(),
                            month_sum=calc.r2(sum(r["amount"] or 0 for r in ok if (r["entry_date"] or "")[:7] == month)),
                            today=date.today().isoformat(), cur=month, is_admin=g.user["role"] == "admin",
                            ai_via=_ai_site()[1], values=_values, meter_name=_meter_name,
@@ -1350,6 +1403,22 @@ def save():
     return _back(tab)
 
 
+@bp.route("/journal/link", methods=["POST"])
+def link_group():
+    """Підключити групу, в якій бот уже є, — без коду."""
+    _require_home()
+    _admin()
+    ensure_schema()
+    c, cid = config(), request.form.get("chat") or ""
+    if c["token"] and c["enabled"] and not c["chat"] and cid in groups_seen():
+        try:
+            bind(cid, groups_seen()[cid], g.user["username"])
+            flash(_("Группа подключена"))
+        except Exception as e:  # noqa — групу прив'язано, не дійшло лише привітання
+            flash(_("Ошибка Telegram") + f": {e}")
+    return _back()
+
+
 @bp.route("/journal/settings", methods=["POST"])
 def save_settings():
     import yasno
@@ -1384,7 +1453,7 @@ def save_settings():
         if tok != config()["token"]:
             set_setting("hbot_token", vault.encrypt(tok))
             set_setting("hbot_username", me.get("username") or "")
-            for k in ("hbot_chat", "hbot_chat_title", "hbot_status", "hbot_try", "hbot_hint", "hbot_bad"):
+            for k in ("hbot_chat", "hbot_chat_title", "hbot_status", "hbot_try", "hbot_hint", "hbot_bad", "hbot_seen"):
                 set_setting(k, "")
             set_setting("hbot_offset", "0")
             new_code()

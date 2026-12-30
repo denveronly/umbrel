@@ -39,7 +39,9 @@
     <select name="year" onchange="this.form.submit()" style="width:auto">{% for y in years %}<option {{ 'selected' if y == year }}>{{ y }}</option>{% endfor %}</select></form>{% endif %}</div>
 <p class="muted">{{ _("Оплаты и показания, которые бот взял из группы Telegram. Оплаты света и газа и показания сразу попадают в таблицы «Электроэнергия» и «Газ».") }}</p>
 
-{% if not c.enabled or not c.chat %}<div class="card">🤖 {{ _("Бот ещё не подключён.") }} {% if is_admin %}<a href="{{ url_for('hbot.page') }}#settings">{{ _("Подключить") }} ↓</a>{% endif %}</div>
+{% if seen and is_admin %}<div class="card">🤖 {{ _("Бот уже в группе. Подключите её, чтобы он начал записывать:") }}
+  <form method="post" action="{{ url_for('hbot.link_group') }}" class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px">{% for id, t in seen.items() %}<button name="chat" value="{{ id }}">🔗 {{ _("Подключить группу") }} «{{ t }}»</button>{% endfor %}</form></div>
+{% elif not c.enabled or not c.chat %}<div class="card">🤖 {{ _("Бот ещё не подключён.") }} {% if is_admin %}<a href="{{ url_for('hbot.page') }}#settings">{{ _("Подключить") }} ↓</a>{% endif %}</div>
 {% elif st.error %}<div class="card"><span class="badge warnb">Telegram</span> {{ st.error }}</div>{% endif %}
 
 <div class="tabs"><a href="{{ url_for('hbot.page') }}" class="{{ 'on' if kind == 'payment' }}">💳 {{ _("Все оплаты") if tabs_on else _("Оплаты") }}</a>
@@ -102,7 +104,7 @@
   <ol class="muted">
     <li>{{ _("В Telegram откройте @BotFather → /newbot и вставьте токен сюда. Для каждого объекта нужен отдельный бот.") }}</li>
     <li>{{ _("Добавьте бота в группу и сделайте его администратором, иначе Telegram не покажет ему обычные сообщения.") }}</li>
-    <li>{% if c.chat %}✓ {{ _("Группа") }}: <b>{{ c.chat_title }}</b>{% elif c.code and c.enabled %}{{ _("Напишите в группе") }}: <code style="font-size:16px;user-select:all">/link {{ c.code }}</code>{% else %}{{ _("Сохраните токен — здесь появится код для группы.") }}{% endif %}</li>
+    <li>{% if c.chat %}✓ {{ _("Группа") }}: <b>{{ c.chat_title }}</b>{% elif c.code and c.enabled %}{{ _("Подключите группу кнопкой вверху страницы или напишите в группе") }}: <code style="font-size:16px;user-select:all">/link {{ c.code }}</code>{% else %}{{ _("Сохраните токен — здесь появится код для группы.") }}{% endif %}</li>
   </ol>
   <form method="post" action="{{ url_for('hbot.save_settings') }}" class="grid" autocomplete="off">
     <label class="check full"><input type="checkbox" name="enabled" value="1" {{ 'checked' if c.enabled or not c.has_token }}> {{ _("бот включён") }}</label>
